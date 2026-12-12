@@ -54,6 +54,38 @@ Keep transport changes outside
 the source's own callbacks. Beat events identify rhythmic pulses. Use
 authored timing for downbeats and changes at bar boundaries.
 
+## Connect live OSC controls
+
+For OSC (Open Sound Control) over UDP, use the native JavaScript runtime.
+Choose one `new OscClient(host, port[, sourcePort])` per outbound destination.
+Supply ports as strings. FreeJ assigns a source port when you omit it.
+Call `close()` to release the port immediately. From a cue, key, or beat
+callback, call `send(path, signature, ...values)`. Use `i` for int32, `f`
+for float32, `s` for a string, and `""` for a message with no arguments.
+The installed `osc-beat.js` example sends beat count and BPM to port 9000 on
+the same machine. Save a PipeWire `node:port` in `beat-sync-port.txt` as for
+the [live beat show](#script-beat-timing), then run `freej -j /path/to/osc-beat.js`.
+
+For incoming messages, create `new OscController("9696")`. Put the callback
+on that object, bind it with `add_method("/cue", "i", "callbackName")`, call
+`start()`, and pass the controller to `register_controller()`. Use
+`add_method("/fader", "f", "callbackName", "latest")` for continuous
+controls so pending updates to that route collapse to the newest value.
+Leave cue routes in FIFO mode. The controller queues up to 1024 messages
+by default and drops new arrivals when full if they cannot replace a pending
+update. Set a limit from 1 to 4096 with `setQueueCapacity(n)`. Inspect
+`queueStats()` for `capacity`, `pending`, `dropped`, and `coalesced`.
+The original `send_to(host, port)` and `send(...)` methods also work on
+`OscController` when you need input and output on the same local port.
+
+Use `client.sendBundle(unixTimeMs, [[path, signature, ...values], ...])`
+to send several messages with a shared execution time. Pass `null` for
+immediate delivery. For a future cue, schedule against synchronized
+sender and receiver wall clocks and allow for network delay. Beat timestamps
+use the audio source clock. Use an authored wall-clock mapping for
+scheduled cues, or send directly when the beat callback runs.
+Rehearse with the actual OSC receiver and confirm addresses, types, and timing.
+
 ## Run the installed fader and composites
 
 The [editing guide](../guide/editing-guide.md#play-the-live-examples) runs the

@@ -396,6 +396,13 @@ bool JsExecutionContext::init_class() {
     js_osc_ctrl_methods,
     object_proto);
 
+  REGISTER_CLASS("OscClient",
+    js_osc_client_class,
+    (js_construct<&js_osc_client_class, js_osc_client_constructor>),
+    NULL, // properties
+    js_osc_client_methods,
+    object_proto);
+
 #ifdef WITH_CWIID
   REGISTER_CLASS("WiiController",
     js_wii_ctrl_class,

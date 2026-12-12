@@ -1,6 +1,6 @@
 ---
 name: freej
-description: Use whenever FreeJ is mentioned, or for Blender, 3D rendering and 3D objects, .blend, GLB/glTF, live video mixing, effects, captions, subtitles, footage editing, file rendering, or beat sync.
+description: Use whenever FreeJ is mentioned, or for Blender, 3D rendering and 3D objects, .blend, GLB/glTF, live video mixing, effects, captions, subtitles, footage editing, file rendering, beat sync, or OSC.
 ---
 
 # FreeJ
@@ -39,9 +39,9 @@ Open media with `freej FILE` or run a show with `freej -j show.js`.
 For Blender or 3D scenes, use [BlenderLayer](references/layers.md#play-blender-parts-over-video)
 with the [JavaScript API](guide/blender-javascript.md) and [GLB export guide](guide/blender-export.md).
 Use [live JavaScript](references/scripting.md#drive-a-live-show-with-javascript)
-to create layers, attach them to a screen, start their workers, and advance
-the scene. Check the [live sources and controls](references/scripting.md#choose-live-sources-and-controls)
+to create, attach, and start layers, then advance the scene. Check the [live sources and controls](references/scripting.md#choose-live-sources-and-controls)
 on the performance machine, including the [file and PipeWire beat shows](references/scripting.md#script-beat-timing).
+For OSC input, cue output, and beat-to-OSC scripts, [connect live OSC controls](references/scripting.md#connect-live-osc-controls).
 Use the [recording and streaming guide](references/scripting.md#record-a-live-performance) for encoder setup.
 
 ## Choose the next task

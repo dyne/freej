@@ -173,6 +173,7 @@ jobs:
           sdk=$(realpath "$(dirname "$CC")/../..")
           python3 tests/test-mozjs-stage-select.py /tmp/freej-musl-engine/stage "$sdk"
           bash tests/freej-musl-build.sh /tmp/freej-musl /tmp/freej-musl-engine "$CC" "$CXX"
+          python3 tests/show-replay/test-osc.py /tmp/freej-musl/src/freej
           python3 tests/test-frei0r-musl.py /tmp/freej-musl-frei0r/stage /tmp/freej-musl-engine /tmp/freej-musl/target-inputs.json
           python3 tests/freej-musl-smoke.py /tmp/freej-musl /tmp/freej-musl-engine "$sdk" "$FREEJ_FREI0R_BUNDLE"
           python3 tests/test-frei0r-musl-link.py /tmp/freej-musl /tmp/freej-musl-engine "$sdk" "$FREEJ_FREI0R_BUNDLE"

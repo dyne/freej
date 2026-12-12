@@ -556,6 +556,9 @@ endif()
 add_test(NAME freej-layer-formats COMMAND freej-script-test layer-formats
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/fixtures/legacy-layout/source.mkv")
 set_tests_properties(freej-layer-formats PROPERTIES TIMEOUT 30 ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+add_test(NAME freej-script-osc COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/show-replay/test-osc.py" "$<TARGET_FILE:freej>")
+set_tests_properties(freej-script-osc PROPERTIES TIMEOUT 25)
 add_test(NAME freej-script-entrypoints COMMAND freej-script-test entrypoints)
 add_test(NAME freej-script-show-unload COMMAND freej-script-test show-unload)
 add_test(NAME freej-script-show-reload COMMAND freej-script-test show-reload)

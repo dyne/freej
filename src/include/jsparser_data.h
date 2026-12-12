@@ -89,6 +89,7 @@ JS(js_midi_ctrl_constructor);
 #endif
 JS(js_trigger_ctrl_constructor);
 JS(js_osc_ctrl_constructor);
+JS(js_osc_client_constructor);
 JS(js_wii_ctrl_constructor);
 
 // encoder constructor
@@ -159,6 +160,8 @@ extern JSFunctionSpec js_trigger_ctrl_methods[];
 // OSC Controller
 extern JSClass js_osc_ctrl_class;
 extern JSFunctionSpec js_osc_ctrl_methods[];
+extern JSClass js_osc_client_class;
+extern JSFunctionSpec js_osc_client_methods[];
 
 // WII Controller
 extern JSClass js_wii_ctrl_class;

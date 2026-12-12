@@ -23,7 +23,7 @@
 #define __OSC_CTRL_H__
 
 #include <lo/lo.h>
-#include <deque>
+#include <list>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -46,7 +46,15 @@ class OscController: public Controller {
   bool start(int port);
   void stop();
   bool bind_receiver(JSContext *cx, JSObject *object);
-  void add_method(const char *path, const char *signature, const char *callback);
+  void add_method(const char *path, const char *signature, const char *callback, bool latest = false);
+  struct QueueStats {
+    size_t capacity = 1024;
+    size_t pending = 0;
+    uint64_t dropped = 0;
+    uint64_t coalesced = 0;
+  };
+  void set_queue_capacity(size_t capacity);
+  QueueStats queue_stats();
 
   Context *freej;
 
@@ -65,6 +73,7 @@ class OscController: public Controller {
     std::string path;
     std::string signature;
     std::string callback;
+    bool latest;
   };
 
   struct Argument {
@@ -75,6 +84,7 @@ class OscController: public Controller {
   };
 
   struct Message {
+    size_t route_id;
     std::string callback;
     std::vector<Argument> arguments;
   };
@@ -86,7 +96,8 @@ class OscController: public Controller {
   JsExecutionContext *receiver_owner_ = nullptr;
   std::mutex messages_mutex_;
   std::vector<Route> routes_;
-  std::deque<Message> pending_;
+  std::list<Message> pending_;
+  QueueStats stats_;
 
  public:
   FACTORY_ALLOWED;

@@ -40,6 +40,41 @@ For a live music response, call `audio.fft()` once per update and then
 of the 16 values returned by `audio.get_harmonic(i)` for indices 0 through 15.
 Reading it preserves the current smoothing state.
 
+### Open Sound Control
+
+`new OscClient(host, port[, sourcePort])` creates a UDP sender for one
+destination, with an automatically assigned local port by default. Pass
+ports as strings. Call `client.send(path, signature, ...values)` from a
+script or callback, and `client.close()` to release its socket immediately.
+Both OSC classes accept `i` (int32), `f` (float32), `s` (string), and an empty
+signature. `OscController.send_to(host, port)` and `OscController.send()`
+send from the bound listener port.
+
+`client.sendBundle(unixTimeMs, messages)` transmits one UDP packet immediately
+with a timetag that the receiver can use to schedule dispatch. Use integer
+Unix milliseconds from 1970 through the end of NTP era 0 in February 2036.
+Pass `null` for an immediate timetag. Each message is an array
+`[path, signature, ...values]` in send order. A bundle accepts up to 1024
+messages with up to 1022 arguments each, subject to the UDP packet limit.
+Synchronize the sender and receiver clocks and account for network delay.
+For FreeJ as the receiver, due messages enter the script queue and callbacks
+run at the next available frame poll.
+
+`new OscController(port)` binds the listener. Set callback functions on the
+object and bind them with `add_method(path, signature, callbackName[, mode])`.
+Call `start()` and `register_controller(osc)` to receive and dispatch.
+Default mode `"fifo"` keeps each accepted message in arrival order. Mode
+`"latest"` replaces an undelivered message for that route and moves the new
+value to the end of the queue. Other routes keep their relative order.
+Each poll dispatches up to 32 messages. The callback queue holds 1024
+messages by default. `setQueueCapacity(n)` accepts integers from 1 to 4096.
+A full queue drops incoming messages unless they replace a pending value.
+Shrinking the queue drops the newest entries first. `queueStats()` returns
+`{capacity, pending, dropped, coalesced}`. The two counters cover the lifetime
+of that controller and count callback queue events. UDP and liblo can lose or
+defer packets before they reach the callback queue. `stop()` pauses the
+listener and retains admitted callbacks for subsequent dispatch.
+
 ### BeatSource
 
 In the native audio runtime, `new BeatSource(audioJack)` enables beat analysis
@@ -384,7 +419,7 @@ registered global names and 24 class registration sites, some conditional.
 | `MovieLayer` (`tests/movie.js`, `newaudiotest.js`) | `movie-replay-test` uses the shipped synthetic `movie-av.mov`; decoder and A/V timeline coverage is native. | Not selected in the L1.1 focused run. JS movie construction/loading remains a low-cost candidate if it adds distinct coverage. |
 | `TextLayer`, `VectorLayer` (`text_scroller.js`, `vector_test.js`, `processing.js`) | Build-selected registrations. `freej-script-vector-path` checks Cairo path rendering when enabled. | Text requires a usable font. The larger Processing library remains outside this coverage. |
 | `Controller`, `TriggerController`, `KeyboardController`, `MouseController` (`keyboard.js`, `mouse.js`) | Replay uses trigger callbacks for frame cues; `frame-step-test` checks native input-before-presentation order. | Actual callback effects, order, removal and recoverable errors need targeted JS tests in L1.3. Physical keyboard/mouse input and fullscreen need an interactive rig. |
-| `OscController` (`osc_test.js`) | `replay.py` checks ready handshake, empty/mixed arguments, signed limits, callback FIFO/order, case-insensitive paths, wrong-type/unknown-path diagnostics; lifecycle cases send 128 packets and check stop/restart, self-removal, reset and quit. Optional `osc-example` invokes the shipped handler. | Loopback needs UDP sockets; `osc-example` needs free port 9696. Compatibility CI runs the observer fixture; static has no equivalent OSC replay. Multi-context callback ownership remains a later milestone. |
+| `OscController` (`osc_test.js`) | `replay.py` checks ready handshake, empty/mixed arguments, signed limits, callback FIFO/order, case-insensitive paths, wrong-type/unknown-path diagnostics; lifecycle cases send 128 packets and check stop/restart, self-removal, reset and quit. Optional `osc-example` invokes the shipped handler. | Loopback needs UDP sockets; `osc-example` needs free port 9696. The native `freej-script-osc` test also checks both bindings on UDP loopback. Multi-context callback ownership remains a later milestone. |
 | `AudioJack`, `VideoEncoder` (`freej_equalizer.js`, `record.js`, `stream.js`) | Native audio CTests and compatibility replay observe synthetic PipeWire PCM and FFT bands. `equalizer.py` additionally checks live/injected windows and a recording. `lifetime-test` checks encoder/worker teardown. | These are separate native/CI fixtures, not all CTests or L1.1 runs. Recording/streaming JS contracts need services/codecs; physical audio, A/V sync and latency need a rig. |
 | `reset`, show reload and quit | Replay asserts engine-reset diagnostic and return marker, absence of the requested target-file marker, and startup `quit()` status 1. Baseline below counts file-open/reset cycles. | Calling JS reset while evaluating a show or inside arbitrary callbacks needs bounded subprocesses; do not make a crash an expected contract. Show isolation and lifetime belong to later milestones. |
 | `CamLayer`, `XGrabLayer` (`error_test.js`, `xgrab_example.js`) | Registrations are build-dependent capabilities; no JS runtime assertion here. | XGrab needs X11 content; camera/V4L2 needs a device. Pixel correctness, permission errors and physical capture remain explicit gaps. |
