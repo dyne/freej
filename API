@@ -32,14 +32,14 @@ See INSTALL for the profile build, adapter rebuild and installed client.
   See doc/blender-javascript.md for the JavaScript API and
   doc/blender-export.md for supported Blender export settings.
 
-* OSC controller. src/osc_ctrl.cpp registers OscController/core with
-  FACTORY_REGISTER_INSTANTIATOR. The JS class is registered in
-  src/jsparser.cpp. The liblo receiver copies its borrowed route and
-  arguments before returning. OscController::poll drains the owned queue
-  on the engine thread that owns JS. Keep JS values and calls on that
-  thread. The static package retains the factory initializer with
-  --whole-archive. tests/show-replay/replay.py --case osc uses loopback
-  callbacks, stop/restart, self-removal and reset fixtures.
+* OSC. src/osc_ctrl.cpp implements the native OscController listener and
+  the send-only OscClient. src/jsparser.cpp registers both JavaScript
+  classes. The liblo receiver copies arguments into a bounded queue.
+  OscController::poll drains it on the engine thread that owns JS. Keep
+  JS values and calls on that thread. The static package retains the
+  controller factory initializer with --whole-archive. freej-script-osc
+  checks client packets, scheduled bundles, arrival order and overload.
+  See doc/scripting-contracts.md for the JavaScript API.
 
 * Brightness effect. Context::init calls Plugger::refresh in src/plugger.cpp.
   Compatibility discovers the module in plugin directories. Static uses
