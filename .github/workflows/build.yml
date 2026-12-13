@@ -107,6 +107,10 @@ jobs:
           mkdir -p "$work"
           python3 tests/legacy-linux-sdk.py "$legacy" --skip-historical-media
           tests/movie-linux-sdk.sh compatibility "$work/movie-compat"
+          read -r _ frei0r_url < <(tail -n 1 tests/native-ci.lock)
+          curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 120 \
+            --output "$work/frei0r.tar.gz" "$frei0r_url"
+          tests/frei0r-linux-sdk.sh "$work/frei0r.tar.gz" "$work/effects"
           gcc="$legacy/gcc12/usr/bin/gcc-12"
           gxx="$legacy/gcc12/usr/bin/g++-12"
           tests/mozjs-linux-sdk.sh "$work/mozjs" "$legacy/gcc12"
@@ -126,7 +130,8 @@ jobs:
           export PKG_CONFIG_PATH="$work/sdl-compat/sdk/lib/pkgconfig:$work/movie-compat/sdk/lib/pkgconfig:$work/pipewire/sdk/lib/pkgconfig:$debian_lib/pkgconfig"
           export LD_LIBRARY_PATH="$work/sdl-compat/sdk/lib:$work/movie-compat/sdk/lib:$work/pipewire/sdk/lib:$debian_lib"
           export FREEJ_BUILD_WORK="$work/test-build"
-          tests/freej-build-test.sh -DFREEJ_NATIVE_PROFILE=compatibility
+          tests/freej-build-test.sh -DFREEJ_NATIVE_PROFILE=compatibility \
+            "-DFREEJ_FREI0R_BUNDLE=$work/effects"
           linkage="$FREEJ_BUILD_WORK/build/tests/compatibility-ldd.txt"
           LC_ALL=C ldd "$FREEJ_BUILD_WORK/install/bin/freej" > "$linkage"
           cat "$linkage"

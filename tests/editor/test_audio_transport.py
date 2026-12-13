@@ -161,7 +161,17 @@ def exercise(cli, barrier, route, work, source_project, original, reference, dis
             key(display,window,ord('r')); await_title(display,process,'Reloaded revision 3','Paused')
             assert shot(current,'retry') == before
             recovery_cut=pcm.stat().st_size if mode=='disk' else None
-            key(display,window,0x20); time.sleep(.2); key(display,window,0x20)
+            key(display,window,0x20)
+            if mode == 'disk':
+                # Give the disk backend time to write a quarter second of stereo F32LE.
+                minimum_recovery_bytes = (RATE // 4) * 8
+                deadline = time.monotonic() + 3
+                while pcm.stat().st_size - recovery_cut < minimum_recovery_bytes:
+                    assert time.monotonic() < deadline, (label, 'timed out waiting for resumed audio')
+                    time.sleep(.01)
+            else:
+                time.sleep(.2)
+            key(display,window,0x20)
             await_title(display,process,'Paused'); assert shot(current,'after-failure-resume') > before
             recovery_end=pcm.stat().st_size if mode=='disk' else None
             key(display,window,0xff51); await_title(display,process,'Sequence 00:00:00.000','Paused')
