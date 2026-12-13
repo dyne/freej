@@ -475,6 +475,20 @@ function(freej_engine_test target source)
 endfunction()
 
 freej_engine_test(frame-step-test show-replay/frame-step-test.cpp)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(mixer-reference-driver mixer/reference.cpp)
+    target_include_directories(mixer-reference-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    if(FREEJ_STRICT_STATIC)
+        freej_link_static_profile(mixer-reference-driver)
+    else()
+        target_link_libraries(mixer-reference-driver PRIVATE libfreej)
+    endif()
+    add_test(NAME mixer-reference COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/mixer/reference.py" "$<TARGET_FILE:mixer-reference-driver>"
+        "${CMAKE_CURRENT_BINARY_DIR}/mixer-reference-evidence")
+    set_tests_properties(mixer-reference PROPERTIES TIMEOUT 30
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+endif()
 freej_engine_test(edit-clock editor/clock-test.cpp)
 freej_engine_test(frei0r-policy-test editor/frei0r-policy-test.cpp)
 target_include_directories(frei0r-policy-test PRIVATE "${PROJECT_SOURCE_DIR}/src")
