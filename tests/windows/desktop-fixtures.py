@@ -18,8 +18,8 @@ def main():
         parser.error('dimensions must be multiples of eight in [8, 2048]')
     root=args.output.resolve();root.mkdir(parents=True,exist_ok=True)
     for name,color,tone in [('base é','0x285078',440),('second 日本','0xc08040',1000)]:
-        subprocess.run([args.ffmpeg,'-v','error','-y','-f','lavfi','-i',f'color=c={color}:s={width}x{height}:r=25:d=6',
-            '-f','lavfi','-i',f'sine=frequency={tone}:sample_rate=48000:duration=6',
+        subprocess.run([args.ffmpeg,'-v','error','-y','-f','lavfi','-i',f'color=c={color}:s={width}x{height}:r=25:d=16',
+            '-f','lavfi','-i',f'sine=frequency={tone}:sample_rate=48000:duration=16',
             '-c:v','ffv1','-pix_fmt','bgr0','-c:a','pcm_s16le',str(root/(name+'.mkv'))],check=True)
     pixels=bytes(component for y in range(height) for x in range(width)
                  for component in (20,200,60,(0,128,255)[min(2,x*3//width)]))

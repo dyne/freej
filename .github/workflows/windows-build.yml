@@ -69,6 +69,23 @@ jobs:
           FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
         run: |
           ./tests/windows/build-engine-stages.ps1 -Work "$env:RUNNER_TEMP/fj" -Ucrt64 $env:FREEJ_UCRT64 -LlvmBin $env:FREEJ_LLVM_BIN -HostPython $env:FREEJ_HOST_PYTHON
+      - name: Stage same-show evidence in the workspace
+        if: always()
+        shell: pwsh
+        run: |
+          python tests/windows/stage-show-evidence.py --output ci-evidence/windows-show `
+            --capture "windows=$env:RUNNER_TEMP/fj/probe/tests/windows/show" `
+            --capture "suite-junit=$env:RUNNER_TEMP/fj/probe/windows-engine.xml" `
+            --capture "suite-log=$env:RUNNER_TEMP/fj/probe/Testing/Temporary/LastTest.log"
+      - name: Upload same-show evidence ZIP
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: windows-same-show-${{ github.run_attempt }}
+          path: |
+            ci-evidence/windows-show/show-evidence.zip
+            ci-evidence/windows-show/manifest.json
+          if-no-files-found: error
       - name: Upload Windows test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

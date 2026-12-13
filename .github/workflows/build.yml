@@ -195,6 +195,25 @@ jobs:
               exit 1
             }
           done
+      - name: Stage same-show evidence in the workspace
+        if: always()
+        run: |
+          python3 tests/windows/stage-show-evidence.py --output "$GITHUB_WORKSPACE/ci-evidence/linux-shows" \
+            --capture "directory=$RUNNER_TEMP/freej-compatibility/test-build/build/tests/windows-show" \
+            --capture "bundle=$RUNNER_TEMP/freej-compatibility/bundle-reference/tests/windows-show" \
+            --capture "suite-log=$RUNNER_TEMP/freej-compatibility/test-build/build/Testing/Temporary/LastTest.log" \
+            --capture "suite-junit=$RUNNER_TEMP/freej-compatibility/test-build/build/tests/test-suite.xml" \
+            --capture "directory-junit=$RUNNER_TEMP/freej-compatibility/test-build/build/tests/windows-show-directory.xml" \
+            --capture "bundle-junit=$RUNNER_TEMP/freej-compatibility/bundle-reference/tests/windows-show-bundle.xml"
+      - name: Upload same-show evidence ZIP
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: linux-same-show-${{ github.run_attempt }}
+          path: |
+            ci-evidence/linux-shows/show-evidence.zip
+            ci-evidence/linux-shows/manifest.json
+          if-no-files-found: error
       - name: Upload compatibility test results
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
