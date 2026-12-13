@@ -166,3 +166,12 @@ cmake -S $repo -B $probe -G Ninja @probeOptions
 cmake --build $probe --parallel $Jobs --verbose
 ctest --test-dir $probe -N
 ctest --test-dir $probe --output-on-failure --no-tests=error --output-junit "$probe/windows-engine.xml"
+ctest --test-dir $probe -N -R '^mixer-portable$'
+ctest --test-dir $probe -V -R '^mixer-portable$' --output-on-failure --no-tests=error --output-junit "$probe/mixer-portable.xml"
+Get-Content -LiteralPath "$probe/tests/mixer/mixer-link-provenance.txt"
+& "$ucrt/bin/ninja.exe" -C $probe -t commands mixer-portable-driver | Tee-Object -FilePath "$probe/mixer-link-commands.txt"
+$capture = "$probe/tests/mixer/mixer-portable-evidence/capture.json"
+Get-FileHash -Algorithm SHA256 -LiteralPath $capture, "$probe/tests/mixer/mixer-portable-evidence/capture-1.txt"
+Write-Output 'FREEJ_MIXER_PORTABLE_JSON_BEGIN'
+Get-Content -Raw -LiteralPath $capture
+Write-Output 'FREEJ_MIXER_PORTABLE_JSON_END'

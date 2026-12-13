@@ -24,6 +24,7 @@
 #include <blitter.h>
 #include <memory>
 #include "sdl_pixels.h"
+#include <mixer.h>
 
 ///////////////////////////////////////////////////////////////////
 // SDL BLITS
@@ -32,16 +33,8 @@
 namespace {
 const char *blit_pixels(void *pixels, SDL_Rect *src, SDL_Surface *dst, SDL_Rect *dest,
                         const Geometry &geometry, bool source_alpha, bool blend, Uint8 alpha) {
-  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface(
-      SDL_CreateSurfaceFrom(geometry.w, geometry.h, freej_pixel_format(source_alpha),
-                            pixels, geometry.bytewidth), SDL_DestroySurface);
-  if (!surface)
-    return "wrap layer pixels";
-  if (!SDL_SetSurfaceBlendMode(surface.get(), blend ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE))
-    return "set blend mode";
-  if (!SDL_SetSurfaceAlphaMod(surface.get(), alpha))
-    return "set opacity";
-  return SDL_BlitSurface(surface.get(), src, dst, dest) ? nullptr : "blit layer pixels";
+  return freej_mixer::blit_pixels({pixels, geometry.w, geometry.h, geometry.bytewidth},
+                                 src, dst, dest, source_alpha, blend, alpha);
 }
 }
 

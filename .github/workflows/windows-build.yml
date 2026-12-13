@@ -63,7 +63,7 @@ jobs:
           New-Item -ItemType Directory -Path $llvm | Out-Null
           tar.exe -xf $archive -C $llvm --strip-components=1
           "FREEJ_LLVM_BIN=$llvm/bin" >> $env:GITHUB_ENV
-      - name: Build pinned engines and run all three probes
+      - name: Build pinned engines and run all root probes
         shell: pwsh
         env:
           FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
@@ -76,6 +76,9 @@ jobs:
           name: windows-probe-results-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/fj/probe/windows-engine.xml
+            ${{ runner.temp }}/fj/probe/mixer-portable.xml
+            ${{ runner.temp }}/fj/probe/mixer-link-commands.txt
+            ${{ runner.temp }}/fj/probe/tests/mixer/
             ${{ runner.temp }}/fj/probe/Testing/Temporary/LastTest.log
             ${{ runner.temp }}/fj/mozjs/share/mozjs-*/provenance.json
             ${{ runner.temp }}/fj/frei0r/*.json

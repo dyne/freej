@@ -3,6 +3,18 @@ set_target_properties(freej_movie_decoder PROPERTIES POSITION_INDEPENDENT_CODE O
 target_include_directories(freej_movie_decoder PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/media")
 target_link_libraries(freej_movie_decoder PRIVATE freej_movie_dependencies)
 
+add_library(freej_mixer OBJECT mixer.cpp)
+set_target_properties(freej_mixer PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(freej_mixer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+if(FREEJ_STRICT_STATIC)
+    target_include_directories(freej_mixer SYSTEM PRIVATE
+        "$<TARGET_PROPERTY:PkgConfig::SDL,INTERFACE_INCLUDE_DIRECTORIES>")
+    target_compile_options(freej_mixer PRIVATE
+        "$<TARGET_PROPERTY:PkgConfig::SDL,INTERFACE_COMPILE_OPTIONS>")
+else()
+    target_link_libraries(freej_mixer PUBLIC PkgConfig::SDL)
+endif()
+
 if(FREEJ_WINDOWS_LITE)
     return() # Portable targets only; the Windows host is added separately.
 endif()
@@ -82,7 +94,7 @@ if(FREEJ_WITH_BLENDER)
 endif()
 target_link_libraries(libfreej
     PUBLIC freej_dependencies
-    PRIVATE freej_ccvt freej_sdl_gfx freej_movie_decoder freej_editor)
+    PRIVATE freej_ccvt freej_sdl_gfx freej_movie_decoder freej_mixer freej_editor)
 if(FREEJ_STRICT_STATIC)
     # The static profile resolves FFTW and libsamplerate from its archive group.
     target_sources(libfreej PRIVATE $<TARGET_OBJECTS:freej_btrack>)
@@ -187,7 +199,8 @@ install(TARGETS freej libfreej
 
 file(GLOB engine_headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
 list(REMOVE_ITEM engine_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/freej.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/freej_plugin.h")
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/freej_plugin.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/mixer.h")
 if(FREEJ_FREI0R_BUNDLED)
     list(REMOVE_ITEM engine_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/frei0r.h")
     install(FILES "${FREEJ_FREI0R_INCLUDE}/frei0r.h" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/freej")
