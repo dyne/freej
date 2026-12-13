@@ -1,5 +1,6 @@
 #pragma once
 #include "mixer.h"
+#include "../engine/filter_chain.h"
 #include <array>
 #include <cmath>
 
@@ -19,14 +20,19 @@ public:
   }
   void visible(MixLayer layer, bool value) { state_[std::size_t(layer)].visible = value; }
   void effect(MixLayer layer, MixEffect value) { state_[std::size_t(layer)].effect = value; }
-  freej_mixer::Draw draw(MixLayer layer, freej_mixer::Draw frame) const {
-    const auto &state = state_[std::size_t(layer)];
+  void add_filter(MixLayer layer, std::shared_ptr<FilterInstance> filter) {
+    state_[std::size_t(layer)].filters.add(std::move(filter));
+  }
+  freej_mixer::Draw draw(MixLayer layer, freej_mixer::Draw frame, double seconds = 0) {
+    auto &state = state_[std::size_t(layer)];
+    frame.frame = state.filters.process(frame.frame, seconds);
     frame.opacity = state.visible ? state.opacity : 0;
     if (state.effect == MixEffect::negative) frame.operation = freej_mixer::Operation::negative;
     return frame;
   }
 private:
-  struct State { Uint8 opacity = 255; bool visible = true; MixEffect effect = MixEffect::none; };
+  struct State { Uint8 opacity = 255; bool visible = true; MixEffect effect = MixEffect::none;
+    freej_engine::FilterChain filters; };
   std::array<State, 3> state_{};
 };
 }

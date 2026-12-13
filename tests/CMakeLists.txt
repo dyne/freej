@@ -1,4 +1,8 @@
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME windows-show COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/windows/show.py"
+    --freej "$<TARGET_FILE:freej>" --platform linux
+    --scratch "${CMAKE_CURRENT_BINARY_DIR}/windows-show")
+set_tests_properties(windows-show PROPERTIES TIMEOUT 90)
 if(FREEJ_WITH_BLENDER)
     set(blender_installed_expect on)
 else()

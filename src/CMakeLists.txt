@@ -16,8 +16,14 @@ else()
 endif()
 
 if(FREEJ_WINDOWS_LITE)
-    add_executable(freej windows/main.cpp windows/playback.cpp)
-    target_link_libraries(freej PRIVATE freej_movie_decoder freej_mixer freej_media_dependencies)
+    add_library(freej_filters OBJECT plugger.cpp frei0r.cpp filter.cpp filter_instance.cpp
+        parameter.cpp linklist.cpp logging.cpp engine/filter_chain.cpp)
+    target_include_directories(freej_filters PUBLIC "${PROJECT_BINARY_DIR}" include)
+    target_include_directories(freej_filters BEFORE PUBLIC "${FREEJ_FREI0R_INCLUDE}")
+    target_link_libraries(freej_filters PUBLIC freej_dependencies)
+    add_executable(freej windows/main.cpp windows/playback.cpp jsparser.cpp context_js.cpp
+        layer_js.cpp filter_js.cpp script_values.cpp show_contract.cpp)
+    target_link_libraries(freej PRIVATE freej_movie_decoder freej_mixer freej_media_dependencies freej_filters freej_mozjs)
     if(MINGW)
         target_link_options(freej PRIVATE -municode)
     endif()
@@ -58,7 +64,7 @@ endif()
 
 add_library(libfreej ${engine_library_type}
     context.cpp layer.cpp screen.cpp geometry.cpp editor/show.cpp
-    engine/frame_step.cpp engine/frame_tick.cpp engine/frame_storage.cpp engine/composition_tick.cpp engine/playback.cpp
+    engine/frame_step.cpp engine/frame_tick.cpp engine/frame_storage.cpp engine/composition_tick.cpp engine/playback.cpp engine/filter_chain.cpp
     fps.cpp blitter.cpp linear_blits.cpp iterator.cpp linklist.cpp
     jsync.cpp closure.cpp callback.cpp
     filter.cpp filter_instance.cpp parameter.cpp
@@ -74,7 +80,7 @@ add_library(libfreej ${engine_library_type}
     joy_ctrl.cpp midi_ctrl.cpp trigger_ctrl.cpp osc_ctrl.cpp wiimote_ctrl.cpp sdl_controller.cpp
     sdl_blits.cpp sdl_screen.cpp sdlgl_screen.cpp gl_screen.cpp soft_screen.cpp aa_screen.cpp
     context_js.cpp parameter_js.cpp layer_js.cpp filter_js.cpp screen_js.cpp
-    jsparser.cpp script_thread.cpp callbacks_js.cpp video_encoder_js.cpp cam_layer_js.cpp image_layer_js.cpp
+    jsparser.cpp script_thread.cpp callbacks_js.cpp script_values.cpp show_contract.cpp video_encoder_js.cpp cam_layer_js.cpp image_layer_js.cpp
     text_layer_js.cpp geo_layer_js.cpp geo_path_js.cpp generator_layer_js.cpp video_layer_js.cpp
     cairo_layer_js.cpp vector_draw_js.cpp audio_collector_js.cpp beat_source_js.cpp kbd_ctrl_js.cpp)
 set_target_properties(libfreej PROPERTIES OUTPUT_NAME freej
@@ -90,6 +96,9 @@ target_compile_definitions(libfreej PUBLIC
     "$<TARGET_PROPERTY:freej_mozjs,INTERFACE_COMPILE_DEFINITIONS>"
     PRIVATE HAVE_CONFIG_H _REENTRANT)
 add_dependencies(libfreej freej_mozjs)
+if(BUILD_TESTING)
+    target_compile_definitions(libfreej PRIVATE FREEJ_SHOW_TESTING)
+endif()
 if(FREEJ_WITH_BLENDER)
     target_sources(libfreej PRIVATE blender_layer.cpp blender_layer_js.cpp)
     if(NOT FREEJ_STRICT_STATIC)

@@ -1,0 +1,133 @@
+"""Run the same show through each platform's real default freej -j path."""
+import argparse
+import base64
+import csv
+import math
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import zlib
+
+def png(path, pixels):
+    def chunk(kind, data):
+        return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
+    rows=b''.join(b'\0'+pixels[y*64:(y+1)*64] for y in range(16))
+    path.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',16,16,8,6,0,0,0))+
+                    chunk(b'IDAT',zlib.compress(rows,9))+chunk(b'IEND',b''))
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('--freej',required=True)
+    p.add_argument('--ffmpeg')
+    p.add_argument('--scratch',type=Path,required=True)
+    p.add_argument('--platform',choices=['windows','linux'],required=True)
+    a=p.parse_args()
+    scratch=a.scratch.resolve();scratch.mkdir(parents=True,exist_ok=True)
+    # Every invocation gets fresh media/capture paths. Earlier runs cannot
+    # conceal filename decoding errors or supply missing fixtures.
+    root=Path(tempfile.mkdtemp(prefix='run-',dir=scratch))
+    freej=str(Path(a.freej).resolve())
+    env={k:v for k,v in os.environ.items() if not k.startswith('FREEJ_TEST_')}
+    env.update(SDL_VIDEO_DRIVER='dummy',SDL_AUDIO_DRIVER='dummy',SDL_VIDEODRIVER='dummy',SDL_AUDIODRIVER='dummy')
+    prefix=[] if a.platform=='windows' else ['-s','16x16']
+    fixture_hashes={}
+    fixture_data=json.loads(Path(__file__).with_name('show-fixtures.json').read_text(encoding='utf-8'))
+    for fixture in fixture_data['fixtures']:
+        content=base64.b64decode(fixture['base64'],validate=True)
+        assert hashlib.sha256(content).hexdigest()==fixture['sha256'],fixture['name']
+        (root/fixture['name']).write_bytes(content)
+        fixture_hashes[fixture['name']]=fixture['sha256']
+    show=Path(__file__).with_name('show.js').read_bytes()
+    (root/'show.js').write_bytes(show)
+    capture=root/'show.rgba';capture.write_bytes(b'')
+    result=subprocess.run([freej,*prefix,'-j','show.js'],cwd=root,env=dict(env,FREEJ_SHOW_CAPTURE=str(capture)),
+                          capture_output=True,timeout=15)
+    (root/'show.log').write_bytes(result.stdout+result.stderr)
+    assert result.returncode==0,(result.returncode,result.stderr.decode(errors='replace'))
+    data=capture.read_bytes()
+    assert len(data)==108*16*16*4,('expected one checkpoint per run(0)',len(data))
+    frames=[]
+    for tick in range(100):
+        alpha=math.floor(min(1,tick/50)*255+0.5)
+        filtered=(96,64,32) if tick<50 else (224,192,160)
+        color=tuple((v*alpha+b*(255-alpha)+127)//255 for v,b in zip(filtered,(40,80,120)))
+        expected=bytearray()
+        for y in range(16):
+            for x in range(16):
+                opacity=(0,128,255)[x%3] if tick>=75 else 0
+                expected.extend((s*opacity+d*(255-opacity))//255 for s,d in zip((20,200,60),color))
+                expected.append(255)
+        frame=data[(8+tick)*1024:(9+tick)*1024]
+        deviations=[abs(x-y) for x,y in zip(frame,expected)]
+        assert max(deviations)<=1,('pixel mismatch',tick,max(deviations),frame[:12].hex(),expected[:12].hex())
+        frames.append(dict(logical_frame=tick,time=tick/25,sha256=hashlib.sha256(frame).hexdigest(),max_error=max(deviations)))
+    cases=[]
+    negatives={'syntax.js':'var broken = ;','unknown.js':'var l=new MovieLayer("base é.mkv"); add_layer(l); l.add_filter(new Filter("unknown-filter"));',
+               'missing-media.js':'new MovieLayer("missing movie.mkv");'}
+    for name,source in negatives.items():
+        (root/name).write_text(source,encoding='utf-8')
+    negatives['missing-script.js']=''
+    for name in negatives:
+        run=subprocess.run([freej,*prefix,'-j',name],cwd=root,env=env,capture_output=True,timeout=8)
+        (root/(name+'.log')).write_bytes(run.stdout+run.stderr)
+        assert run.returncode!=0 and run.stderr,(name,run.returncode,run.stderr)
+        cases.append(dict(case=name,exit=run.returncode))
+    if a.platform=='windows':
+        for name,source in [('busy.js','while(true) {}'),('running.js','while(true) run(0);'),
+                            ('long-run.js','run(3600);'),('backend.js','new TextLayer();')]:
+            (root/name).write_text(source)
+            run=subprocess.run([freej,'-j',name],cwd=root,env=dict(env,FREEJ_TEST_QUIT_MS='150'),capture_output=True,timeout=5)
+            (root/(name+'.log')).write_bytes(run.stdout+run.stderr)
+            assert run.returncode==(1 if name=='backend.js' else 0),(name,run.returncode,run.stderr)
+            cases.append(dict(case=name,exit=run.returncode))
+        # The show adapter uses the same production BASE queue as positional
+        # playback: SECOND audio is discarded and early drain keeps advancing.
+        for name,duration in [('audio',1.0),('early-audio',0.18)]:
+            sources=[]
+            expected=None
+            for which,tone in [('primary',440),('secondary',1000)]:
+                count=round(48000*(duration if which=='primary' else 1))
+                pcm=struct.pack('<'+'f'*count,*[0.125*math.sin(2*math.pi*tone*n/48000) for n in range(count)])
+                raw=root/(name+'-'+which+'.f32');raw.write_bytes(pcm)
+                video=root/(name+'-'+which+'.mkv')
+                source=root/('base é.mkv' if which=='primary' else 'second 日本.mkv')
+                encoded=subprocess.run([a.ffmpeg,'-v','error','-y','-i',str(source),'-f','f32le','-ar','48000','-ac','1',
+                    '-i',str(raw),'-map','0:v','-map','1:a','-c:v','copy','-c:a','pcm_f32le',str(video)],capture_output=True,timeout=15)
+                assert encoded.returncode==0,encoded.stderr
+                sources.append(video.name)
+                if which=='primary':expected=pcm
+            script=root/(name+'.js')
+            script.write_text('var a=new MovieLayer('+json.dumps(sources[0])+');var b=new MovieLayer('+json.dumps(sources[1])+');'
+                'add_layer(a);add_layer(b);a.start();b.start();run(0.65);quit();')
+            prefix_capture=root/name
+            run=subprocess.run([freej,'-j',str(script)],cwd=root,env=dict(env,FREEJ_PLAYBACK_CAPTURE=str(prefix_capture)),
+                               capture_output=True,timeout=8)
+            (root/(name+'.log')).write_bytes(run.stdout+run.stderr)
+            assert run.returncode==0,(name,run.returncode,run.stderr)
+            actual=prefix_capture.with_suffix('.f32').read_bytes()
+            assert actual and actual==expected[:len(actual)],(name,len(actual),len(expected))
+            assert len(actual)==len(expected) if name=='early-audio' else len(actual)>=int(0.65*48000)*4,name
+            rows=[{k:int(v) for k,v in row.items()} for row in csv.DictReader(prefix_capture.with_suffix('.csv').open())]
+            assert rows and rows[-1]['clock_us']>=650000,(name,rows[-1] if rows else None)
+            assert all(x['clock_us']<=y['clock_us'] for x,y in zip(rows,rows[1:])),name
+            assert max(row['queued_bytes'] for row in rows)<=96000,name
+            assert all(0<=row['clock_us']-row['base_us']<65000 for row in rows if row['base_us']>=0),name
+            active=[row for row in rows if row['queued_bytes']>0]
+            error=max(abs(row['clock_us']-(row['submitted_samples']-row['queued_bytes']//4)*1000000//48000) for row in active)
+            assert error<25000,(name,'BASE audio clock mismatch',error)
+            cases.append(dict(case=name,exit=run.returncode,pcm_sha256=hashlib.sha256(actual).hexdigest(),
+                              pcm_bytes=len(actual),clock_us=rows[-1]['clock_us'],audio_clock_error_us=error,rows=len(rows)))
+    report=dict(platform=a.platform,scratch=str(root),script_sha256=hashlib.sha256(show).hexdigest(),fixtures=fixture_hashes,
+                frames=frames,cases=cases,capture_sha256=hashlib.sha256(data).hexdigest(),exit=result.returncode)
+    (root/'results.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
+    (scratch/'results.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
+    print(json.dumps(dict(script_sha256=report['script_sha256'],fixtures=fixture_hashes,
+                         max_pixel_error=max(frame['max_error'] for frame in frames)),ensure_ascii=True))
+    print(f'{a.platform}: same default -j show, 100 checked logical frame checkpoints, {len(cases)} error/close cases passed')
+
+if __name__=='__main__':
+    main()

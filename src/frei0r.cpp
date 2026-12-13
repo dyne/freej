@@ -371,7 +371,11 @@ bool Freior::construct(FilterInstance *inst, unsigned width, unsigned height) {
   const size_t pixels = size_t(width) * height;
   if (slots && pixels > SIZE_MAX / 4 / slots) return false;
   void *scratch = nullptr;
+#ifdef HAVE_WINDOWS
+  if (slots && !(scratch = malloc(pixels * 4 * slots))) return false;
+#else
   if (slots && posix_memalign(&scratch, 16, pixels * 4 * slots) != 0) return false;
+#endif
   {
     std::lock_guard<std::mutex> call_lock(module->calls);
     inst->core = module->abi.construct(width, height);

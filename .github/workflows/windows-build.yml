@@ -81,7 +81,10 @@ jobs:
             ${{ runner.temp }}/fj/probe/tests/mixer/
             ${{ runner.temp }}/fj/probe/tests/windows/playback/
             ${{ runner.temp }}/fj/probe/tests/windows/mix/
+            ${{ runner.temp }}/fj/probe/tests/windows/bundle/
+            ${{ runner.temp }}/fj/probe/tests/windows/show/
             ${{ runner.temp }}/fj/probe/Testing/Temporary/LastTest.log
             ${{ runner.temp }}/fj/mozjs/share/mozjs-*/provenance.json
             ${{ runner.temp }}/fj/frei0r/*.json
+            ${{ runner.temp }}/fj/frei0r/source/frei0r-init.patch
           if-no-files-found: ignore

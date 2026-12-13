@@ -219,7 +219,7 @@ void cmdline(int argc, char **argv) {
       if(!fd) {
 	error("can't open JS file '%s': %s", optarg, strerror(errno));
 	error("missing script, fatal error.");
-	exit(0);
+	exit(1);
       }
       else {
 	javascript = optarg;
@@ -320,6 +320,7 @@ static std::jthread watch_live_interrupt(Context &context) {
 }
 
 static int live_main(int argc,char **argv,const std::string *rehearsal_script=nullptr) {
+  bool script_ok=true;
   std::optional<freej_engine::InterruptSignal> interrupt;
   std::vector<std::unique_ptr<Layer>> command_line_layers;
   std::unique_ptr<Context> context;
@@ -403,7 +404,8 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
     if (!freej->quit && (rehearsal_script || !javascript.empty())) {
       std::string script=rehearsal_script ? *rehearsal_script : javascript;
       freej->interactive = false;
-      freej->open_script(script.data());
+      script_ok=freej->open_script(script.data())!=0;
+      if (!script_ok) freej->quit=true;
       freej->interactive = true;
     }
 
@@ -445,7 +447,8 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
 #ifdef WITH_AUDIO
   PipeWireClient::PackUpAndGoHome();
 #endif
-  return freej_engine::InterruptSignal::requested() ? 130 : 1;
+  return freej_engine::InterruptSignal::requested() ? 130 :
+    (!javascript.empty() || rehearsal_script) && script_ok ? 0 : 1;
 }
 
 int main(int argc,char **argv) {

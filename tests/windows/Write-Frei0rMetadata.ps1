@@ -5,13 +5,20 @@ function Write-FreejFrei0rMetadata {
         [Parameter(Mandatory)][string] $Build,
         [Parameter(Mandatory)][string] $Stage,
         [Parameter(Mandatory)][object] $SourceIdentity,
-        [Parameter(Mandatory)][string] $Ucrt64
+        [Parameter(Mandatory)][string] $Ucrt64,
+        [Parameter(Mandatory)][string] $Patch,
+        [switch] $NoCompilerCache
     )
     $bundle = 'lib/libfrei0r-bundle-static.a'
+    New-Item -ItemType Directory -Path "$Stage/source" -Force | Out-Null
+    Copy-Item -LiteralPath $Patch -Destination "$Stage/source/frei0r-init.patch"
+    $patches = @(@{ path = 'source/frei0r-init.patch'
+        sha256 = (Get-FileHash -LiteralPath $Patch).Hash.ToLowerInvariant()
+        reason = 'Normalize three no-op initializers to the FreeJ nonzero success convention' })
     $metadataObject = "$Build/windows-bundle-metadata.o"
     $metadataExecutable = "$Build/windows-bundle-metadata.exe"
     $compiler = "$Ucrt64/bin/gcc.exe"
-    $cache = Get-Command ccache.exe -ErrorAction SilentlyContinue
+    $cache = if (!$NoCompilerCache) { Get-Command ccache.exe -ErrorAction SilentlyContinue } else { $null }
     $compile = @("-I$Stage/include", '-c', "$Source/cmake/linux-portable-metadata.c", '-o', $metadataObject)
     if ($cache) { & $cache.Source $compiler @compile } else { & $compiler @compile }
     & "$Ucrt64/bin/g++.exe" $metadataObject "$Stage/$bundle" -o $metadataExecutable
@@ -60,7 +67,7 @@ function Write-FreejFrei0rMetadata {
             $files[$relative] = (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
         }
     }
-    @{ schema_version = 1; source = $SourceIdentity; files = $files
+    @{ schema_version = 1; source = $SourceIdentity; files = $files; patches = $patches
        compiler = @{ prefix = $Ucrt64; target = $target; version = $version }
        bundle_profile = 'all'; without = @('OpenCV', 'Cairo', 'GAVL', 'OpenGL') } |
         ConvertTo-Json -Depth 10 | Set-Content -LiteralPath "$Stage/provenance.json"

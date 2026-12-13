@@ -45,3 +45,17 @@ add_test(NAME windows-mix COMMAND "${Python3_EXECUTABLE}"
     --ffmpeg "${FREEJ_FIXTURE_FFMPEG}" --scratch "${CMAKE_CURRENT_BINARY_DIR}/mix")
 set_tests_properties(windows-mix PROPERTIES TIMEOUT 90
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
+
+add_executable(windows-bundle bundle.cpp ../../src/editor/json.cpp)
+target_link_libraries(windows-bundle PRIVATE freej_filters freej_mixer)
+add_test(NAME windows-bundle COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/bundle.py"
+    --probe "$<TARGET_FILE:windows-bundle>" --stage "${FREEJ_FREI0R_BUNDLE}"
+    --freej "$<TARGET_FILE:freej>" --ffmpeg "${FREEJ_FIXTURE_FFMPEG}"
+    --scratch "${CMAKE_CURRENT_BINARY_DIR}/bundle")
+set_tests_properties(windows-bundle PROPERTIES TIMEOUT 90
+    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;FREI0R_PATH=;FREEJ_PLUGIN_PATH=;HOME=")
+
+add_test(NAME windows-show COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/show.py"
+    --freej "$<TARGET_FILE:freej>" --ffmpeg "${FREEJ_FIXTURE_FFMPEG}" --platform windows
+    --scratch "${CMAKE_CURRENT_BINARY_DIR}/show")
+set_tests_properties(windows-show PROPERTIES TIMEOUT 90)

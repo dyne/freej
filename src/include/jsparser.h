@@ -123,6 +123,7 @@ private:
     std::vector<Binding<OscController>> osc_receivers_;
     std::vector<Binding<ControllerListener>> controller_listeners_;
     std::map<Layer *, LayerBinding> layers_;
+    std::vector<std::unique_ptr<JS::PersistentRootedObject>> filter_roots_;
     std::map<VideoEncoder *, JS::PersistentRootedObject> encoders_;
     std::vector<std::shared_ptr<AudioCollector>> audio_collectors_;
 #ifdef WITH_AUDIO
@@ -150,6 +151,7 @@ class JsParser {
     ShowId show_id(JSContext *cx) const;
     static constexpr ShowId max_show_id = (ShowId{1} << 53) - 1;
     bool own_layer(JSContext *cx, JS::HandleObject object, Layer *layer);
+    bool root_filter(JSContext *cx, JS::HandleObject object);
     JSObject *layer_object(JSContext *cx, Layer *layer, JSObject *parent);
     bool own_encoder(JSContext *cx, JSObject *object, VideoEncoder *encoder);
     bool own_audio_collector(JSContext *cx, const std::shared_ptr<AudioCollector> &collector);

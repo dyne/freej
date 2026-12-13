@@ -1,3 +1,7 @@
+#include <config.h>
+#ifdef HAVE_WINDOWS
+#include "windows/filter_bindings.inc"
+#else
 /*  FreeJ - New Freior based Filter class
  *
  *  Copyright (C) 2007-2010 Denis Roio <jaromil@dyne.org>
@@ -37,6 +41,7 @@ $Id: $
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include "show_contract.h"
 
 
 DECLARE_CLASS("Filter", filter_class);
@@ -287,7 +292,11 @@ JS(filter_constructor) {
   if (!owner || !js_get_string(cx, argv[0], name))
     return false;
 
-  Filter *filter = owner->filters.search(name.c_str(), &idx);
+  Filter *filter=nullptr;
+  for (const auto &entry : owner->plugger.catalog())
+    if (entry.first==name) { filter=entry.second.get(); break; }
+  // Existing Linux shows may continue using their display-name registration.
+  if (!filter) filter=owner->filters.search(name.c_str(),&idx);
   
   if(!filter) {
     error("filter not found: %s",name.c_str());
@@ -301,6 +310,8 @@ JS(filter_constructor) {
 
   if(!js_set_private(obj, (void*)filter_instance))
     JS_ERROR("internal error setting private value");
+
+  if (!owner->js->root_filter(cx,obj)) return false;
 
   rval.set(JS::ObjectOrNullValue(obj));
   return true;
@@ -327,87 +338,9 @@ JS(filter_activate) {
 
 
 JS(filter_set_parameter) {
-  func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
-  int idx;
-  std::string name = "(index)";
-  Parameter *param;
-  double val[3];
-
-  
-  if(argc < 2)
-    JS_ERROR("missing arguments: name, values");
-
-
-  FilterInstance *filter_instance = (FilterInstance*)js_private(obj);
-  if(!filter_instance) {
-    error("%u:%s:%s :: Filter core data is NULL",
-	  __LINE__,__FILE__,__FUNCTION__);
-    return false;
-  }
-  
-  std::lock_guard<Linklist<Parameter>> lock(filter_instance->parameters);
-  if ((argv[0]).isNumber()) {
-    if (!js_get_int(cx, argv[0], idx))
-      return false;
-    param = filter_instance->parameters.pick(idx);
-  } else {
-    if (!js_get_string(cx, argv[0], name))
-      return false;
-    param = filter_instance->parameters.search(name.c_str(), &idx);
-  }
-
-  if(!param) { 
-    error("parameter %s not found in filter %s", name.c_str(), filter_instance->proto->name);
-    return true;
-  }
-  
-  switch(param->type) {
-    
-  case Parameter::BOOL:
-  case Parameter::NUMBER:
-    {
-      if(!JS::ToNumber(cx, argv[1], &val[0])) {
-        error("set parameter called with an invalid value for filter %s",
-	      filter_instance->proto->name);
-        break;
-      }
-      func("javascript %s->%s to [%.5f]",
-	   filter_instance->proto->name, param->name, val[0]);
-      //  filter_instance->proto->set_parameter_value( filter_instance->instance, &val, it->second );
-      
-      if (param->type == Parameter::BOOL) {
-        bool enabled = val[0] != 0.0;
-        filter_instance->set_parameter_value(idx, &enabled);
-      } else {
-        filter_instance->set_parameter_value(idx, &val[0]);
-      }
-      break; 
-    }
-  case Parameter::POSITION:
-    JS_CHECK_ARGC(3);
-    if(!JS::ToNumber(cx, argv[1], &val[0])) {
-      error("set parameter called with an invalid value for filter %s",
-	    filter_instance->proto->name);
-      break;
-    }
-    if(!JS::ToNumber(cx, argv[2], &val[1])) {
-      error("set parameter called with an invalid value for filter %s",
-	    filter_instance->proto->name);
-      break;
-    }
-    func("javascript %s->%s to x[%.1f] y[%.1f]",
-	 filter_instance->proto->name, param->name, val[0], val[1]);
-    //  filter_instance->proto->set_parameter_value( filter_instance->instance, &val, it->second );
-    
-    filter_instance->set_parameter_value(idx, &val[0]);
-    break; 
-    
-  default:
-    error("parameter of unknown type: %s->%s", filter_instance->proto->name, param->name);
-    break;
-  }
-  return true;
-
+  auto *instance=static_cast<FilterInstance *>(js_private(obj));
+  if (!instance) JS_ERROR("invalid Filter");
+  return freej_show::parameter(cx,*instance,argc,argv,false);
 }
 
 JSP(filter_list_parameters) {
@@ -493,3 +426,4 @@ JSP(filter_get_author) {
 // list parameters (return an array)
 // description and info
 // activate and deactivate filter
+#endif // HAVE_WINDOWS

@@ -139,6 +139,15 @@ $frei0rSource = "$workPath/frei0r-src"
 $frei0rBuild = "$workPath/frei0r-build"
 New-Item -ItemType Directory -Path $frei0rSource | Out-Null
 & $tar -xf $frei0rArchive -C $frei0rSource --strip-components=1
+$frei0rPatch = "$PSScriptRoot/frei0r-init.patch"
+$oldCeiling = $env:GIT_CEILING_DIRECTORIES
+$env:GIT_CEILING_DIRECTORIES = $workPath
+try {
+    & $git -c core.autocrlf=false -C $frei0rSource apply --check $frei0rPatch
+    & $git -c core.autocrlf=false -C $frei0rSource apply $frei0rPatch
+} finally {
+    $env:GIT_CEILING_DIRECTORIES = $oldCeiling
+}
 $bundleOptions = @("-DFREI0R_VERSION=$($pin.version)", '-DFREI0R_BUILD_BUNDLE=ON',
     '-DFREI0R_BUNDLE_PROFILE=all', '-DWITHOUT_OPENCV=ON', '-DWITHOUT_CAIRO=ON',
     '-DWITHOUT_GAVL=ON', '-DWITHOUT_OPENGL=ON', '-DBUILD_TESTING=OFF',
@@ -155,7 +164,7 @@ Copy-Item -LiteralPath "$frei0rSource/include/frei0r/bundle.h" -Destination "$fr
 $bundle = 'lib/libfrei0r-bundle-static.a'
 Copy-Item -LiteralPath "$frei0rBuild/libfrei0r-bundle-static.a" -Destination "$frei0r/$bundle"
 . "$PSScriptRoot/Write-Frei0rMetadata.ps1"
-Write-FreejFrei0rMetadata -Source $frei0rSource -Build $frei0rBuild -Stage $frei0r -SourceIdentity $pin -Ucrt64 $ucrt
+Write-FreejFrei0rMetadata -Source $frei0rSource -Build $frei0rBuild -Stage $frei0r -SourceIdentity $pin -Ucrt64 $ucrt -Patch $frei0rPatch
 
 $probe = "$workPath/probe"
 $probeOptions = @('-DFREEJ_NATIVE_PROFILE=windows-lite', "-DFREEJ_MOZJS_STAGE=$js",

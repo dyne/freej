@@ -1,3 +1,7 @@
+#include <config.h>
+#ifdef HAVE_WINDOWS
+#include "windows/context_bindings.inc"
+#else
 #include "editor/show.h"
 /*  FreeJ
  *  (c) Copyright 2001-2009 Denis Roio <jaromil@dyne.org>
@@ -24,6 +28,11 @@
 #include <js/JSON.h>
 #include <dirent.h>
 #include <cmath>
+#include "show_contract.h"
+#include "engine/surface_lock.h"
+#include "sdl_pixels.h"
+#include <filesystem>
+#include <fstream>
 
 #include <callbacks_js.h>
 #include <jsparser_data.h>
@@ -104,7 +113,7 @@ JS(cafudda) {
   if (!owner)
     return false;
   double seconds = 0;
-  if (argc && !js_get_double(cx, argv[0], seconds))
+  if (!freej_show::duration(cx,argc,argv,seconds))
     return false;
   if (owner->show_callback_only || owner->show_in_callback)
     JS_ERROR("let FreeJ advance the on_show_frame callback");
@@ -119,6 +128,24 @@ JS(cafudda) {
     JS_ReportErrorUTF8(cx, "%s", error.what());
     return false;
   }
+#ifdef FREEJ_SHOW_TESTING
+  // Sample the real production viewport at an explicit script frame boundary.
+  if (const auto *path=std::getenv("FREEJ_SHOW_CAPTURE")) {
+    bool captured=false;
+    script_thread::on_host([&] {
+      auto *screen=owner->screen;
+      if (!screen) return;
+      const freej_engine::SurfaceLock display(*screen);
+      if (!display) return;
+      std::vector<unsigned char> rgba(std::size_t(screen->geo.w)*screen->geo.h*4);
+      if (!SDL_ConvertPixels(screen->geo.w,screen->geo.h,freej_pixel_format(),screen->get_surface(),screen->geo.bytewidth,
+          SDL_PIXELFORMAT_RGBA32,rgba.data(),screen->geo.w*4)) return;
+      std::ofstream output(std::filesystem::u8path(path),std::ios::binary|std::ios::app);
+      output.write(reinterpret_cast<const char *>(rgba.data()),rgba.size());captured=bool(output);
+    });
+    if (!captured) JS_ERROR("cannot capture production show viewport");
+  }
+#endif
   return true;
 }
 
@@ -833,4 +860,5 @@ JS(reset_js) {
   owner->reset();
   return true;
 }
+#endif // HAVE_WINDOWS
 
