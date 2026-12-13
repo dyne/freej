@@ -78,10 +78,11 @@ above; device capture, text, geometry, SVG, PDF, Blender, encoders and controlle
 are unavailable and report an explicit backend error. The Linux host retains
 its complete existing API and display-name filter aliases. Script file,
 syntax, media and plugin errors produce diagnostics. Windows returns zero
-for success and one for errors; Linux retains its established successful
-live-show status one and uses distinct status two for invalid scripts.
+for success and one for errors. Linux retains its existing CLI conventions,
+including live-show success status one and missing-script status zero with
+mandatory diagnostics; its existing recoverable-error behavior is unchanged.
 
-For a visible, audible desktop check, generate six-second local inputs and
+For a visible, audible desktop check, generate sixteen-second local inputs and
 copy the exact reference show into their directory:
 
 ```powershell
@@ -90,10 +91,11 @@ Set-Location "C:\Shows\FreeJ demo"
 freej -j .\show.js
 ```
 
-The four-second reference fades SECOND over BASE for two seconds, animates its
-brightness through 65 values over 2.56 seconds, then reveals transparent,
-half-alpha and opaque PNG regions in the last
-second. Only the 440 Hz BASE tone should be audible. Close during the fade to
+The reference presents 100 logical control samples over about twelve seconds,
+plus startup warmup. It fades SECOND over BASE for six seconds, animates its
+brightness through 65 values over 7.68 seconds, then reveals transparent,
+half-alpha and opaque PNG regions for the final three seconds. Only the
+440 Hz BASE tone should be audible. Close during the fade to
 check early termination, then launch again and let the script finish. The show
 uses its BASE geometry and also runs on Linux with
 `freej -s 640x360 -j show.js`.
@@ -102,11 +104,17 @@ uses its BASE geometry and also runs on Linux with
 `freej -j`. Its small exact lossless fixtures are decoded from the checked
 `tests/windows/show-fixtures.json`, so both hosts receive identical bytes
 without needing a fixture-generation executable on Linux. Tests sample actual
-production viewports at explicit `run(0)` checkpoints; the fixed logical control
-times and source colors have independently computed expected pixels, allowing
+production viewports after holding each control value for three native
+`run(0)` ticks. This preserves Linux's asynchronous native feed semantics while
+comparing the same settled render phase on both hosts. All 308 native captures
+are retained, and the third tick of each of 100 samples is checked against
+independently computed LUT and integer composition pixels, allowing
 one byte for SDL alpha rounding. Linux CI retains its full default DIRECTORY
 suite with the qualified native brightness module in a fresh HOME, then runs
 the same reference using a compatibility build linked to the pinned BUNDLE
 archive with an empty HOME and no directory module. Both backend reports and
-raw frames are retained. Windows additionally checks BASE-only emitted
+raw frames are retained. The harness writes identity and pixel reports before
+asserting failures; always-run CI steps package the raw captures, reports and
+logs in workspace-relative `linux-same-show-*` / `windows-same-show-*` evidence
+ZIP artifacts, including when the main suite fails. Windows additionally checks BASE-only emitted
 PCM, its master clock, early audio drain and bounded close/error paths.
