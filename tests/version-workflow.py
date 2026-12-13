@@ -294,7 +294,14 @@ class VersionWorkflow(unittest.TestCase):
         ignored = native["on"]["pull_request"]["paths-ignore"]
         self.assertIn("website/**", ignored)
         self.assertEqual(workflow["on"]["push"]["paths-ignore"], ignored)
-        self.assertEqual(set(native["jobs"]), {"release-tests", "musl", "wasm-frame-probe"})
+        self.assertEqual(set(native["jobs"]), {"release-tests", "compatibility", "musl", "wasm-frame-probe"})
+        compatibility = native["jobs"]["compatibility"]
+        self.assertNotIn("needs", compatibility)
+        self.assertNotIn("if", compatibility)
+        self.assertEqual(compatibility["env"]["FREEJ_CI_TEST_SUITE"], "full")
+        checks, = [step for step in compatibility["steps"]
+                   if "tests/freej-build-test.sh" in step.get("run", "")]
+        self.assertIn("tests/freej-build-test.sh -DFREEJ_NATIVE_PROFILE=compatibility", checks["run"])
         musl = native["jobs"]["musl"]
         self.assertNotIn("needs", musl)
         self.assertNotIn("if", musl)
