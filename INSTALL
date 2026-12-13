@@ -107,7 +107,14 @@ Windows native dependency profile (not yet a supported release)
 Configure from the repository root. Native Windows defaults to windows-lite;
 Linux still defaults to compatibility. windows-lite builds the production movie
 decoder and three qualification probes, excluding the Linux device/editor/SDK
-graph. The playback executable is not yet available in this profile. It requires
+graph. It also builds src/freej.exe for BASE [SECOND] [OVERLAY.png] local playback,
+including BASE OVERLAY.png without a second movie. Quote Unicode/space paths.
+SECOND starts at 50% opacity and PNG at full opacity with its source alpha.
+Every layer fits BASE while preserving its aspect ratio. Resizing fits that
+composition inside the physical window surface with black letterbox bars.
+The first movie supplies sound; the second holds its final frame until BASE
+ends. Closing the window cancels immediately; normal EOF drains primary sound.
+It requires
 native Windows x64, CMake 3.24+, Ninja, C++20 and pkg-config.
 It checks the same retained library floors as the root: SDL3 3.4.20,
 SDL3_image 3.4.8, libavformat 61.7.100, libavcodec 61.19.100,
@@ -142,6 +149,35 @@ they are required production dependencies. Use a fresh build directory to check
 the implicit Windows default by omitting FREEJ_NATIVE_PROFILE. BUILD_TESTING=OFF
 omits probes but still requires valid engine and plugin stages. tests/windows
 has no independent build graph. The FFmpeg CLI remains only a fixture tool.
+
+windows-playback resolves the normal freej target with CMake, generates tiny
+lossless counter movies and timestamped audio markers, and exercises shared
+clock selection, unequal clip lengths, silent input, early audio EOF, timestamp
+offsets, delayed sound, device failure, invalid input and window-close handling.
+Its build-tree tests/windows/playback directory retains .csv clock/PTS/counter
+traces, .rgba composition frames, .f32 primary PCM, fixtures, diagnostics and
+results.json. The PCM tap verifies only BASE reaches SDL; listening still
+requires desktop review. FREEJ_PLAYBACK_CAPTURE=PREFIX enables these diagnostic
+taps for a normal run. FREEJ_TEST_QUIT_MS injects SDL_QUIT only when the target
+was built with BUILD_TESTING; shipped builds should disable BUILD_TESTING.
+Playback decodes in batches of 32 results, queues at most half a second of
+primary sound and caps future pictures per source by 64 frames / approximately
+64 MiB (at least two frames). It skips late pictures against the common clock,
+preserves millisecond container timestamp rounding for contiguous sound, and
+uses steady time after primary audio drains. SDL initialization, device, input,
+decode and presentation failures include their failing operation and exit 1.
+
+windows-mix resolves the same executable and compares its normalized RGBA
+captures with the frozen original Linux reference. It checks opacity 0/128/255,
+PNG alpha and visibility, NEG and control changes during playback. Unicode
+fixtures exercise BASE, BASE SECOND, BASE PNG and BASE SECOND PNG, plus resize,
+help and malformed inputs. Original captures and results.json remain under
+tests/windows/mix in the build tree. The small MixControls interface in
+src/windows/mix.h stores event-loop-owned opacity, visibility and effect state
+for reuse by the show host; all rendering still uses freej_mixer::Renderer.
+FREEJ_TEST_* controls exist only in BUILD_TESTING builds and are not CLI options.
+Automated dummy-driver resize is a layout regression check; real 100%/150%
+desktop scaling, visible transparency and audible sound require desktop review.
 
 Use a fresh build directory when switching from MSVC or another prefix. The
 compiler launcher automatically selects UCRT64 ccache; its cache directory

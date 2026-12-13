@@ -31,3 +31,17 @@ target_link_libraries(windows-engine-probe PRIVATE
     freej_mozjs freej_frei0r freej_media_dependencies)
 add_test(NAME windows-engine-probe COMMAND windows-engine-probe "${FREEJ_WINDOWS_ENGINE_FILTER_ID}")
 set_tests_properties(windows-engine-probe PROPERTIES TIMEOUT 60)
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_program(FREEJ_FIXTURE_FFMPEG ffmpeg REQUIRED)
+add_test(NAME windows-playback COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/playback.py" --freej "$<TARGET_FILE:freej>"
+    --ffmpeg "${FREEJ_FIXTURE_FFMPEG}" --scratch "${CMAKE_CURRENT_BINARY_DIR}/playback")
+set_tests_properties(windows-playback PROPERTIES TIMEOUT 90
+    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
+
+add_test(NAME windows-mix COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mix.py" --freej "$<TARGET_FILE:freej>"
+    --ffmpeg "${FREEJ_FIXTURE_FFMPEG}" --scratch "${CMAKE_CURRENT_BINARY_DIR}/mix")
+set_tests_properties(windows-mix PROPERTIES TIMEOUT 90
+    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
