@@ -1,0 +1,25 @@
+diff --git a/build/moz.configure/windows-toolchain.configure b/build/moz.configure/windows-toolchain.configure
+--- a/build/moz.configure/windows-toolchain.configure
++++ b/build/moz.configure/windows-toolchain.configure
+@@ -403,3 +403,5 @@ with only_when(target_is_windows):
+-    @depends_if(vc_path)
+-    def windows_toolchain_flags(vc_path):
++    @depends_if(vc_path, target)
++    def windows_toolchain_flags(vc_path, target):
++        if target.abi != "msvc":
++            return []
+         return [f"-I{os.path.join(vc_path, 'include')}"]
+diff --git a/mozglue/misc/WindowsDiagnostics.h b/mozglue/misc/WindowsDiagnostics.h
+--- a/mozglue/misc/WindowsDiagnostics.h
++++ b/mozglue/misc/WindowsDiagnostics.h
+@@ -22,1 +22,2 @@
+ #include <functional>
++#include <stdint.h>
+diff --git a/js/src/build/moz.build b/js/src/build/moz.build
+--- a/js/src/build/moz.build
++++ b/js/src/build/moz.build
+@@ -91,1 +91,4 @@ if CONFIG["OS_ARCH"] == "WINNT":
++if CONFIG["OS_ARCH"] == "WINNT" and CONFIG["CC_TYPE"] == "clang":
++    OS_LIBS += ["winpthread"]
++
+ OS_LIBS += CONFIG["LIBATOMIC_LIBS"]
