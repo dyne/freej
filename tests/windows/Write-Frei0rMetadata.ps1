@@ -12,8 +12,16 @@ function Write-FreejFrei0rMetadata {
     $bundle = 'lib/libfrei0r-bundle-static.a'
     New-Item -ItemType Directory -Path "$Stage/source" -Force | Out-Null
     Copy-Item -LiteralPath $Patch -Destination "$Stage/source/frei0r-init.patch"
+    $normalizedFiles = @('src/filter/autothresh0ld/autothresh0ld.c',
+        'src/filter/colorenhance/colorenhance.c', 'src/filter/pixs0r/pixs0r.cc')
+    $patchedSource = @{}
+    foreach ($relative in $normalizedFiles) {
+        $patchedSource[$relative] = (Get-FileHash -LiteralPath "$Source/$relative").Hash.ToLowerInvariant()
+    }
     $patches = @(@{ path = 'source/frei0r-init.patch'
         sha256 = (Get-FileHash -LiteralPath $Patch).Hash.ToLowerInvariant()
+        source_normalization = @{ kind = 'crlf-to-lf'; paths = $normalizedFiles }
+        patched_source_sha256 = $patchedSource
         reason = 'Normalize three no-op initializers to the FreeJ nonzero success convention' })
     $metadataObject = "$Build/windows-bundle-metadata.o"
     $metadataExecutable = "$Build/windows-bundle-metadata.exe"
