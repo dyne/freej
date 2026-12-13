@@ -1,0 +1,87 @@
+name: Windows native probes
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-probes:
+    name: Windows x64 UCRT64 media and engine
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-sdl3-image
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-python
+      - name: Record UCRT64 prefix and media SDK versions
+        shell: msys2 {0}
+        run: |
+          echo "FREEJ_UCRT64=$(cygpath -am /ucrt64)" >> "$GITHUB_ENV"
+          pkg-config --modversion sdl3 sdl3-image libavformat libavcodec libavutil libswscale libswresample
+          g++ --version
+          ffmpeg -version
+      - name: Build and run the media probes first
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ucrt = $env:FREEJ_UCRT64
+          $env:PATH = "$ucrt/bin;$env:SystemRoot/System32;$env:SystemRoot"
+          $env:PKG_CONFIG_LIBDIR = "$ucrt/lib/pkgconfig;$ucrt/share/pkgconfig"
+          $build = "$env:RUNNER_TEMP/freej-media"
+          cmake -S tests/windows -B $build -G Ninja
+          cmake --build $build --parallel 4
+          ctest --test-dir $build --output-on-failure --no-tests=error --output-junit "$build/windows-media.xml"
+      - name: Install the pinned Rust target and LLVM toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $rust = '1.100.1-x86_64-pc-windows-msvc'
+          rustup toolchain install $rust --profile minimal --target x86_64-pc-windows-gnullvm
+          "RUSTUP_TOOLCHAIN=$rust" >> $env:GITHUB_ENV
+          $name = 'clang+llvm-22.1.3-x86_64-pc-windows-msvc'
+          $archive = "$env:RUNNER_TEMP/llvm.tar.xz"
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.3/$name.tar.xz"
+          curl.exe --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' --output $archive $url
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne 'f2d7d200f72c83880aa2c1c00f6b6a67d0ea607ea663dafbd0cb2db6e2819ed0') {
+              throw 'LLVM archive does not match the pinned SHA256.'
+          }
+          $llvm = "$env:RUNNER_TEMP/freej-llvm"
+          New-Item -ItemType Directory -Path $llvm | Out-Null
+          tar.exe -xf $archive -C $llvm --strip-components=1
+          "FREEJ_LLVM_BIN=$llvm/bin" >> $env:GITHUB_ENV
+      - name: Build pinned engines and run all three probes
+        shell: pwsh
+        run: |
+          ./tests/windows/build-engine-stages.ps1 -Work "$env:RUNNER_TEMP/fj" -Ucrt64 $env:FREEJ_UCRT64 -LlvmBin $env:FREEJ_LLVM_BIN
+      - name: Upload Windows test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: windows-probe-results-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/freej-media/windows-media.xml
+            ${{ runner.temp }}/fj/probe/windows-engine.xml
+            ${{ runner.temp }}/fj/probe/Testing/Temporary/LastTest.log
+            ${{ runner.temp }}/fj/mozjs/share/mozjs-*/provenance.json
+            ${{ runner.temp }}/fj/frei0r/provenance.json
+          if-no-files-found: ignore

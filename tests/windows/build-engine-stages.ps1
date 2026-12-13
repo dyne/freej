@@ -1,0 +1,168 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string] $Work,
+    [Parameter(Mandatory)][string] $Ucrt64,
+    [Parameter(Mandatory)][string] $LlvmBin,
+    [ValidateRange(1, 64)][int] $Jobs = 4
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$repo = (Resolve-Path "$PSScriptRoot/../..").Path
+$workPath = [IO.Path]::GetFullPath($Work).Replace('\', '/')
+$ucrt = (Resolve-Path $Ucrt64).Path.Replace('\', '/')
+$llvm = (Resolve-Path $LlvmBin).Path.Replace('\', '/')
+$msysBin = (Split-Path -Parent $ucrt) + '/usr/bin'
+$git = (Get-Command git.exe -CommandType Application).Source
+$curl = "$env:SystemRoot/System32/curl.exe"
+$tar = "$env:SystemRoot/System32/tar.exe"
+$nativePath = "$ucrt/bin;$env:SystemRoot/System32;$env:SystemRoot"
+
+function Save-LockedArchive {
+    param([string] $Url, [string] $Sha256, [string] $Destination)
+    $download = @('--fail', '--silent', '--show-error', '--location', '--retry', '3',
+        '--proto', '=https', '--proto-redir', '=https', '--output', $Destination, $Url)
+    & $curl @download
+    if ((Get-FileHash -LiteralPath $Destination).Hash -ne $Sha256) {
+        throw "SHA256 mismatch for $Destination"
+    }
+}
+
+function Get-EngineInput {
+    param([string] $Pattern)
+    $line = Select-String -Path "$repo/tests/mozjs-probe/engine.lock" -Pattern $Pattern
+    $digest, $url = $line.Line -split ' ', 2
+    $path = "$workPath/$($url.Split('/')[-1])"
+    Save-LockedArchive $url $digest $path
+    Get-Item -LiteralPath $path
+}
+
+$source = "$workPath/fx"
+$obj = "$workPath/obj"
+if ($source.Length -gt 62 -or $workPath -match '\s' -or $ucrt -match '\s') {
+    throw 'Use short source and SDK paths without spaces for the Mozilla build.'
+}
+New-Item -ItemType Directory -Path $workPath | Out-Null
+$firefox = Get-EngineInput '^[a-f0-9]+ https://.*/source/firefox-[\d.]+\.source\.tar\.xz$'
+$version = $firefox.Name -replace '^firefox-|\.source\.tar\.xz$', ''
+New-Item -ItemType Directory -Path $source, $obj | Out-Null
+& $tar -xf $firefox.FullName -C $source --strip-components=1
+$patch = "$PSScriptRoot/spidermonkey-ucrt64.patch"
+$oldCeiling = $env:GIT_CEILING_DIRECTORIES
+$env:GIT_CEILING_DIRECTORIES = $workPath
+try {
+    & $git -c core.autocrlf=false -C $source apply --unidiff-zero --check $patch
+    & $git -c core.autocrlf=false -C $source apply --unidiff-zero $patch
+} finally {
+    $env:GIT_CEILING_DIRECTORIES = $oldCeiling
+}
+
+$vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.ATLMFC -property installationPath
+if (!$vs) { throw 'Visual Studio with x64 ATL/MFC is required.' }
+$vc = Get-ChildItem "$vs/VC/Tools/MSVC" -Directory |
+    Where-Object { (Test-Path "$($_.FullName)/atlmfc/include") -and (Test-Path "$($_.FullName)/lib/x64") } |
+    Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (!$vc) { throw 'No x64 MSVC toolset includes ATL/MFC headers.' }
+$sdk = "${env:ProgramFiles(x86)}/Windows Kits/10"
+$sdkVersion = Get-ChildItem "$sdk/Include" -Directory |
+    Where-Object { (Test-Path "$($_.FullName)/cppwinrt") -and
+        (Test-Path "$sdk/Lib/$($_.Name)/ucrt/x64") -and (Test-Path "$sdk/Lib/$($_.Name)/um/x64") } |
+    Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 -ExpandProperty Name
+if (!$sdkVersion) { throw 'No complete x64 Windows SDK found.' }
+$vcPath = $vc.FullName
+$include = "$sdk/Include/$sdkVersion"
+$library = "$sdk/Lib/$sdkVersion"
+
+$env:PATH = "$llvm;$ucrt/bin;$msysBin;$vcPath/bin/Hostx64/x64;$sdk/bin/$sdkVersion/x64;$env:PATH"
+$env:INCLUDE = "$vcPath/include;$vcPath/atlmfc/include;$include/ucrt;$include/um;$include/shared;$include/winrt;$include/cppwinrt"
+$env:LIB = "$vcPath/lib/x64;$vcPath/atlmfc/lib/x64;$library/ucrt/x64;$library/um/x64"
+$env:VC_PATH = $vcPath
+$env:HOST_CC = 'clang-cl'
+$env:HOST_CXX = 'clang-cl'
+$env:CC = "clang --target=x86_64-w64-mingw32 --sysroot=$ucrt"
+$env:CXX = "clang++ --target=x86_64-w64-mingw32 --sysroot=$ucrt"
+$env:LDFLAGS = '-fuse-ld=lld'
+$env:GMAKE = "$ucrt/bin/mingw32-make.exe"
+$env:MOZBUILD_STATE_PATH = "$workPath/mozbuild-state"
+$env:MACH_BUILD_PYTHON_NATIVE_PACKAGE_SOURCE = 'none'
+$env:MOZ_JS_CONFIGURE = '1'
+rustc -Vv
+$cbindgen = Get-EngineInput '^[a-f0-9]+ https://.*/cbindgen-[\d.]+\.crate$'
+& $tar -xf $cbindgen.FullName -C $workPath
+cargo install --locked --path "$workPath/$($cbindgen.BaseName)" --root "$workPath/cbindgen"
+$env:CBINDGEN = "$workPath/cbindgen/bin/cbindgen.exe"
+
+$configure = @('--enable-project=js', '--host=x86_64-w64-windows-msvc',
+    '--target=x86_64-w64-windows-gnu', '--disable-bootstrap', '--disable-tests',
+    '--disable-jemalloc', '--build-backends=RecursiveMake')
+Push-Location $obj
+try {
+    & "$ucrt/bin/python.exe" "$source/configure.py" @configure
+    & $env:GMAKE -j $Jobs
+} finally {
+    Pop-Location
+}
+
+$js = "$workPath/mozjs"
+$jsName = "mozjs-$($version.Split('.')[0])"
+$jsMeta = "$js/share/$jsName"
+$jsInclude = "$js/include/$jsName"
+New-Item -ItemType Directory -Path "$js/lib", $jsMeta, $jsInclude -Force | Out-Null
+Copy-Item "$obj/dist/include/*" -Destination $jsInclude -Recurse
+Copy-Item -LiteralPath "$obj/config.status.json", "$source/sourcestamp.txt" -Destination $jsMeta
+$jsArchive = "lib/lib$jsName-static.a"
+@"
+CREATE $js/$jsArchive
+ADDLIB $obj/dist/lib/libjs_static.a
+ADDLIB $obj/x86_64-pc-windows-gnullvm/release/libjsrust.a
+ADDLIB $obj/dist/lib/libpure_virtual.a
+SAVE
+END
+"@ | & "$llvm/llvm-ar.exe" -M
+@{
+    verified_downloads = @{ $firefox.Name = (Get-FileHash $firefox.FullName).Hash.ToLowerInvariant() }
+    config_sha256 = (Get-FileHash "$jsMeta/config.status.json").Hash.ToLowerInvariant()
+    archive_sha256 = (Get-FileHash "$js/$jsArchive").Hash.ToLowerInvariant()
+} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$jsMeta/provenance.json"
+
+# Keep the MSYS and Visual Studio paths out of the native probe build and run.
+$env:PATH = $nativePath
+$env:PKG_CONFIG_LIBDIR = "$ucrt/lib/pkgconfig;$ucrt/share/pkgconfig"
+Remove-Item Env:CC, Env:CXX, Env:LDFLAGS
+$pin = (Get-Content -Raw "$repo/tests/musl-inputs.lock" | ConvertFrom-Json).frei0r
+$frei0rArchive = "$workPath/frei0r.tar.gz"
+Save-LockedArchive $pin.url $pin.sha256 $frei0rArchive
+$frei0rSource = "$workPath/frei0r-src"
+$frei0rBuild = "$workPath/frei0r-build"
+New-Item -ItemType Directory -Path $frei0rSource | Out-Null
+& $tar -xf $frei0rArchive -C $frei0rSource --strip-components=1
+$bundleOptions = @("-DFREI0R_VERSION=$($pin.version)", '-DFREI0R_BUILD_BUNDLE=ON',
+    '-DFREI0R_BUNDLE_PROFILE=all', '-DWITHOUT_OPENCV=ON', '-DWITHOUT_CAIRO=ON',
+    '-DWITHOUT_GAVL=ON', '-DWITHOUT_OPENGL=ON', '-DBUILD_TESTING=OFF',
+    '-DCMAKE_BUILD_TYPE=Release')
+cmake -S $frei0rSource -B $frei0rBuild -G Ninja @bundleOptions
+cmake --build $frei0rBuild --target frei0r-bundle --parallel $Jobs
+$frei0r = "$workPath/frei0r"
+New-Item -ItemType Directory -Path "$frei0r/include/frei0r", "$frei0r/lib" -Force | Out-Null
+Copy-Item -LiteralPath "$frei0rSource/include/frei0r.h" -Destination "$frei0r/include"
+Copy-Item -LiteralPath "$frei0rSource/include/frei0r/bundle.h" -Destination "$frei0r/include/frei0r"
+$bundle = 'lib/libfrei0r-bundle-static.a'
+Copy-Item -LiteralPath "$frei0rBuild/libfrei0r-bundle-static.a" -Destination "$frei0r/$bundle"
+$files = @{}
+foreach ($file in @('include/frei0r.h', 'include/frei0r/bundle.h', $bundle)) {
+    $files[$file] = (Get-FileHash "$frei0r/$file").Hash.ToLowerInvariant()
+}
+@{ source = $pin; files = $files } | ConvertTo-Json -Depth 4 |
+    Set-Content -LiteralPath "$frei0r/provenance.json"
+
+$probe = "$workPath/probe"
+$probeOptions = @('-DFREEJ_WINDOWS_ENGINE_PROBE=ON', "-DFREEJ_WINDOWS_MOZJS_STAGE=$js",
+    "-DFREEJ_WINDOWS_MOZJS_LIBRARIES=$jsArchive",
+    '-DFREEJ_WINDOWS_MOZJS_SYSTEM_LIBRARIES=bcrypt;ntdll;synchronization;winpthread;ws2_32;userenv;advapi32;dbghelp',
+    "-DFREEJ_WINDOWS_FREI0R_STAGE=$frei0r", "-DFREEJ_WINDOWS_FREI0R_LIBRARIES=$bundle",
+    "-DFREEJ_WINDOWS_LLVM_BIN=$llvm", '-DFREEJ_WINDOWS_ENGINE_FILTER_ID=brightness')
+cmake -S "$repo/tests/windows" -B $probe -G Ninja @probeOptions
+cmake --build $probe --parallel $Jobs
+ctest --test-dir $probe -R '^windows-engine-probe$' --output-on-failure --no-tests=error
+ctest --test-dir $probe --output-on-failure --no-tests=error --output-junit "$probe/windows-engine.xml"

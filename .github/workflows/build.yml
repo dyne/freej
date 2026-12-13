@@ -125,13 +125,28 @@ jobs:
           export LD_LIBRARY_PATH="$work/sdl-compat/sdk/lib:$work/movie-compat/sdk/lib:$work/pipewire/sdk/lib:$debian_lib"
           export FREEJ_BUILD_WORK="$work/test-build"
           tests/freej-build-test.sh -DFREEJ_NATIVE_PROFILE=compatibility
+          linkage="$FREEJ_BUILD_WORK/build/tests/compatibility-ldd.txt"
+          LC_ALL=C ldd "$FREEJ_BUILD_WORK/install/bin/freej" > "$linkage"
+          cat "$linkage"
+          if grep -F 'not found' "$linkage"; then
+            echo 'The installed compatibility build has unresolved shared libraries.' >&2
+            exit 1
+          fi
+          for library in libfreej libmozjs-161 libSDL3 libSDL3_image libSDL3_ttf \
+              libavformat libavcodec libavutil libswscale libswresample libavfilter libpipewire-0.3; do
+            grep -Fq "$library.so" "$linkage" || {
+              echo "Missing shared compatibility library: $library" >&2
+              exit 1
+            }
+          done
       - name: Upload compatibility test results
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: linux-compatibility-test-results
+          name: linux-compatibility-test-results-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/test-suite.xml
+            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/compatibility-ldd.txt
             ${{ runner.temp }}/freej-compatibility/test-build/build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 
