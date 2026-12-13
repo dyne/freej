@@ -101,11 +101,14 @@ paths and use doc/native-ci.md for the installed package, software replays
 and effect-frame comparison. API maps the layer, controller and effect
 sources to their focused tests.
 
-Windows feasibility probes (not yet a supported release)
--------------------------------------------------------
+Windows native dependency profile (not yet a supported release)
+---------------------------------------------------------------
 
-The standalone tests/windows build deliberately avoids libfreej and the Linux
-SDK. It requires native Windows x64, CMake 3.24+, Ninja, C++20 and pkg-config.
+Configure from the repository root. Native Windows defaults to windows-lite;
+Linux still defaults to compatibility. windows-lite builds the production movie
+decoder and three qualification probes, excluding the Linux device/editor/SDK
+graph. The playback executable is not yet available in this profile. It requires
+native Windows x64, CMake 3.24+, Ninja, C++20 and pkg-config.
 It checks the same retained library floors as the root: SDL3 3.4.20,
 SDL3_image 3.4.8, libavformat 61.7.100, libavcodec 61.19.100,
 libavutil 59.39.100, libswscale 8.3.100 and libswresample 5.3.100.
@@ -125,11 +128,20 @@ The verified build uses native PowerShell from the repository directory:
 
     $env:PATH = 'C:\msys64\ucrt64\bin;C:\Windows\System32;C:\Windows'
     $env:CCACHE_DIR = "$PWD/.gestalt/windows-evidence/cache"
-    cmake -S tests/windows -B build-probe -G Ninja
-    cmake --build build-probe --verbose
-    ctest --test-dir build-probe -N
-    ctest --test-dir build-probe -R windows-libraries --output-on-failure --no-tests=error
-    ctest --test-dir build-probe --output-on-failure --no-tests=error
+    cmake -S . -B build-win -G Ninja '-DFREEJ_NATIVE_PROFILE=windows-lite' `
+        "-DFREEJ_MOZJS_STAGE=$PWD/.gestalt/windows-stage/mozjs-nojemalloc" `
+        "-DFREEJ_FREI0R_BUNDLE=$PWD/.gestalt/windows-stage/frei0r" `
+        '-DFREEJ_WINDOWS_LLVM_BIN=C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin' `
+        '-DGIT_EXECUTABLE=C:/Program Files/Git/cmd/git.exe'
+    cmake --build build-win --verbose
+    ctest --test-dir build-win -N
+    ctest --test-dir build-win --output-on-failure --no-tests=error
+
+The stage prefixes above are the qualified local source builds described below;
+they are required production dependencies. Use a fresh build directory to check
+the implicit Windows default by omitting FREEJ_NATIVE_PROFILE. BUILD_TESTING=OFF
+omits probes but still requires valid engine and plugin stages. tests/windows
+has no independent build graph. The FFmpeg CLI remains only a fixture tool.
 
 Use a fresh build directory when switching from MSVC or another prefix. The
 compiler launcher automatically selects UCRT64 ccache; its cache directory
@@ -157,12 +169,12 @@ CMake reports resolved include paths and libraries. Save those reports,
 package versions (`pacman -Q`) and compiler versions with the test results.
 The library test uses dummy video/audio drivers, opens an audio device and
 checks every RGBA byte of an embedded 2x2 PNG written in the build directory.
-The decoder test compiles the existing movie_decoder.cpp directly, requires
+The decoder test links the production freej_movie_decoder target, requires
 video, audio, advancing timestamps and EOF from doc/editor-demo/interview.mov,
 then repeats under a Unicode path with spaces after a missing-file error.
 
-Audit runtime imports with `objdump -p build-probe/windows-libraries.exe`
-and `objdump -p build-probe/windows-decoder.exe`, or `dumpbin /DEPENDENTS`
+Audit runtime imports with `objdump -p build-win/tests/windows/windows-libraries.exe`
+and `objdump -p build-win/tests/windows/windows-decoder.exe`, or `dumpbin /DEPENDENTS`
 in an MSVC developer shell. Repeat for every non-system DLL in the closure,
 record its resolved path, and reject msys-2.0.dll or cygwin1.dll.
 Run from a fresh PowerShell environment with only the matching prefix's bin
@@ -191,9 +203,10 @@ toolchain effort. Re-estimate after the pinned engine and bundle probe.
 Windows JS/frei0r ABI probe
 --------------------------
 
-Media-only configurations leave FREEJ_WINDOWS_ENGINE_PROBE=OFF. They do not
-register windows-engine-probe and cannot qualify the engine. Selecting that
-exact test with --no-tests=error fails until a real stage is enabled.
+Root windows-lite configurations with BUILD_TESTING=ON register all three tests:
+windows-libraries, windows-decoder and windows-engine-probe. The engine probe
+links the production freej_mozjs and freej_frei0r dependency targets. Decoder
+compilation/linking stays independent of JS, frei0r, SDL and device packages.
 
 Build SpiderMonkey from the Firefox source in tests/mozjs-probe/engine.lock
 and the static frei0r bundle from the frei0r entry in tests/musl-inputs.lock.
@@ -217,8 +230,10 @@ It is a Git export, not the CDN archive above; its bytes must not be presented
 as matching the CDN checksum. Extract and build this immutable copy, leaving
 the supplied clone untouched.
 
-The standalone probe accepts explicit Windows stage paths and archive lists;
-it does not infer a .a/.lib filename. Reuse the JS layout/metadata fields from
+The root build accepts Windows stage prefixes and platform archive names.
+GNU defaults are lib/libmozjs-161-static.a and lib/libfrei0r-bundle-static.a;
+MSVC defaults use lib/mozjs-161-static.lib and lib/frei0r-bundle-static.lib.
+Override stage-relative archive lists when the verified producer uses other names. Reuse the JS layout/metadata fields from
 tests/mozjs-stage-provenance.py: include/mozjs-161/ holds the complete public
 headers; share/mozjs-161/ holds provenance.json, the actual config.status.json
 and sourcestamp.txt. The existing helper itself is musl-only and must not be
@@ -239,7 +254,9 @@ the engine lock. The bundle stage keeps its existing root provenance.json,
 with files mapping stage-relative files to measured SHA256 values. It
 provides include/frei0r.h and include/frei0r/bundle.h, both in its files map,
 and a source object containing the locked frei0r version/revision/sha256,
-following tests/frei0r-musl-build.py's provenance fields.
+following tests/frei0r-musl-build.py's provenance fields. Include measured
+plugins.json, manifest.json and omissions.json entries in files, plus the
+compiler.target ABI (x86_64-w64-mingw32 for the qualified UCRT64 build).
 For the authorized Git route, source.kind is git-archive and source.sha256
 is omitted. Instead record source.repository, tree, archive (stage-relative
 source/frei0r-pin.tar) and archive_sha256, alongside version/revision. The
@@ -249,14 +266,15 @@ compare bytes. Git is a configure-time dependency for this route; the user
 clone is read only and needed for provenance verification, not at runtime.
 The original source-archive route still requires the original locked sha256.
 
-Configure a fresh build with FREEJ_WINDOWS_ENGINE_PROBE=ON and explicit:
+Configure a fresh root build with the required prefix arguments:
 
-    FREEJ_WINDOWS_MOZJS_STAGE
-    FREEJ_WINDOWS_MOZJS_LIBRARIES
-    FREEJ_WINDOWS_FREI0R_STAGE
-    FREEJ_WINDOWS_FREI0R_LIBRARIES
-    FREEJ_WINDOWS_ENGINE_FILTER_ID
+    FREEJ_MOZJS_STAGE
+    FREEJ_FREI0R_BUNDLE
     FREEJ_WINDOWS_LLVM_BIN (MinGW route)
+
+Optional archive/system-library overrides retain the FREEJ_WINDOWS_MOZJS_ and
+FREEJ_WINDOWS_FREI0R_ LIBRARIES/SYSTEM_LIBRARIES names. The test filter defaults
+to FREEJ_WINDOWS_ENGINE_FILTER_ID=brightness.
 
 Pass these as CMake -D arguments. The JS library value names its merged archive;
 the bundle library value lists semicolon-separated stage-relative paths for
@@ -272,8 +290,8 @@ Linux SDK paths are excluded.
 
 Build, check ctest -N lists all three tests, then run both:
 
-    ctest --test-dir build-probe-engine -R '^windows-engine-probe$' --output-on-failure --no-tests=error
-    ctest --test-dir build-probe-engine --output-on-failure --no-tests=error
+    ctest --test-dir build-win -R '^windows-engine-probe$' --output-on-failure --no-tests=error
+    ctest --test-dir build-win --output-on-failure --no-tests=error
 
 The engine probe links SDL/FFmpeg, initializes SpiderMonkey, requires its
 locked runtime version, evaluates 6*7, enumerates unique embedded descriptors
@@ -326,12 +344,12 @@ frei0r stage is now .gestalt/windows-stage/frei0r, with
 lib/libfrei0r-bundle-static.a, the source Git tar, plugins.json, omissions.json
 and provenance.json. Both stages pass the following configuration:
 
-    cmake -S tests/windows -B build-probe-engine -G Ninja `
-        '-DFREEJ_WINDOWS_ENGINE_PROBE=ON' `
-        "-DFREEJ_WINDOWS_MOZJS_STAGE=$PWD/.gestalt/windows-stage/mozjs-nojemalloc" `
+    cmake -S . -B build-win -G Ninja `
+        '-DFREEJ_NATIVE_PROFILE=windows-lite' `
+        "-DFREEJ_MOZJS_STAGE=$PWD/.gestalt/windows-stage/mozjs-nojemalloc" `
         '-DFREEJ_WINDOWS_MOZJS_LIBRARIES=lib/libmozjs-161-static.a' `
         '-DFREEJ_WINDOWS_MOZJS_SYSTEM_LIBRARIES=bcrypt;ntdll;synchronization;winpthread;ws2_32;userenv;advapi32;dbghelp' `
-        "-DFREEJ_WINDOWS_FREI0R_STAGE=$PWD/.gestalt/windows-stage/frei0r" `
+        "-DFREEJ_FREI0R_BUNDLE=$PWD/.gestalt/windows-stage/frei0r" `
         '-DFREEJ_WINDOWS_FREI0R_LIBRARIES=lib/libfrei0r-bundle-static.a' `
         '-DGIT_EXECUTABLE=C:/Program Files/Git/cmd/git.exe' `
         '-DFREEJ_WINDOWS_LLVM_BIN=C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin' `
@@ -340,7 +358,7 @@ and provenance.json. Both stages pass the following configuration:
 Quote each complete -D argument: the unquoted archive argument split its
 .a suffix in the tested PowerShell environment.
 
-Build with cmake --build build-probe-engine --verbose, then run all three
+Build with cmake --build build-win --verbose, then run all three
 registered tests with the CTest commands above. Runtime PATH needs only
 UCRT64/bin and the Windows system directories. The UCRT64 GCC16.2 compiler
 builds all three probes; the engine link selects LLVM22.1.3 LLD with
@@ -374,5 +392,17 @@ Wrong Git revision/tree/archive digest and attempts to substitute the Git
 tar checksum for the original CDN checksum are also rejected. Windows
 focused probes are qualified; the Linux compatibility gate and whole L1
 review remain separate requirements.
+
+For a clean source build, tests/windows/build-engine-stages.ps1 verifies the
+locked archives, builds both stages, extracts the native bundle inventory and
+runs all three tests through the root graph. Supply a new short -Work directory
+without spaces, -Ucrt64, -LlvmBin and -HostPython. The recorded host environment
+is Windows x64 with Visual Studio ATL/MFC and a complete Windows SDK, CPython
+3.14.3, Rust 1.100.1 with x86_64-pc-windows-gnullvm, LLVM 22.1.3 and native Make.
+.github/workflows/windows-build.yml provisions that environment and invokes the
+same entry point. Its metadata writer records compiler.target and hashes of
+the actual archive, API headers and inventory files; missing inventory fails
+configuration. The archived original CDN source route and the explicitly
+authorized Git export above remain distinct identities.
 
 For the historical FreeJ 1.x build, see doc/legacy-reference.md.

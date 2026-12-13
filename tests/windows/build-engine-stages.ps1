@@ -143,6 +143,9 @@ $bundleOptions = @("-DFREI0R_VERSION=$($pin.version)", '-DFREI0R_BUILD_BUNDLE=ON
     '-DFREI0R_BUNDLE_PROFILE=all', '-DWITHOUT_OPENCV=ON', '-DWITHOUT_CAIRO=ON',
     '-DWITHOUT_GAVL=ON', '-DWITHOUT_OPENGL=ON', '-DBUILD_TESTING=OFF',
     '-DCMAKE_BUILD_TYPE=Release')
+if (Get-Command ccache.exe -ErrorAction SilentlyContinue) {
+    $bundleOptions += @('-DCMAKE_C_COMPILER_LAUNCHER=ccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache')
+}
 cmake -S $frei0rSource -B $frei0rBuild -G Ninja @bundleOptions
 cmake --build $frei0rBuild --target frei0r-bundle --parallel $Jobs
 $frei0r = "$workPath/frei0r"
@@ -151,20 +154,15 @@ Copy-Item -LiteralPath "$frei0rSource/include/frei0r.h" -Destination "$frei0r/in
 Copy-Item -LiteralPath "$frei0rSource/include/frei0r/bundle.h" -Destination "$frei0r/include/frei0r"
 $bundle = 'lib/libfrei0r-bundle-static.a'
 Copy-Item -LiteralPath "$frei0rBuild/libfrei0r-bundle-static.a" -Destination "$frei0r/$bundle"
-$files = @{}
-foreach ($file in @('include/frei0r.h', 'include/frei0r/bundle.h', $bundle)) {
-    $files[$file] = (Get-FileHash "$frei0r/$file").Hash.ToLowerInvariant()
-}
-@{ source = $pin; files = $files } | ConvertTo-Json -Depth 4 |
-    Set-Content -LiteralPath "$frei0r/provenance.json"
+. "$PSScriptRoot/Write-Frei0rMetadata.ps1"
+Write-FreejFrei0rMetadata -Source $frei0rSource -Build $frei0rBuild -Stage $frei0r -SourceIdentity $pin -Ucrt64 $ucrt
 
 $probe = "$workPath/probe"
-$probeOptions = @('-DFREEJ_WINDOWS_ENGINE_PROBE=ON', "-DFREEJ_WINDOWS_MOZJS_STAGE=$js",
+$probeOptions = @('-DFREEJ_NATIVE_PROFILE=windows-lite', "-DFREEJ_MOZJS_STAGE=$js",
     "-DFREEJ_WINDOWS_MOZJS_LIBRARIES=$jsArchive",
-    '-DFREEJ_WINDOWS_MOZJS_SYSTEM_LIBRARIES=bcrypt;ntdll;synchronization;winpthread;ws2_32;userenv;advapi32;dbghelp',
-    "-DFREEJ_WINDOWS_FREI0R_STAGE=$frei0r", "-DFREEJ_WINDOWS_FREI0R_LIBRARIES=$bundle",
+    "-DFREEJ_FREI0R_BUNDLE=$frei0r", "-DFREEJ_WINDOWS_FREI0R_LIBRARIES=$bundle",
     "-DFREEJ_WINDOWS_LLVM_BIN=$llvm", '-DFREEJ_WINDOWS_ENGINE_FILTER_ID=brightness')
-cmake -S "$repo/tests/windows" -B $probe -G Ninja @probeOptions
-cmake --build $probe --parallel $Jobs
-ctest --test-dir $probe -R '^windows-engine-probe$' --output-on-failure --no-tests=error
+cmake -S $repo -B $probe -G Ninja @probeOptions
+cmake --build $probe --parallel $Jobs --verbose
+ctest --test-dir $probe -N
 ctest --test-dir $probe --output-on-failure --no-tests=error --output-junit "$probe/windows-engine.xml"

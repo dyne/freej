@@ -38,18 +38,6 @@ jobs:
           pkg-config --modversion sdl3 sdl3-image libavformat libavcodec libavutil libswscale libswresample
           g++ --version
           ffmpeg -version
-      - name: Build and run the media probes first
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $ucrt = $env:FREEJ_UCRT64
-          $env:PATH = "$ucrt/bin;$env:SystemRoot/System32;$env:SystemRoot"
-          $env:PKG_CONFIG_LIBDIR = "$ucrt/lib/pkgconfig;$ucrt/share/pkgconfig"
-          $build = "$env:RUNNER_TEMP/freej-media"
-          cmake -S tests/windows -B $build -G Ninja
-          cmake --build $build --parallel 4
-          ctest --test-dir $build --output-on-failure --no-tests=error --output-junit "$build/windows-media.xml"
       - name: Install CPython for the SpiderMonkey build host
         id: host-python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
@@ -87,9 +75,8 @@ jobs:
         with:
           name: windows-probe-results-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/freej-media/windows-media.xml
             ${{ runner.temp }}/fj/probe/windows-engine.xml
             ${{ runner.temp }}/fj/probe/Testing/Temporary/LastTest.log
             ${{ runner.temp }}/fj/mozjs/share/mozjs-*/provenance.json
-            ${{ runner.temp }}/fj/frei0r/provenance.json
+            ${{ runner.temp }}/fj/frei0r/*.json
           if-no-files-found: ignore

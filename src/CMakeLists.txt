@@ -1,7 +1,11 @@
 add_library(freej_movie_decoder OBJECT media/movie_decoder.cpp)
 set_target_properties(freej_movie_decoder PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(freej_movie_decoder PRIVATE include "${PROJECT_BINARY_DIR}")
-target_link_libraries(freej_movie_decoder PRIVATE freej_dependencies)
+target_include_directories(freej_movie_decoder PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/media")
+target_link_libraries(freej_movie_decoder PRIVATE freej_movie_dependencies)
+
+if(FREEJ_WINDOWS_LITE)
+    return() # Portable targets only; the Windows host is added separately.
+endif()
 
 # Embed the same contracts installed for SDK consumers in the standalone CLI.
 set(editor_schema_entries "")
