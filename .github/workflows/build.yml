@@ -135,6 +135,11 @@ jobs:
           grep -Fx 'FREEJ_NATIVE_PROFILE:STRING=compatibility' "$work/default-profile/CMakeCache.txt"
           tests/freej-build-test.sh -DFREEJ_NATIVE_PROFILE=compatibility \
             "-DFREEJ_FREI0R_BUNDLE=$work/effects"
+          # Run the same default -j show and exact lossless fixtures as Windows.
+          ctest --test-dir "$FREEJ_BUILD_WORK/build" -N -R '^windows-show$' | tee "$work/windows-show-list.txt"
+          grep -Eq 'Test +#[0-9]+: windows-show' "$work/windows-show-list.txt"
+          ctest --test-dir "$FREEJ_BUILD_WORK/build" -V -R '^windows-show$' --output-on-failure --no-tests=error \
+            --output-junit "$FREEJ_BUILD_WORK/build/tests/windows-show.xml"
           # Keep the decoder's production consumer visible as its own focused gate.
           ctest --test-dir "$FREEJ_BUILD_WORK/build" -N -R '^movie-replay-test$' | tee "$work/movie-replay-list.txt"
           grep -Eq 'Test +#[0-9]+: movie-replay-test' "$work/movie-replay-list.txt"
@@ -188,6 +193,8 @@ jobs:
           path: |
             ${{ runner.temp }}/freej-compatibility/default-profile/CMakeCache.txt
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/movie-replay.xml
+            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/windows-show.xml
+            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/windows-show/
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer-reference.xml
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer-reference-evidence/
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer-portable.xml

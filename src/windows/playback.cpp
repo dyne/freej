@@ -2,9 +2,11 @@
 #include "movie_decoder.h"
 #include "mixer.h"
 #include "mix.h"
+#include <plugger.h>
 #include <SDL3_image/SDL_image.h>
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <cmath>
 #include <deque>
 #include <filesystem>
@@ -12,6 +14,14 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include "show_host.h"
+#include <js/Initialization.h>
+#include <js/Interrupt.h>
+#include <atomic>
+#include <future>
+#include <mutex>
+#include <set>
+#include <thread>
 
 namespace freej_windows {
 namespace {
@@ -226,6 +236,22 @@ int play(const std::string &base_path, const std::string &second_path, const std
     check(bool(surface), "create composition surface");
     freej_mixer::Renderer mixer;
     MixControls controls;
+#ifdef FREEJ_PLAYBACK_TESTING
+    // Exercise the actual registry/instances/pipeline in the executable tests.
+    Plugger test_registry;
+    for (auto layer : {MixLayer::base, MixLayer::second, MixLayer::overlay}) {
+      const std::string prefix = layer == MixLayer::base ? "FREEJ_TEST_BASE_" :
+        layer == MixLayer::second ? "FREEJ_TEST_SECOND_" : "FREEJ_TEST_OVERLAY_";
+      if (const auto *id = SDL_getenv((prefix+"FILTER").c_str())) {
+        auto filter = test_registry.create_filter(id);
+        if (const auto *setting = SDL_getenv((prefix+"PARAMETER").c_str())) {
+          double value = std::stod(setting);
+          check(filter->set_parameter_value(1, &value), "set filter parameter");
+        }
+        controls.add_filter(layer, std::move(filter));
+      }
+    }
+#endif
     std::vector<std::uint8_t> captured_pixels;
     bool running = true, started = false;
     auto origin = Clock::now();
@@ -283,7 +309,7 @@ int play(const std::string &base_path, const std::string &second_path, const std
 #endif
       check(SDL_ClearSurface(surface.get(),0,0,0,1), "clear composition surface");
       std::vector<freej_mixer::Draw> draws;
-      if (!base.current.pixels.empty()) draws.push_back(controls.draw(MixLayer::base, base.draw(surface->w,surface->h,255)));
+      if (!base.current.pixels.empty()) draws.push_back(controls.draw(MixLayer::base, base.draw(surface->w,surface->h,255), double(clock)/million));
       if (second && !second->current.pixels.empty()) {
         auto draw = second->draw(surface->w,surface->h,255);
 #ifdef FREEJ_PLAYBACK_TESTING
@@ -291,7 +317,7 @@ int play(const std::string &base_path, const std::string &second_path, const std
           draw.destination = {1,1,4,2}; draw.fit = LayoutFit::stretch;
         }
 #endif
-        draws.push_back(controls.draw(MixLayer::second,draw));
+        draws.push_back(controls.draw(MixLayer::second,draw,double(clock)/million));
       }
       if (overlay) {
         freej_mixer::Draw draw{{overlay->pixels, overlay->w, overlay->h, overlay->pitch},
@@ -301,7 +327,7 @@ int play(const std::string &base_path, const std::string &second_path, const std
           draw.destination = {1,1,3,2}; draw.fit = LayoutFit::stretch;
         }
 #endif
-        draws.push_back(controls.draw(MixLayer::overlay,draw));
+        draws.push_back(controls.draw(MixLayer::overlay,draw,double(clock)/million));
       }
       if (const auto *error = mixer.render(surface.get(), draws)) throw std::runtime_error(error);
       auto *display = SDL_GetWindowSurface(window.get());
@@ -334,5 +360,259 @@ int play(const std::string &base_path, const std::string &second_path, const std
   } catch (const std::exception &error) {
     std::cerr << "freej: " << error.what() << '\n'; return 1;
   }
+}
+}
+
+namespace freej_windows {
+struct ShowLayer {
+  std::unique_ptr<Source> movie;
+  freej_mixer::Surface image{nullptr,SDL_DestroySurface};
+  freej_engine::FilterChain filters;
+  freej_show::Placement placement;
+  freej_mixer::Operation operation=freej_mixer::Operation::sdl;
+  bool attached=false,started=false;
+  std::int64_t start_time=0;
+};
+struct ShowHost::State {
+  std::vector<std::unique_ptr<ShowLayer>> layers;
+  std::vector<ShowLayer *> stack;
+  std::set<FilterInstance *> attached_filters;
+  Plugger registry;
+  Handle<SDL_Window,SDL_DestroyWindow> window{nullptr,SDL_DestroyWindow};
+  freej_mixer::Surface canvas{nullptr,SDL_DestroySurface};
+  freej_mixer::Renderer mixer;
+  std::unique_ptr<Capture> capture;
+  std::unique_ptr<Audio> audio;
+  ShowLayer *primary=nullptr;
+  std::int64_t clock=0;
+  Clock::time_point opened=Clock::now();
+  std::optional<Clock::time_point> playback_origin;
+  bool sized=false;
+  std::atomic<bool> stopped{false};
+  std::mutex queue_mutex,interrupt_mutex;
+  std::deque<std::function<void()>> tasks;
+  JSContext *interrupt=nullptr;
+  std::thread::id event_thread=std::this_thread::get_id();
+
+  void invoke(std::function<void()> work) {
+    if (std::this_thread::get_id()==event_thread) { work(); return; }
+    auto task=std::make_shared<std::packaged_task<void()>>([this,work=std::move(work)] {
+      if (stopped) throw ShowCancelled();
+      work();
+    });
+    auto result=task->get_future();
+    { std::lock_guard lock(queue_mutex); tasks.push_back([task] { (*task)(); }); }
+    result.get();
+  }
+  void stop() {
+    stopped=true;
+    std::lock_guard lock(interrupt_mutex);
+    if (interrupt) JS_RequestInterruptCallback(interrupt);
+  }
+  void events() {
+#ifdef FREEJ_PLAYBACK_TESTING
+    if (const auto *quit=SDL_getenv("FREEJ_TEST_QUIT_MS")) {
+      if (elapsed(opened)/1000>=std::stoll(quit)) {
+        SDL_Event event{};event.type=SDL_EVENT_QUIT;SDL_PushEvent(&event);
+      }
+    }
+#endif
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+      if (event.type==SDL_EVENT_QUIT || event.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED) stop();
+      if (event.type==SDL_EVENT_AUDIO_DEVICE_REMOVED && !event.adevice.recording && audio &&
+          audio->device && event.adevice.which==audio->device)
+        throw std::runtime_error("primary audio device was removed during show");
+    }
+  }
+  void render() {
+    check(SDL_ClearSurface(canvas.get(),0,0,0,1),"clear show surface");
+    std::vector<freej_mixer::Draw> draws;
+    for (auto *layer : stack) {
+      if (!layer->started) continue;
+      freej_mixer::Frame frame{};
+      if (layer->movie) {
+        const auto local=std::max<std::int64_t>(0,clock-layer->start_time);
+        layer->movie->pump(local,layer==primary ? audio.get():nullptr);
+        layer->movie->select(local);
+        if (layer->movie->current.pixels.empty()) continue;
+        frame={layer->movie->current.pixels.data(),layer->movie->decoder.width(),layer->movie->decoder.height(),layer->movie->decoder.width()*4};
+      } else frame={layer->image->pixels,layer->image->w,layer->image->h,layer->image->pitch};
+      frame=layer->filters.process(frame,double(clock)/million);
+      draws.push_back({frame,layer->placement.box.value_or(SDL_Rect{0,0,canvas->w,canvas->h}),
+        layer->placement.fit,layer->placement.opacity,layer->operation});
+    }
+    if (audio) audio->start();
+    if (const auto *failure=mixer.render(canvas.get(),draws)) throw std::runtime_error(failure);
+    auto *display=SDL_GetWindowSurface(window.get());
+    check(display!=nullptr,"get show window surface");
+    SDL_Rect destination{0,0,display->w,display->h};contain_layout_rect(destination,canvas->w,canvas->h);
+    check(SDL_ClearSurface(display,0,0,0,1),"clear show letterbox");
+    check(SDL_BlitSurfaceScaled(canvas.get(),nullptr,display,&destination,SDL_SCALEMODE_NEAREST),"present show");
+    check(SDL_UpdateWindowSurface(window.get()),"update show window");
+    if (capture && capture->trace && primary) {
+      const auto &picture=primary->movie->current;
+      Source *second=nullptr;
+      for (auto *layer:stack) if(layer!=primary && layer->movie) {second=layer->movie.get();break;}
+      capture->trace << clock << ',' << (picture.pixels.empty() ? -1 : picture.timestamp) << ','
+        << (!second || second->current.pixels.empty() ? -1 : second->current.timestamp) << ','
+        << audio->queued() << ',' << audio->submitted << ','
+        << (picture.pixels.empty() ? 0 : picture.pixels[0]) << ','
+        << (!second || second->current.pixels.empty() ? 0 : second->current.pixels[0]) << ','
+        << display->w << ',' << display->h << ',' << destination.x << ',' << destination.y << ','
+        << destination.w << ',' << destination.h << '\n';
+      std::vector<unsigned char> pixels(std::size_t(canvas->w)*canvas->h*4);
+      check(SDL_ConvertPixels(canvas->w,canvas->h,canvas->format,canvas->pixels,canvas->pitch,
+        SDL_PIXELFORMAT_RGBA32,pixels.data(),canvas->w*4),"capture scripted playback");
+      capture->frames.write(reinterpret_cast<const char *>(pixels.data()),pixels.size());
+    }
+  }
+  void snapshot() {
+#ifdef FREEJ_PLAYBACK_TESTING
+    if (const auto *path=SDL_getenv("FREEJ_SHOW_CAPTURE")) {
+      std::ofstream output(std::filesystem::u8path(path),std::ios::binary|std::ios::app);
+      std::vector<unsigned char> pixels(std::size_t(canvas->w)*canvas->h*4);
+      check(SDL_ConvertPixels(canvas->w,canvas->h,canvas->format,canvas->pixels,canvas->pitch,
+        SDL_PIXELFORMAT_RGBA32,pixels.data(),canvas->w*4),"capture show pixels");
+      output.write(reinterpret_cast<const char *>(pixels.data()),pixels.size());
+      check(bool(output),"write show capture");
+    }
+#endif
+  }
+};
+ShowHost::ShowHost():state_(std::make_unique<State>()) {}
+ShowHost::~ShowHost()=default;
+bool ShowHost::stopped() const { return state_->stopped; }
+void ShowHost::interrupt_target(JSContext *cx) { std::lock_guard lock(state_->interrupt_mutex);state_->interrupt=cx; }
+void ShowHost::quit() { state_->stop(); }
+ShowLayer *ShowHost::load(bool image,const std::string &file) {
+  ShowLayer *result=nullptr;
+  state_->invoke([&] {
+    auto layer=std::make_unique<ShowLayer>();
+    int width,height;
+    if (image) {
+      freej_mixer::Surface loaded{IMG_Load(file.c_str()),SDL_DestroySurface};
+      check(bool(loaded),("open image '"+file+"'").c_str());
+      layer->image.reset(SDL_ConvertSurface(loaded.get(),freej_mixer::pixel_format()));
+      check(bool(layer->image),"convert show image");
+      width=layer->image->w;height=layer->image->h;
+      layer->operation=freej_mixer::Operation::source_alpha;
+    } else {
+      layer->movie=std::make_unique<Source>(file);
+      width=layer->movie->decoder.width();height=layer->movie->decoder.height();
+    }
+    if (!state_->sized) {
+      state_->canvas.reset(SDL_CreateSurface(width,height,freej_mixer::pixel_format()));
+      check(bool(state_->canvas),"create show canvas");
+      check(SDL_SetWindowSize(state_->window.get(),width,height),"size show window");state_->sized=true;
+    }
+    result=layer.get();state_->layers.push_back(std::move(layer));
+  });return result;
+}
+void ShowHost::attach(ShowLayer *layer) {
+  state_->invoke([&] {
+    if (layer->attached) throw std::runtime_error("layer is already attached");
+    if (!state_->primary && layer->movie) {
+      state_->primary=layer;
+      state_->capture=std::make_unique<Capture>(layer->movie->decoder);
+      state_->audio=std::make_unique<Audio>(layer->movie->decoder,*state_->capture);
+    }
+    layer->attached=true;state_->stack.push_back(layer);
+  });
+}
+void ShowHost::start(ShowLayer *layer,bool active) {
+  state_->invoke([&] { if (!layer->started && active) layer->start_time=state_->clock;layer->started=active; });
+}
+int ShowHost::dimension(ShowLayer *layer,bool height) {
+  // Geometry is immutable after load and all decoder/image access stays on SDL.
+  int value=0;
+  state_->invoke([&] {value=layer->movie ? (height ? layer->movie->decoder.height():layer->movie->decoder.width()) :
+    (height ? layer->image->h:layer->image->w);});return value;
+}
+void ShowHost::place(ShowLayer *layer,const freej_show::Placement &placement) {
+  state_->invoke([&] { if(!layer->attached) throw std::runtime_error("attach the layer before placing it");layer->placement=placement; });
+}
+void ShowHost::blit(ShowLayer *layer,const std::string &operation) {
+  state_->invoke([&] {
+    if (operation=="SDL" || operation=="RGB") layer->operation=freej_mixer::Operation::sdl;
+    else if(operation=="SRCALPHA") layer->operation=freej_mixer::Operation::source_alpha;
+    else if(operation=="NEG") layer->operation=freej_mixer::Operation::negative;
+    else throw std::runtime_error("unsupported Windows blit: "+operation);
+  });
+}
+void ShowHost::add_filter(ShowLayer *layer,const std::shared_ptr<FilterInstance> &filter) {
+  state_->invoke([&] {
+    if (!state_->attached_filters.insert(filter.get()).second) throw std::runtime_error("Filter is already attached to a layer");
+    layer->filters.add(filter);
+  });
+}
+std::shared_ptr<FilterInstance> ShowHost::filter(const std::string &id) {
+  std::shared_ptr<FilterInstance> result;
+  state_->invoke([&] { result=state_->registry.create_filter(id); });return result;
+}
+void ShowHost::run(double seconds) {
+  state_->invoke([&] {
+    if (seconds<0) throw std::runtime_error("Windows run duration must be nonnegative");
+    const auto begin=state_->clock;
+    const auto origin=Clock::now();
+    auto progress=origin;
+    auto previous=state_->clock;
+    if (!state_->playback_origin) state_->playback_origin=origin;
+    while (!state_->stopped) {
+      state_->events();
+      if (state_->stopped) break;
+      // The existing BASE queue remains master, including its early-drain
+      // monotonic continuation. Silent sources share the playback origin.
+      state_->clock=state_->audio && state_->audio->stream ? state_->audio->played() : elapsed(*state_->playback_origin);
+      if (state_->clock>previous) progress=Clock::now();
+      if (elapsed(progress)>5000000) throw std::runtime_error("primary show clock stalled for five seconds");
+      previous=state_->clock;
+      state_->render();
+      if (seconds==0 || double(state_->clock-begin)/million>=seconds) break;
+      SDL_Delay(1);
+    }
+    if (!state_->stopped) state_->snapshot();
+    if(seconds==0) SDL_Delay(40); // Existing run()/run(0) makes one paced frame.
+  });
+}
+int ShowHost::execute(const std::string &file) {
+  check(SDL_Init(SDL_INIT_VIDEO),"initialize show video");
+  state_->window.reset(SDL_CreateWindow("FreeJ",640,360,SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY));
+  check(bool(state_->window),"create show window");
+  state_->canvas.reset(SDL_CreateSurface(640,360,freej_mixer::pixel_format()));
+  check(bool(state_->canvas),"create initial show canvas");
+  if (!JS_Init()) throw std::runtime_error("cannot initialize pinned SpiderMonkey");
+  struct Shutdown { ~Shutdown() { JS_ShutDown(); } } shutdown;
+  if (std::strcmp(JS_GetImplementationVersion(),"JavaScript-C" FREEJ_MOZJS_VERSION)!=0)
+    throw std::runtime_error("SpiderMonkey runtime differs from the pinned release");
+  auto worker=std::async(std::launch::async,[&] { return evaluate_show(*this,file); });
+  try {
+    while(worker.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {
+      state_->events();
+      std::function<void()> task;
+      { std::lock_guard lock(state_->queue_mutex);
+        if (!state_->tasks.empty()) { task=std::move(state_->tasks.front());state_->tasks.pop_front(); } }
+      if(task) task(); else SDL_Delay(1);
+    }
+  } catch (...) {
+    auto failure=std::current_exception();
+    state_->stop();
+    // Complete any native request so the interrupted worker can unwind.
+    while(worker.wait_for(std::chrono::milliseconds(1))!=std::future_status::ready) {
+      std::function<void()> task;
+      { std::lock_guard lock(state_->queue_mutex);
+        if(!state_->tasks.empty()) {task=std::move(state_->tasks.front());state_->tasks.pop_front();} }
+      if(task) task();
+    }
+    try { worker.get(); } catch (...) {}
+    std::rethrow_exception(failure);
+  }
+  return worker.get();
+}
+int show(const std::string &file) {
+  int result;
+  try { ShowHost host;result=host.execute(file); }
+  catch(const std::exception &failure) {std::cerr<<"freej: "<<failure.what()<<'\n';result=1;}
+  SDL_Quit();return result;
 }
 }

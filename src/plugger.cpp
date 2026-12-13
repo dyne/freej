@@ -26,19 +26,25 @@
 #include <memory>
 #include <map>
 #include <vector>
+#include <stdexcept>
 #include <sys/types.h>
+#if !defined(FREEJ_FREI0R_BUNDLED) && defined(WITH_FREI0R)
 #include <dirent.h>
+#endif
 
 #ifdef WITH_FREI0R
 #include <frei0r.h>
 #endif
 
 #include <plugger.h>
+#ifndef HAVE_WINDOWS
 #include <context.h>
+#endif
 #include <jutils.h>
 #include <frei0r_freej.h>
 #ifdef FREEJ_FREI0R_BUNDLED
 #include <frei0r/bundle.h>
+#include <frei0r-inventory.h>
 #endif
 
 struct Plugger::State {
@@ -77,7 +83,7 @@ Plugger::~Plugger() {
 
 }
 
-#ifndef FREEJ_FREI0R_BUNDLED
+#if !defined(FREEJ_FREI0R_BUNDLED) && defined(WITH_FREI0R)
 static int selector(const struct dirent *dir)
 {
   if(strstr(dir->d_name,".so")) return(1);
@@ -86,7 +92,7 @@ static int selector(const struct dirent *dir)
 #endif
   return(0);
 }
-#else
+#elif defined(FREEJ_FREI0R_BUNDLED)
 static const char *descriptor_id(const f0r_plugin_descriptor_t *descriptor) {
   if (!descriptor || descriptor->descriptor_size < F0R_PLUGIN_DESCRIPTOR_SIZE ||
       descriptor->descriptor_version != F0R_PLUGIN_DESCRIPTOR_VERSION ||
@@ -108,13 +114,19 @@ bool Plugger::register_builtin(Context *env, const f0r_plugin_descriptor_t *desc
   const bool source = fr->info.plugin_type == F0R_PLUGIN_TYPE_SOURCE;
   state->effects.emplace(id, State::Registration{fr, source});
   fr->registry_owner_ = fr;
+#ifndef HAVE_WINDOWS
   if(env && fr->info.plugin_type <= F0R_PLUGIN_TYPE_SOURCE)
     (source ? env->generators : env->filters).append(fr.get());
+#endif
   return true;
 }
 #endif
 
 int Plugger::refresh(Context *env) {
+#ifdef HAVE_WINDOWS
+  // Windows owns playback layers independently of the legacy Context lists.
+  if (env) return -1;
+#endif
 #ifdef FREEJ_FREI0R_BUNDLED
   for (size_t i = 0; i < f0r_bundle_plugin_count(); ++i) {
     const auto *descriptor = f0r_bundle_plugin_by_index(i);
@@ -126,6 +138,9 @@ int Plugger::refresh(Context *env) {
     if (!state->effects.count(id) && !register_builtin(env, descriptor))
       warning("cannot register built-in frei0r effect %s", id);
   }
+  return 0;
+#elif !defined(WITH_FREI0R)
+  (void)env;
   return 0;
 #else
 
@@ -159,17 +174,21 @@ int Plugger::refresh(Context *env) {
       }
       if (reg.effect) {
         reg.effect->registry_owner_ = reg.effect;
+#if defined(WITH_FREI0R) && !defined(HAVE_WINDOWS)
         if(env && static_cast<Freior *>(reg.effect.get())->info.plugin_type <= F0R_PLUGIN_TYPE_SOURCE)
           (reg.source ? env->generators : env->filters).append(reg.effect.get());
+#endif
         state->effects.emplace(file, reg);
       }
     }
     free(files);
   }
+#ifndef HAVE_WINDOWS
   if(env) {
     act("filters found: %u", env->filters.len());
     act("generators found: %u", env->generators.len());
   }
+#endif
 
   return 0;
 #endif
@@ -194,6 +213,32 @@ std::vector<std::pair<std::string,std::shared_ptr<Filter>>> Plugger::catalog() {
 std::string Plugger::registration_failure(const std::string &identity) const {
   auto found = state->failures.find(identity);
   return found == state->failures.end() ? "registration rejection detail unavailable" : found->second;
+}
+
+std::shared_ptr<FilterInstance> Plugger::create_filter(const std::string &identity) {
+#ifdef WITH_FREI0R
+  if (state->effects.empty()) refresh(nullptr);
+  auto found = state->effects.find(identity);
+  if (found == state->effects.end())
+    throw std::runtime_error("unknown filter registration: " + identity);
+  auto *effect = dynamic_cast<Freior *>(found->second.effect.get());
+  if (!effect || effect->info.plugin_type != F0R_PLUGIN_TYPE_FILTER)
+    throw std::runtime_error("registration is not a one-input layer filter: " + identity);
+  auto instance = std::make_shared<FilterInstance>(effect);
+  return instance;
+#else
+  throw std::runtime_error("frei0r filters are unavailable: " + identity);
+#endif
+}
+
+const char *Plugger::bundle_metadata(const std::string &name) const {
+#ifdef FREEJ_FREI0R_BUNDLED
+  if (name == "plugins") return freej_inventory_plugins;
+  if (name == "manifest") return freej_inventory_manifest;
+  if (name == "omissions") return freej_inventory_omissions;
+  if (name == "provenance") return freej_inventory_provenance;
+#endif
+  return nullptr;
 }
 
 std::vector<std::pair<std::string,std::shared_ptr<Filter>>> Plugger::mixers() {

@@ -69,7 +69,12 @@ FilterInstance::~FilterInstance() {
 
 bool FilterInstance::allocate_output(size_t bytes) {
   void *aligned = nullptr;
+#ifdef HAVE_WINDOWS
+  // The supported Windows x86-64 UCRT malloc contract guarantees 16-byte alignment.
+  if (!bytes || !(aligned = malloc(bytes))) return false;
+#else
   if (!bytes || posix_memalign(&aligned, 16, bytes) != 0) return false;
+#endif
   memset(aligned, 0, bytes);
   free(outframe);
   outframe = static_cast<uint32_t *>(aligned);

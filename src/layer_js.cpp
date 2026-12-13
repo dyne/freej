@@ -1,3 +1,7 @@
+#include <config.h>
+#ifdef HAVE_WINDOWS
+#include "windows/layer_bindings.inc"
+#else
 /*  FreeJ
  *  (c) Copyright 2001-2005 Denis Roio aka jaromil <jaromil@dyne.org>
  *
@@ -26,6 +30,8 @@
 #include <cmath>
 //#include <fps.h>
 #include <blitter.h>
+#include "show_contract.h"
+#include <frei0r_freej.h>
 
 
 DECLARE_CLASS("Layer", layer_class);
@@ -304,6 +310,9 @@ JS(layer_add_filter) {
   auto *filter_instance = static_cast<FilterInstance *>(js_get_native(cx, argv[0], &filter_class));
   if (!filter_instance)
     JS_ERROR("argument is not a Filter");
+#ifdef WITH_FREI0R
+  if (dynamic_cast<Freior *>(filter_instance->proto) && !freej_show::unary_filter(cx,filter_instance)) return false;
+#endif
   GET_LAYER(Layer);
 
   if(filter_instance->inuse()) {
@@ -388,40 +397,13 @@ JS(layer_stop) {
 // A measured box is in viewport pixels. Round its edges together so adjacent
 // fractional Clay slots share exactly the same boundary.
 JS(layer_place) {
-  JS_CHECK_ARGC(1);
-  std::optional<SDL_Rect> box;
-  LayoutFit fit = LayoutFit::contain;
-  double opacity = 1.0;
-  if (!argv[0].isNull()) {
-    if (!argv[0].isObject()) JS_ERROR("expected a layout box or null");
-    JS::RootedObject object(cx, &argv[0].toObject());
-    auto read = [&](const char *key, double &out) {
-      JS::RootedValue value(cx);
-      return JS_GetProperty(cx, object, key, &value) && js_get_double(cx, value, out);
-    };
-    double x, y, w, h;
-    if (!read("x", x) || !read("y", y) || !read("width", w) || !read("height", h)) return false;
-    if (std::abs(x) > 16777216 || std::abs(y) > 16777216 || w < 0 || h < 0 || w > 4096 || h > 4096)
-      JS_ERROR("layout box is outside supported pixel bounds");
-    JS::RootedValue alpha(cx);
-    if (!JS_GetProperty(cx, object, "opacity", &alpha)) return false;
-    if (!alpha.isUndefined() && !js_get_double(cx, alpha, opacity)) return false;
-    if (opacity < 0 || opacity > 1) JS_ERROR("opacity must be between 0 and 1");
-    const int left = std::lround(x), top = std::lround(y);
-    box = SDL_Rect{left, top, int(std::lround(x+w))-left, int(std::lround(y+h))-top};
-    if (argc > 1) {
-      std::string mode;
-      if (!js_get_string(cx, argv[1], mode)) return false;
-      if (mode == "cover") fit = LayoutFit::cover;
-      else if (mode == "stretch") fit = LayoutFit::stretch;
-      else if (mode != "contain") JS_ERROR("fit must be contain, cover or stretch");
-    }
-  }
+  freej_show::Placement placement;
+  if (!freej_show::placement(cx,argc,argv,placement)) return false;
   GET_LAYER(Layer);
   std::lock_guard<Layer> lock(*lay);
   if (!lay->blitter) JS_ERROR("attach the layer to a screen before placing it");
-  lay->blitter->set_placement(box, fit, Uint8(std::lround(opacity * 255)));
-  lay->need_crop = true;
+  lay->blitter->set_placement(placement.box,placement.fit,placement.opacity);
+  lay->need_crop=true;
   return true;
 }
 
@@ -597,3 +579,4 @@ JSP(layer_list_parameters) {
   vp.set(JS::ObjectOrNullValue( arr ));
   return true;
 }
+#endif // HAVE_WINDOWS

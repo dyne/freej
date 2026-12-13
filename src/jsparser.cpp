@@ -1,3 +1,7 @@
+#include <config.h>
+#ifdef HAVE_WINDOWS
+#include "windows/script_parser.inc"
+#else
 /*  FreeJ
  *
  *  Copyright (C) 2004-2010 Denis Roio       <jaromil@dyne.org>
@@ -558,6 +562,15 @@ void JsParser::release_bindings() {
   script_thread::on_host([&] { shared_screens_.clear(); });
 }
 
+bool JsParser::root_filter(JSContext *cx, JS::HandleObject object) {
+  try {
+    auto *execution=js_execution(cx);
+    if (!execution) return false;
+    execution->filter_roots_.push_back(std::make_unique<JS::PersistentRootedObject>(cx,object));
+    return true;
+  } catch (const std::bad_alloc &) { JS_ReportOutOfMemory(cx);return false; }
+}
+
 bool JsParser::own_layer(JSContext *cx, JS::HandleObject object, Layer *layer) {
   auto *execution = js_execution(cx);
   try {
@@ -1065,3 +1078,4 @@ void js_debug_argument(JSContext *cx, JS::Value value) {
     func("JavaScript object");
   }
 }
+#endif // HAVE_WINDOWS

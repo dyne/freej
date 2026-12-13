@@ -63,6 +63,12 @@ class Plugger {
   // Multi-input prototypes never enter Context's unary filter/generator lists.
   std::vector<std::pair<std::string,std::shared_ptr<Filter>>> mixers();
   std::string registration_failure(const std::string &identity) const;
+  // Canonical registration IDs, never ambiguous display names. Sources and
+  // multi-input mixers require their own host and cannot attach to one layer.
+  std::shared_ptr<FilterInstance> create_filter(const std::string &identity);
+  // Configure-time producer facts, available without a stage/plugin directory.
+  // Returns nullptr for directory providers or an unknown metadata name.
+  const char *bundle_metadata(const std::string &name) const;
 
 
 
