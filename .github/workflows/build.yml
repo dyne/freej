@@ -68,6 +68,7 @@ jobs:
           /usr/bin/python3 tests/version-workflow.py .semver-action
           bash tests/release-publication.sh
           python3 tests/test-mozjs-sdk.py
+          python3 tests/windows/test-portable-policy.py
 
   compatibility:
     name: Linux amd64 compatibility full suite

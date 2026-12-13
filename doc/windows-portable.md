@@ -1,0 +1,137 @@
+# FreeJ for Windows x86-64
+
+Extract the entire versioned ZIP. Keep `bin/freej.exe` beside its DLLs.
+Windows 10/11 x64 supplies the Windows APIs and Universal CRT. No compiler,
+Python, FFmpeg executable or plugin directory is needed to play local inputs.
+`manifest.json` records every packaged file's SHA256; `provenance/runtime.json`
+under this documentation directory records DLL imports, package versions,
+licenses, static engine identities, patches and plugin inventory.
+
+Run these PowerShell commands from your media directory, adjusting the package
+path. Paths with spaces and Unicode are supported:
+
+```powershell
+$freej = 'C:\Apps\FreeJ 日本\bin\freej.exe'
+& $freej -h
+& $freej '.\base é.mkv'
+& $freej '.\base é.mkv' '.\second 日本.mkv'
+& $freej '.\base é.mkv' '.\overlay é.png'
+& $freej '.\base é.mkv' '.\second 日本.mkv' '.\overlay é.png'
+& $freej -j 'C:\Apps\FreeJ 日本\share\freej\show.js'
+```
+
+The first movie sets canvas size, playback duration and sound. SECOND starts at
+50% opacity; PNG starts fully visible. Layers fit BASE preserving aspect ratio.
+SECOND holds its last frame if it ends first. Close the window to stop early.
+PNG is the qualified portable image format. Other optional SDL_image formats
+are outside this ZIP's tested support. Video/audio codecs are those compiled
+into the included FFmpeg libraries; hardware/vendor drivers are optional and
+are not included. Software FFV1/PCM and ordinary supported local media require
+no separately installed codecs.
+
+The bundled `share/freej/show.js` is the same finite reference used on Linux and
+Windows. It reads `base é.mkv`, `second 日本.mkv` and `overlay é.png` from the
+current directory. Supply two movies at least sixteen seconds long with
+dimensions divisible by eight in [8, 2048], and a same-sized RGBA PNG. The
+reference fades SECOND, animates Brightness, then reveals the PNG. Only BASE
+sound plays. Validation fixtures are delivered separately from this runtime.
+For maintainers, `tests/windows/desktop-fixtures.py` generates those inputs
+using a development Python and FFmpeg installation before the clean-PATH run.
+
+See `windows.md` for supported JavaScript calls, timing, geometry limits and
+explicit unsupported backend errors. Errors return 1; normal completion and
+window close return 0. This Windows profile provides local playback and scripted
+composition; device capture, text/geometry layers, encoding and controllers are
+unavailable.
+
+SpiderMonkey is statically linked with its merged Rust/support archive, with
+jemalloc disabled. It needs no external JS DLL, ICU data directory, startup
+snapshot or engine scripts. Its system/compiler runtime dependencies are
+recorded with the other imports. The installed show exercises the actual JS
+runtime and embedded frei0r filter with external plugin directories empty.
+
+FreeJ is covered by `COPYING`; authors are in `AUTHORS`. `licenses/mozjs` contains
+Mozilla's root LICENSE, its configured readable `license.html`, original
+coverage metadata and source license texts. The LICENSE reference to
+`toolkit/content/license.html` refers to that installed HTML. `licenses/frei0r`
+contains GPL terms and retained plugin copyright/license notices. Each dynamic
+runtime package includes its supplied license texts when the SDK provides them;
+`runtime.json` identifies packages with no supplied text and retains their
+license identifiers and official source recipes. Exact source archive URLs and
+SHA256 are retained in the engine locks/provenance; patches are included.
+MSYS2 source recipes are linked by exact package identity in `runtime.json`.
+Keep these notices and provenance with redistributed copies. This tested ZIP
+is a runtime artifact; publication and corresponding-source release obligations
+are handled by the project's release process.
+
+Maintainer build/stage commands (native UCRT64 development environment):
+
+```powershell
+cmake --build build-win --parallel 4
+ctest --test-dir build-win --output-on-failure --no-tests=error
+cmake --install build-win --prefix stage-win
+cmake --build build-win --target windows-portable-zip
+```
+
+The archive target stages the same `freej` target into
+`build-win/freej-VERSION-windows-x86_64` and creates its ZIP and `.zip.sha256`.
+Use a fresh stage after dependency changes: staging rejects stale DLLs.
+
+## Verify the hosted archive on a physical desktop
+
+The Windows workflow requires two jobs: the producer builds locked SpiderMonkey
+and frei0r stages, verifies their hashes/inventory and passes the complete native
+suite before packaging; a fresh runner downloads the exact artifact IDs and
+tests the extracted executable with Windows-only PATH. The Linux native workflow
+also checks this CI policy and retains its complete existing native gates.
+These checks create test artifacts and do not publish Windows releases.
+
+The producer summary records the versioned ZIP SHA256, GitHub artifact ID, outer
+artifact digest and separate fixture artifact ID. GitHub wraps uploaded files
+in an outer ZIP. Download and extract that wrapper first; the versioned inner
+ZIP remains inert until its SHA256 matches both the producer job output and
+`delivery.json`. The outer service digest and inner runtime digest are distinct.
+Keep the exact checked inner ZIP for both the fresh-runner and desktop tests.
+Artifacts expire after fourteen days; retain verified evidence before expiry.
+
+Download the separate media artifact from the same run and attempt. Its
+`fixture-delivery.json` digest must match the producer output and `delivery.json`;
+verify every listed media file before playback. The producer prepares `smoke/`
+and `desktop/` media separately from the runtime ZIP. `desktop/` contains
+640x360, sixteen-second inputs, BASE at 440 Hz and SECOND at 1000 Hz.
+Use the packaged `share/freej/show.js` for the desktop run, with `desktop/` as
+the working directory. No fixture-generation tools are needed on that desktop.
+
+After verifying the digest, extract the versioned ZIP into a new Unicode path
+with spaces, for example `C:\FreeJ tests\日本 é archive`. Open PowerShell in the
+separate desktop media directory and use absolute paths:
+
+```powershell
+$zip = 'C:\Downloads\freej-VERSION-windows-x86_64.zip'
+Get-FileHash -Algorithm SHA256 -LiteralPath $zip
+# Compare with the exact successful producer and fresh-runner proof first.
+$exe = 'C:\FreeJ tests\日本 é archive\freej-VERSION-windows-x86_64\bin\freej.exe'
+$show = 'C:\FreeJ tests\日本 é archive\freej-VERSION-windows-x86_64\share\freej\show.js'
+$env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+$env:FREI0R_PATH = ''; $env:FREEJ_PLUGIN_PATH = ''
+Remove-Item Env:SDL_VIDEO_DRIVER, Env:SDL_AUDIO_DRIVER, Env:SDL_VIDEODRIVER, Env:SDL_AUDIODRIVER -ErrorAction SilentlyContinue
+& $exe -j $show
+```
+
+Run the show twice: close its SDL window while the script is still running,
+then relaunch and let the complete fade, brightness animation and PNG reveal
+finish normally.
+Verify that only BASE sound is audible and continues through the animation;
+check visible transitions against the reference's 25 fps timing and observe
+prompt early close without hung processes. The fresh-runner smoke covers all four
+positional examples, including two movies plus PNG to EOF. The earlier playback
+qualification checks 640x360 and 1280x720 windows at 100% and 150% scaling;
+repeating those positional/display cases is optional desktop troubleshooting.
+
+Record the inner ZIP digest, package manifest digest, producer/fresh-runner run,
+attempt/job/artifact IDs and source revision, fixture manifest digest, UTC times,
+Windows build, CPU/architecture, display/scaling and audio endpoint. Retain
+screenshots, observed sound/synchronization, normal exit statuses and early-close
+results. Record any failure and keep that package out of release distribution.
+Dummy-driver CI success alone does not establish visible or audible desktop
+acceptance; the same-digest physical check is required before acceptance.

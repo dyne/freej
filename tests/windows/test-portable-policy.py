@@ -1,0 +1,148 @@
+"""Exercise Windows archive transport checks and required CI gate policy."""
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+import zipfile
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+
+
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(name.replace('-', '_'), HERE / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+transport = load_script('verify-portable-inputs')
+producer = load_script('stage-portable-ci')
+
+
+class ArchivePolicy(unittest.TestCase):
+    def test_two_required_windows_jobs_and_separate_artifacts(self):
+        workflow = yaml.load((REPO / '.github/workflows/windows-build.yml').read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(set(workflow['jobs']), {'windows-probes', 'windows-archive-runtime'})
+        build = workflow['jobs']['windows-probes']
+        runtime = workflow['jobs']['windows-archive-runtime']
+        self.assertNotIn('if', build)
+        self.assertNotIn('if', runtime)
+        self.assertEqual(runtime['needs'], 'windows-probes')
+        self.assertEqual(runtime['runs-on'], 'windows-2025')
+        package = next(step for step in build['steps'] if step.get('id') == 'package')
+        archive = next(step for step in build['steps'] if step.get('id') == 'archive-upload')
+        fixtures = next(step for step in build['steps'] if step.get('id') == 'fixture-upload')
+        self.assertLess(build['steps'].index(package), build['steps'].index(archive))
+        self.assertNotEqual(archive['with']['path'], fixtures['with']['path'])
+        self.assertEqual(archive['with']['compression-level'], '0')
+        self.assertEqual(archive['with']['if-no-files-found'], 'error')
+        self.assertIn('stage-portable-ci.py', package['run'])
+        self.assertIn('windows-engine.xml', package['run'])
+
+    def test_runtime_downloads_immutable_ids_without_media_sdk(self):
+        workflow = yaml.load((REPO / '.github/workflows/windows-build.yml').read_text(), Loader=yaml.BaseLoader)
+        runtime = workflow['jobs']['windows-archive-runtime']
+        downloads = [step for step in runtime['steps'] if step.get('uses', '').startswith('actions/download-artifact@')]
+        self.assertEqual(len(downloads), 2)
+        for step in downloads:
+            self.assertEqual(step['uses'], 'actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131')
+            self.assertIn('artifact-ids', step['with'])
+            self.assertNotIn('name', step['with'])
+        provisioning = '\n'.join(step.get('uses', '') + '\n' + step.get('run', '') for step in runtime['steps'])
+        for unexpected in ['setup-msys2', 'build-engine-stages', 'stage-portable-ci', 'cmake --build', 'choco install']:
+            self.assertNotIn(unexpected, provisioning)
+        smoke = next(step for step in runtime['steps'] if 'portable-smoke.py test' in step.get('run', ''))
+        self.assertIn('--expected-sha256 $env:ARCHIVE_SHA256', smoke['run'])
+        self.assertEqual(smoke['env']['ARCHIVE_SHA256'], '${{ needs.windows-probes.outputs.sha256 }}')
+        self.assertIn('verify-portable-inputs.py', smoke['run'])
+        self.assertIn('--expected-source-sha $checkedOut', smoke['run'])
+        native = yaml.load((REPO / '.github/workflows/build.yml').read_text(), Loader=yaml.BaseLoader)
+        self.assertTrue(any('test-portable-policy.py' in step.get('run', '') for step in native['jobs']['release-tests']['steps']))
+
+    def test_suite_requires_every_production_test_and_no_skip(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'suite.xml'
+            root = ET.Element('testsuite')
+            cases = [ET.SubElement(root, 'testcase', name=name) for name in sorted(producer.EXPECTED_TESTS)]
+            ET.ElementTree(root).write(path)
+            self.assertEqual(producer.verify_suite(path)['passed'], 8)
+            ET.SubElement(cases[0], 'skipped')
+            ET.ElementTree(root).write(path)
+            with self.assertRaisesRegex(ValueError, 'failure/error/skip'):
+                producer.verify_suite(path)
+            root.remove(cases[0])
+            ET.ElementTree(root).write(path)
+            with self.assertRaisesRegex(ValueError, 'identities'):
+                producer.verify_suite(path)
+
+    def test_cache_paths_survive_comments_blank_lines_and_drive_colons(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'CMakeCache.txt'
+            path.write_text('# CMake cache\n\n// selected JS stage\nFREEJ_MOZJS_STAGE:PATH=C:/SDK/engine\n'
+                            '\n// command\nCMAKE_COMMAND:INTERNAL=C:/Tools/cmake.exe\nEMPTY:STRING=\n')
+            self.assertEqual(producer.cache_values(path), dict(FREEJ_MOZJS_STAGE='C:/SDK/engine',
+                             CMAKE_COMMAND='C:/Tools/cmake.exe', EMPTY=''))
+
+    def fixture_transport(self, root):
+        package, fixtures = root / 'package', root / 'fixtures'
+        package.mkdir(); fixtures.mkdir()
+        archive = 'freej-2.0.0-windows-x86_64.zip'
+        # Actions wraps our ZIP as an inert file in an outer ZIP. The consumer
+        # must compare our inner bytes, separately from the service digest.
+        with zipfile.ZipFile(package / archive, 'w') as zipped:
+            zipped.writestr('freej-2.0.0-windows-x86_64/manifest.json', '{}')
+        digest = transport.sha(package / archive)
+        (fixtures / 'media.mkv').write_bytes(b'separate media fixture')
+        (fixtures / 'fixture-delivery.json').write_text(json.dumps(dict(files={'media.mkv':transport.sha(fixtures / 'media.mkv')})))
+        fixture_digest = transport.sha(fixtures / 'fixture-delivery.json')
+        (package / (archive + '.sha256')).write_text(digest + '  ' + archive + '\n')
+        (package / 'delivery.json').write_text(json.dumps(dict(archive=archive, archive_sha256=digest,
+            fixture_manifest_sha256=fixture_digest, source_sha='fixture-source')))
+        return package, fixtures, archive, digest, fixture_digest
+
+    def test_inert_nested_zip_survives_outer_artifact_transfer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            values = self.fixture_transport(root)
+            package, fixtures, archive, digest, fixture_digest = values
+            outer = root / 'actions-artifact.zip'
+            with zipfile.ZipFile(outer, 'w') as zipped:
+                for path in package.iterdir():
+                    zipped.write(path, path.name)
+            downloaded = root / 'download'
+            with zipfile.ZipFile(outer) as zipped:
+                zipped.extractall(downloaded)
+            self.assertNotEqual(transport.sha(outer), digest)
+            result = transport.verify(downloaded, fixtures, archive, digest, fixture_digest)
+            self.assertEqual(result['archive_sha256'], digest)
+
+    def test_independent_digest_rejects_replaced_zip_even_with_new_sidecar(self):
+        with tempfile.TemporaryDirectory() as temp:
+            values = self.fixture_transport(Path(temp))
+            package, fixtures, archive, digest, fixture_digest = values
+            (package / archive).write_bytes(b'replaced archive')
+            (package / (archive + '.sha256')).write_text(transport.sha(package / archive) + '  ' + archive)
+            with self.assertRaisesRegex(AssertionError, 'producer job output'):
+                transport.verify(*values)
+
+    def test_fixture_change_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            values = self.fixture_transport(Path(temp))
+            (values[1] / 'media.mkv').write_bytes(b'changed')
+            with self.assertRaisesRegex(AssertionError, 'fixture files differ'):
+                transport.verify(*values)
+
+    def test_intact_package_from_a_different_source_revision_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            values = self.fixture_transport(Path(temp))
+            with self.assertRaisesRegex(AssertionError, 'source revision differs'):
+                transport.verify(*values, expected_source_sha='other-source')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

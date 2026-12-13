@@ -1,4 +1,4 @@
-name: Windows native probes
+name: Windows portable archive
 
 on:
   pull_request:
@@ -9,9 +9,17 @@ permissions:
 
 jobs:
   windows-probes:
-    name: Windows x64 UCRT64 media and engine
+    name: Windows x64 build, full tests and portable ZIP
     runs-on: windows-2025
     timeout-minutes: 120
+    outputs:
+      archive: ${{ steps.package.outputs.archive }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+      fixture_sha256: ${{ steps.package.outputs.fixture_sha256 }}
+      artifact_id: ${{ steps.archive-upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.archive-upload.outputs.artifact-digest }}
+      artifact_url: ${{ steps.archive-upload.outputs.artifact-url }}
+      fixture_artifact_id: ${{ steps.fixture-upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -69,6 +77,56 @@ jobs:
           FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
         run: |
           ./tests/windows/build-engine-stages.ps1 -Work "$env:RUNNER_TEMP/fj" -Ucrt64 $env:FREEJ_UCRT64 -LlvmBin $env:FREEJ_LLVM_BIN -HostPython $env:FREEJ_HOST_PYTHON
+      - name: Verify stage hashes and inventory, then package the tested binary
+        id: package
+        shell: pwsh
+        env:
+          FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:PATH = "$env:FREEJ_UCRT64/bin;$env:PATH"
+          & $env:FREEJ_HOST_PYTHON tests/windows/stage-portable-ci.py `
+            --build "$env:RUNNER_TEMP/fj/probe" --suite "$env:RUNNER_TEMP/fj/probe/windows-engine.xml" `
+            --output ci-evidence/windows-package --fixtures ci-evidence/windows-fixtures `
+            --ffmpeg "$env:FREEJ_UCRT64/bin/ffmpeg.exe"
+      - name: Upload the inert versioned runtime ZIP
+        id: archive-upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: windows-portable-${{ github.run_attempt }}
+          path: ci-evidence/windows-package/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Upload separate smoke and desktop media
+        id: fixture-upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: windows-portable-fixtures-${{ github.run_attempt }}
+          path: ci-evidence/windows-fixtures/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Record artifact identity and independent ZIP digest
+        shell: pwsh
+        env:
+          ARCHIVE_NAME: ${{ steps.package.outputs.archive }}
+          ARCHIVE_SHA256: ${{ steps.package.outputs.sha256 }}
+          ARCHIVE_ID: ${{ steps.archive-upload.outputs.artifact-id }}
+          ARCHIVE_DIGEST: ${{ steps.archive-upload.outputs.artifact-digest }}
+          ARCHIVE_URL: ${{ steps.archive-upload.outputs.artifact-url }}
+          FIXTURE_ID: ${{ steps.fixture-upload.outputs.artifact-id }}
+        run: |
+          @"
+          Versioned ZIP: $env:ARCHIVE_NAME
+          Inner ZIP SHA256: $env:ARCHIVE_SHA256
+          GitHub artifact ID: $env:ARCHIVE_ID
+          GitHub outer artifact digest: $env:ARCHIVE_DIGEST
+          Artifact URL: $env:ARCHIVE_URL
+          Separate media artifact ID: $env:FIXTURE_ID
+          Physical desktop procedure: doc/windows-portable.md#verify-the-hosted-archive-on-a-physical-desktop
+          "@ >> $env:GITHUB_STEP_SUMMARY
       - name: Stage same-show evidence in the workspace
         if: always()
         shell: pwsh
@@ -105,3 +163,77 @@ jobs:
             ${{ runner.temp }}/fj/frei0r/*.json
             ${{ runner.temp }}/fj/frei0r/source/frei0r-init.patch
           if-no-files-found: ignore
+
+  windows-archive-runtime:
+    name: Windows x64 fresh-runner archive playback
+    needs: windows-probes
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Install only the test harness interpreter
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.14.3'
+          architecture: x64
+      # Single-ID downloads extract the outer Actions ZIP into path directly.
+      # Our versioned runtime ZIP remains an inert file until SHA verification.
+      - name: Download the exact producer runtime artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.windows-probes.outputs.artifact_id }}
+          path: ci-input/windows-package
+      - name: Download separate fixture artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.windows-probes.outputs.fixture_artifact_id }}
+          path: ci-input/windows-fixtures
+      - name: Verify independent digests and run installed playback with system PATH
+        shell: pwsh
+        env:
+          ARCHIVE_NAME: ${{ needs.windows-probes.outputs.archive }}
+          ARCHIVE_SHA256: ${{ needs.windows-probes.outputs.sha256 }}
+          FIXTURE_SHA256: ${{ needs.windows-probes.outputs.fixture_sha256 }}
+          ARCHIVE_ID: ${{ needs.windows-probes.outputs.artifact_id }}
+          ARCHIVE_DIGEST: ${{ needs.windows-probes.outputs.artifact_digest }}
+          ARCHIVE_URL: ${{ needs.windows-probes.outputs.artifact_url }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $checkedOut = (git rev-parse HEAD).Trim()
+          if ($checkedOut -ne $env:GITHUB_SHA) { throw 'Consumer checkout differs from the tested workflow revision' }
+          python tests/windows/verify-portable-inputs.py --package ci-input/windows-package `
+            --fixtures ci-input/windows-fixtures --archive $env:ARCHIVE_NAME `
+            --sha256 $env:ARCHIVE_SHA256 --fixture-sha256 $env:FIXTURE_SHA256 --expected-source-sha $checkedOut
+          python tests/windows/portable-smoke.py test `
+            --archive "ci-input/windows-package/$env:ARCHIVE_NAME" `
+            --fixtures ci-input/windows-fixtures/smoke --scratch "$env:RUNNER_TEMP/archive-smoke" `
+            --expected-sha256 $env:ARCHIVE_SHA256 --artifact-id $env:ARCHIVE_ID `
+            --artifact-digest $env:ARCHIVE_DIGEST --artifact-url $env:ARCHIVE_URL
+          "Fresh-runner archive smoke passed for inner ZIP SHA256 $env:ARCHIVE_SHA256, artifact $env:ARCHIVE_ID" >> $env:GITHUB_STEP_SUMMARY
+      - name: Stage runtime proof in a visible workspace ZIP
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $captures = @('--capture', "results=$env:RUNNER_TEMP/archive-smoke/results.json",
+            '--capture', "reference=$env:RUNNER_TEMP/archive-smoke/reference",
+            '--capture', 'delivery=ci-input/windows-package/delivery.json',
+            '--capture', 'fixtures=ci-input/windows-fixtures/fixture-delivery.json')
+          foreach ($log in (Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/archive-smoke" -Filter '*.log' -ErrorAction SilentlyContinue)) {
+            $captures += @('--capture', "log-$($log.BaseName)=$($log.FullName)")
+          }
+          python tests/windows/stage-show-evidence.py --output ci-evidence/windows-runtime @captures
+      - name: Retain installed output captures and diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: windows-portable-runtime-proof-${{ github.run_attempt }}
+          path: |
+            ci-evidence/windows-runtime/show-evidence.zip
+            ci-evidence/windows-runtime/manifest.json
+          if-no-files-found: error
+          retention-days: 14
