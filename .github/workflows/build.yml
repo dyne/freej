@@ -100,6 +100,8 @@ jobs:
           persist-credentials: false
       - name: Build the pinned compatibility SDKs
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD
           work="$RUNNER_TEMP/freej-compatibility"
           legacy="$work/reference"
           mkdir -p "$work"
