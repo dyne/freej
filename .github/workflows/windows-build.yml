@@ -50,6 +50,12 @@ jobs:
           cmake -S tests/windows -B $build -G Ninja
           cmake --build $build --parallel 4
           ctest --test-dir $build --output-on-failure --no-tests=error --output-junit "$build/windows-media.xml"
+      - name: Install CPython for the SpiderMonkey build host
+        id: host-python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.14.3'
+          architecture: x64
       - name: Install the pinned Rust target and LLVM toolchain
         shell: pwsh
         run: |
@@ -71,8 +77,10 @@ jobs:
           "FREEJ_LLVM_BIN=$llvm/bin" >> $env:GITHUB_ENV
       - name: Build pinned engines and run all three probes
         shell: pwsh
+        env:
+          FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
         run: |
-          ./tests/windows/build-engine-stages.ps1 -Work "$env:RUNNER_TEMP/fj" -Ucrt64 $env:FREEJ_UCRT64 -LlvmBin $env:FREEJ_LLVM_BIN
+          ./tests/windows/build-engine-stages.ps1 -Work "$env:RUNNER_TEMP/fj" -Ucrt64 $env:FREEJ_UCRT64 -LlvmBin $env:FREEJ_LLVM_BIN -HostPython $env:FREEJ_HOST_PYTHON
       - name: Upload Windows test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

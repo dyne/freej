@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string] $Work,
     [Parameter(Mandatory)][string] $Ucrt64,
     [Parameter(Mandatory)][string] $LlvmBin,
+    [string] $HostPython,
     [ValidateRange(1, 64)][int] $Jobs = 4
 )
 
@@ -13,6 +14,7 @@ $workPath = [IO.Path]::GetFullPath($Work).Replace('\', '/')
 $ucrt = (Resolve-Path $Ucrt64).Path.Replace('\', '/')
 $llvm = (Resolve-Path $LlvmBin).Path.Replace('\', '/')
 $msysBin = (Split-Path -Parent $ucrt) + '/usr/bin'
+$python = if ($HostPython) { (Resolve-Path -LiteralPath $HostPython).Path } else { "$ucrt/bin/python.exe" }
 $git = Get-Command git.exe -CommandType Application | Select-Object -First 1 -ExpandProperty Source
 $curl = "$env:SystemRoot/System32/curl.exe"
 $tar = "$env:SystemRoot/System32/tar.exe"
@@ -98,7 +100,7 @@ $configure = @('--enable-project=js', '--host=x86_64-w64-windows-msvc',
     '--disable-jemalloc', '--build-backends=RecursiveMake')
 Push-Location $obj
 try {
-    & "$ucrt/bin/python.exe" "$source/configure.py" @configure
+    & $python "$source/configure.py" @configure
     & $env:GMAKE -j $Jobs
 } finally {
     Pop-Location
