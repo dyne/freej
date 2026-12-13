@@ -6,6 +6,7 @@ import math
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -23,9 +24,13 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument('--freej',required=True)
     p.add_argument('--ffmpeg')
+    p.add_argument('--plugin',type=Path)
     p.add_argument('--scratch',type=Path,required=True)
     p.add_argument('--platform',choices=['windows','linux'],required=True)
+    p.add_argument('--backend',choices=['BUNDLE','DIRECTORY'],default='BUNDLE')
     a=p.parse_args()
+    if a.backend=='BUNDLE' and a.plugin:
+        p.error('BUNDLE reference must not stage a directory module')
     scratch=a.scratch.resolve();scratch.mkdir(parents=True,exist_ok=True)
     # Every invocation gets fresh media/capture paths. Earlier runs cannot
     # conceal filename decoding errors or supply missing fixtures.
@@ -33,6 +38,14 @@ def main():
     freej=str(Path(a.freej).resolve())
     env={k:v for k,v in os.environ.items() if not k.startswith('FREEJ_TEST_')}
     env.update(SDL_VIDEO_DRIVER='dummy',SDL_AUDIO_DRIVER='dummy',SDL_VIDEODRIVER='dummy',SDL_AUDIODRIVER='dummy')
+    # The Linux DIRECTORY profile uses its existing real user-plugin loader.
+    # Stage the qualified native SDK module exactly as the replay tests do.
+    if a.platform=='linux':
+        (root/'home').mkdir()
+        env['HOME']=str(root/'home')
+    if a.plugin:
+        plugins=root/'home'/'.freej'/'plugins';plugins.mkdir(parents=True)
+        shutil.copyfile(a.plugin.resolve(),plugins/'brightness.so')
     prefix=[] if a.platform=='windows' else ['-s','16x16']
     fixture_hashes={}
     fixture_data=json.loads(Path(__file__).with_name('show-fixtures.json').read_text(encoding='utf-8'))
@@ -47,13 +60,18 @@ def main():
     result=subprocess.run([freej,*prefix,'-j','show.js'],cwd=root,env=dict(env,FREEJ_SHOW_CAPTURE=str(capture)),
                           capture_output=True,timeout=15)
     (root/'show.log').write_bytes(result.stdout+result.stderr)
-    assert result.returncode==0,(result.returncode,result.stderr.decode(errors='replace'))
+    valid_status=0 if a.platform=='windows' else 1
+    assert result.returncode==valid_status,(result.returncode,result.stderr.decode(errors='replace'))
     data=capture.read_bytes()
     assert len(data)==108*16*16*4,('expected one checkpoint per run(0)',len(data))
     frames=[]
     for tick in range(100):
         alpha=math.floor(min(1,tick/50)*255+0.5)
-        filtered=(96,64,32) if tick<50 else (224,192,160)
+        # Independently evaluate the pinned LUT: control .25+n/128 maps to
+        # integer brightness -128+4*n, without floating point truncation ties.
+        brightness=-128+4*min(tick,64)
+        filtered=tuple((v*(256+brightness))>>8 if brightness<0 else
+                       v+(((256-v)*brightness)>>8) for v in (192,128,64))
         color=tuple((v*alpha+b*(255-alpha)+127)//255 for v,b in zip(filtered,(40,80,120)))
         expected=bytearray()
         for y in range(16):
@@ -71,10 +89,13 @@ def main():
     for name,source in negatives.items():
         (root/name).write_text(source,encoding='utf-8')
     negatives['missing-script.js']=''
+    diagnostic_markers={'syntax.js':b'syntaxerror','unknown.js':b'filter',
+                        'missing-media.js':b'missing movie.mkv','missing-script.js':b'missing-script.js'}
     for name in negatives:
         run=subprocess.run([freej,*prefix,'-j',name],cwd=root,env=env,capture_output=True,timeout=8)
         (root/(name+'.log')).write_bytes(run.stdout+run.stderr)
-        assert run.returncode!=0 and run.stderr,(name,run.returncode,run.stderr)
+        invalid_status=1 if a.platform=='windows' else 2
+        assert run.returncode==invalid_status and diagnostic_markers[name] in run.stderr.lower(),(name,run.returncode,run.stderr)
         cases.append(dict(case=name,exit=run.returncode))
     if a.platform=='windows':
         for name,source in [('busy.js','while(true) {}'),('running.js','while(true) run(0);'),
@@ -121,11 +142,13 @@ def main():
             assert error<25000,(name,'BASE audio clock mismatch',error)
             cases.append(dict(case=name,exit=run.returncode,pcm_sha256=hashlib.sha256(actual).hexdigest(),
                               pcm_bytes=len(actual),clock_us=rows[-1]['clock_us'],audio_clock_error_us=error,rows=len(rows)))
-    report=dict(platform=a.platform,scratch=str(root),script_sha256=hashlib.sha256(show).hexdigest(),fixtures=fixture_hashes,
+    report=dict(platform=a.platform,backend=a.backend,scratch=str(root),
+                plugin_sha256=hashlib.sha256(a.plugin.read_bytes()).hexdigest() if a.plugin else None,
+                script_sha256=hashlib.sha256(show).hexdigest(),fixtures=fixture_hashes,
                 frames=frames,cases=cases,capture_sha256=hashlib.sha256(data).hexdigest(),exit=result.returncode)
     (root/'results.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
     (scratch/'results.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
-    print(json.dumps(dict(script_sha256=report['script_sha256'],fixtures=fixture_hashes,
+    print(json.dumps(dict(backend=report['backend'],script_sha256=report['script_sha256'],fixtures=fixture_hashes,
                          max_pixel_error=max(frame['max_error'] for frame in frames)),ensure_ascii=True))
     print(f'{a.platform}: same default -j show, 100 checked logical frame checkpoints, {len(cases)} error/close cases passed')
 

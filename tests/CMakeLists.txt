@@ -1,6 +1,11 @@
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(freej_show_provider_arguments)
+if(NOT FREEJ_FREI0R_BUNDLED AND FREEJ_FREI0R_BUNDLE)
+    list(APPEND freej_show_provider_arguments --plugin "${FREEJ_FREI0R_BUNDLE}/modules/brightness.so")
+endif()
 add_test(NAME windows-show COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/windows/show.py"
-    --freej "$<TARGET_FILE:freej>" --platform linux
+    --freej "$<TARGET_FILE:freej>" --platform linux --backend "${FREEJ_FREI0R_BACKEND_RESOLVED}"
+    ${freej_show_provider_arguments}
     --scratch "${CMAKE_CURRENT_BINARY_DIR}/windows-show")
 set_tests_properties(windows-show PROPERTIES TIMEOUT 90)
 if(FREEJ_WITH_BLENDER)
