@@ -16,7 +16,16 @@ else()
 endif()
 
 if(FREEJ_WINDOWS_LITE)
-    return() # Portable targets only; the Windows host is added separately.
+    add_executable(freej windows/main.cpp windows/playback.cpp)
+    target_link_libraries(freej PRIVATE freej_movie_decoder freej_mixer freej_media_dependencies)
+    if(MINGW)
+        target_link_options(freej PRIVATE -municode)
+    endif()
+    if(BUILD_TESTING)
+        target_compile_definitions(freej PRIVATE FREEJ_PLAYBACK_TESTING)
+    endif()
+    install(TARGETS freej RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    return()
 endif()
 
 # Embed the same contracts installed for SDK consumers in the standalone CLI.
