@@ -203,8 +203,13 @@ toolchain effort. Re-estimate after the pinned engine and bundle probe.
 Windows JS/frei0r ABI probe
 --------------------------
 
-Root windows-lite configurations with BUILD_TESTING=ON register all three tests:
-windows-libraries, windows-decoder and windows-engine-probe. The engine probe
+Root windows-lite configurations with BUILD_TESTING=ON register four tests:
+windows-libraries, windows-decoder, windows-engine-probe and mixer-portable. The
+mixer test uses the production freej_mixer target, compares 19 normalized CPU
+fixtures against the original Linux pixels, and exercises ordered base/movie/PNG
+composition. Run it separately with ctest --test-dir build-win -R mixer-portable
+--output-on-failure --no-tests=error. See tests/mixer/README.md for its recipe.
+The engine probe
 links the production freej_mozjs and freej_frei0r dependency targets. Decoder
 compilation/linking stays independent of JS, frei0r, SDL and device packages.
 

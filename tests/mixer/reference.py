@@ -43,17 +43,24 @@ def capture(driver, directory):
         raise AssertionError("missing scene or malformed visible RGBA capture")
     if scenes["ordered"] == scenes["reversed"]:
         raise AssertionError("swapped order was not detected")
-    # Once the native Linux capture has been reviewed, freeze it here before
-    # extracting production operations. Capture mode is explicitly reported.
     golden = Path(__file__).with_name("linux-reference.json")
-    if golden.exists() and scenes != json.loads(golden.read_text()):
+    original = json.loads(golden.read_text())
+    if scenes != original:
         raise AssertionError("visible pixels differ from the frozen original Linux renderer")
+    triple = bytes.fromhex(original["SRCALPHA-255"])
+    triple = bytearray(triple)
+    for y in range(4):
+        for x in (4, 5):
+            triple[(y * 6 + x) * 4:(y * 6 + x + 1) * 4] = bytes.fromhex("0000ffff")
+    ordered = [(directory / f"capture-{n}.txt.ordered").read_text().split()[1] for n in (1, 2)]
+    if ordered[0] != triple.hex() or ordered[1] != triple.hex():
+        raise AssertionError("ordered base/movie/PNG differs from original PNG pixels plus opaque blue slot")
     manifest = {"format": "visible RGBA8, row-major, 6x4", "scenes": scenes,
                 "sha256": hashlib.sha256(runs[0]).hexdigest(),
                 "png_sha256": hashlib.sha256(png.read_bytes()).hexdigest(),
-                "golden": "verified" if golden.exists() else "capture pending native review"}
-    (directory / "capture.json").write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
-    print(f"mixer-reference: 19 scenes repeat exactly; endpoint, padding and reversal checks passed; {manifest['golden']}")
+                "golden": "verified", "ordered_three": ordered[0]}
+    (directory / "capture.json").write_bytes((json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii"))
+    print(f"{driver.stem}: 19 original scenes match exactly (1824 RGBA bytes); ordered base/movie/PNG match (96 bytes); endpoint, padding and reversal checks passed")
 
 
 if __name__ == "__main__":

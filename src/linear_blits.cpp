@@ -5,6 +5,7 @@
 
 #include <jutils.h>
 #include <blitter.h>
+#include <mixer.h>
 
 #include <SDL_imageFilter.h>
 
@@ -143,7 +144,7 @@ BLIT schiffler_or(void *src, void *dst, int bytes, Linklist<Parameter> *params) 
 /// Linear non-transparent blits
 
 BLIT schiffler_neg(void *src, void *dst, int bytes, Linklist<Parameter> *params) {
-  SDL_imageFilterBitNegation((unsigned char*)src,(unsigned char*)dst,bytes);
+  freej_mixer::negate(src, dst, bytes);
 }
 
 BLIT schiffler_addbyte(void *src, void *dst, int bytes, Linklist<Parameter> *params) {

@@ -143,8 +143,17 @@ jobs:
           # Capture the original production Blitter before portable extraction.
           ctest --test-dir "$FREEJ_BUILD_WORK/build" -N -R '^mixer-reference$' | tee "$work/mixer-reference-list.txt"
           grep -Eq 'Test +#[0-9]+: mixer-reference' "$work/mixer-reference-list.txt"
-          ctest --test-dir "$FREEJ_BUILD_WORK/build" -R mixer-reference --output-on-failure --no-tests=error \
+          ctest --test-dir "$FREEJ_BUILD_WORK/build" -V -R mixer-reference --output-on-failure --no-tests=error \
             --output-junit "$FREEJ_BUILD_WORK/build/tests/mixer-reference.xml"
+          ctest --test-dir "$FREEJ_BUILD_WORK/build" -N -R '^mixer-portable$' | tee "$work/mixer-portable-list.txt"
+          grep -Eq 'Test +#[0-9]+: mixer-portable' "$work/mixer-portable-list.txt"
+          ctest --test-dir "$FREEJ_BUILD_WORK/build" -V -R '^mixer-portable$' --output-on-failure --no-tests=error \
+            --output-junit "$FREEJ_BUILD_WORK/build/tests/mixer-portable.xml"
+          cat "$FREEJ_BUILD_WORK/build/tests/mixer/mixer-link-provenance.txt"
+          cat "$FREEJ_BUILD_WORK/build/tests/mixer/mixer-linux-provenance.txt"
+          ninja -C "$FREEJ_BUILD_WORK/build" -t commands libfreej mixer-portable-driver > "$work/mixer-link-commands.txt"
+          grep 'mixer.cpp' "$work/mixer-link-commands.txt"
+          grep 'mixer.cpp' "$work/mixer-link-commands.txt" | grep -F 'libfreej' > /dev/null
           reference="$FREEJ_BUILD_WORK/build/tests/mixer-reference-evidence"
           { "$CXX" --version; pkg-config --modversion sdl3 sdl3-image; uname -a; } > "$reference/environment.txt"
           cat "$reference/environment.txt"
@@ -152,6 +161,11 @@ jobs:
           echo 'FREEJ_MIXER_REFERENCE_JSON_BEGIN'
           cat "$reference/capture.json"
           echo 'FREEJ_MIXER_REFERENCE_JSON_END'
+          portable="$FREEJ_BUILD_WORK/build/tests/mixer/mixer-portable-evidence"
+          sha256sum "$portable/capture-1.txt" "$portable/capture.json"
+          echo 'FREEJ_MIXER_PORTABLE_JSON_BEGIN'
+          cat "$portable/capture.json"
+          echo 'FREEJ_MIXER_PORTABLE_JSON_END'
           linkage="$FREEJ_BUILD_WORK/build/tests/compatibility-ldd.txt"
           LC_ALL=C ldd "$FREEJ_BUILD_WORK/install/bin/freej" > "$linkage"
           cat "$linkage"
@@ -176,6 +190,9 @@ jobs:
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/movie-replay.xml
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer-reference.xml
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer-reference-evidence/
+            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer-portable.xml
+            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer/
+            ${{ runner.temp }}/freej-compatibility/mixer-link-commands.txt
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/test-suite.xml
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/compatibility-ldd.txt
             ${{ runner.temp }}/freej-compatibility/test-build/build/Testing/Temporary/LastTest.log
