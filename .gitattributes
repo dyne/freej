@@ -1,5 +1,6 @@
 tests/pipewire-static-sdk.patch whitespace=-blank-at-eol,-space-before-tab
 tests/windows/spidermonkey-ucrt64.patch text eol=lf
+tests/windows/frei0r-init.patch text eol=lf
 lib/btrack/*.cpp -text whitespace=-blank-at-eol,-space-before-tab
 lib/btrack/*.h -text whitespace=-blank-at-eol,-space-before-tab
 lib/btrack/LICENSE.txt -text

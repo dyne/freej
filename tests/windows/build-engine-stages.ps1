@@ -143,8 +143,8 @@ $frei0rPatch = "$PSScriptRoot/frei0r-init.patch"
 $oldCeiling = $env:GIT_CEILING_DIRECTORIES
 $env:GIT_CEILING_DIRECTORIES = $workPath
 try {
-    & $git -c core.autocrlf=false -C $frei0rSource apply --check $frei0rPatch
-    & $git -c core.autocrlf=false -C $frei0rSource apply $frei0rPatch
+    . "$PSScriptRoot/Apply-Frei0rPatch.ps1"
+    Apply-FreejFrei0rPatch -Source $frei0rSource -Patch $frei0rPatch -Git $git
 } finally {
     $env:GIT_CEILING_DIRECTORIES = $oldCeiling
 }
