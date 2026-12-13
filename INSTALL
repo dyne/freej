@@ -101,4 +101,278 @@ paths and use doc/native-ci.md for the installed package, software replays
 and effect-frame comparison. API maps the layer, controller and effect
 sources to their focused tests.
 
+Windows feasibility probes (not yet a supported release)
+-------------------------------------------------------
+
+The standalone tests/windows build deliberately avoids libfreej and the Linux
+SDK. It requires native Windows x64, CMake 3.24+, Ninja, C++20 and pkg-config.
+It checks the same retained library floors as the root: SDL3 3.4.20,
+SDL3_image 3.4.8, libavformat 61.7.100, libavcodec 61.19.100,
+libavutil 59.39.100, libswscale 8.3.100 and libswresample 5.3.100.
+Do not substitute SDL2 or combine UCRT64 and MSVC import libraries.
+
+Install the following packages in an MSYS2 UCRT64 shell:
+
+    pacman -Syu
+    # Restart the UCRT64 shell if requested, then repeat the update.
+    pacman -S --needed mingw-w64-ucrt-x86_64-gcc \
+        mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
+        mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-ccache \
+        mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-sdl3-image \
+        mingw-w64-ucrt-x86_64-ffmpeg
+
+The verified build uses native PowerShell from the repository directory:
+
+    $env:PATH = 'C:\msys64\ucrt64\bin;C:\Windows\System32;C:\Windows'
+    $env:CCACHE_DIR = "$PWD/.gestalt/windows-evidence/cache"
+    cmake -S tests/windows -B build-probe -G Ninja
+    cmake --build build-probe --verbose
+    ctest --test-dir build-probe -N
+    ctest --test-dir build-probe -R windows-libraries --output-on-failure --no-tests=error
+    ctest --test-dir build-probe --output-on-failure --no-tests=error
+
+Use a fresh build directory when switching from MSVC or another prefix. The
+compiler launcher automatically selects UCRT64 ccache; its cache directory
+above stays within the workspace. Keep /usr/bin off this runtime PATH.
+
+The verified prefix is C:/msys64/ucrt64 (/ucrt64 in the MSYS2 shell).
+The installed package versions on 2026-12-13 were:
+
+    mingw-w64-ucrt-x86_64-gcc          16.2.0-7
+    mingw-w64-ucrt-x86_64-cmake        4.5.1-2
+    mingw-w64-ucrt-x86_64-ninja        1.13.2-1
+    mingw-w64-ucrt-x86_64-pkgconf      1~3.0.11-2
+    mingw-w64-ucrt-x86_64-ccache       4.14.4-1
+    mingw-w64-ucrt-x86_64-sdl3         3.4.22-1
+    mingw-w64-ucrt-x86_64-sdl3-image   3.4.10-1
+    mingw-w64-ucrt-x86_64-ffmpeg       9.1-2
+
+The C++ compiler is GCC 16.2.0, targeting x86_64-w64-mingw32 with UCRT.
+The resolved FFmpeg library versions are libavformat 63.16.100,
+libavcodec 63.24.100, libavutil 61.19.100, libswscale 10.5.100 and
+libswresample 7.6.100. Headers and runtime versions matched in the probe.
+C:/msys64/ucrt64/bin/ffmpeg.exe reports FFmpeg 9.1. This command-line
+program is a builder fixture tool; do not ship it with the end-user runtime.
+CMake reports resolved include paths and libraries. Save those reports,
+package versions (`pacman -Q`) and compiler versions with the test results.
+The library test uses dummy video/audio drivers, opens an audio device and
+checks every RGBA byte of an embedded 2x2 PNG written in the build directory.
+The decoder test compiles the existing movie_decoder.cpp directly, requires
+video, audio, advancing timestamps and EOF from doc/editor-demo/interview.mov,
+then repeats under a Unicode path with spaces after a missing-file error.
+
+Audit runtime imports with `objdump -p build-probe/windows-libraries.exe`
+and `objdump -p build-probe/windows-decoder.exe`, or `dumpbin /DEPENDENTS`
+in an MSVC developer shell. Repeat for every non-system DLL in the closure,
+record its resolved path, and reject msys-2.0.dll or cygwin1.dll.
+Run from a fresh PowerShell environment with only the matching prefix's bin
+directory added to PATH to exclude accidental reliance on /usr/bin.
+Passing the compile alone does not establish clean runtime linkage.
+
+Qualification status: a fresh UCRT64 build passed windows-libraries with
+dummy video/audio initialization, an opened audio device and all four RGBA
+pixels matching. Recursive PE import inspection of both probe executables
+and 109 UCRT64 DLLs resolved every import; none required an MSYS or Cygwin
+runtime. The audit excludes Windows system DLL internals and records static
+resolution, not a loaded-module trace. This establishes the media library
+toolchain on the installed builder. Both registered probes passed: the
+production decoder emitted 325 video frames and 624000 audio samples to EOF
+for interview.mov and its Unicode copy. Each picture had width times height
+pixels; video and audio timestamps advanced. A missing-file diagnostic was
+followed by successful opens using the same decoder instance.
+
+The pinned SpiderMonkey/embedded frei0r Windows ABI probe, the Linux compatibility
+gate and clean-machine release validation remain separate required gates.
+Do not lower package floors to accommodate a future package change.
+The initial L1 estimate remains provisional: media decoding is established,
+but the engine's compiler/Rust ABI requirements still determine the remaining
+toolchain effort. Re-estimate after the pinned engine and bundle probe.
+
+Windows JS/frei0r ABI probe
+--------------------------
+
+Media-only configurations leave FREEJ_WINDOWS_ENGINE_PROBE=OFF. They do not
+register windows-engine-probe and cannot qualify the engine. Selecting that
+exact test with --no-tests=error fails until a real stage is enabled.
+
+Build SpiderMonkey from the Firefox source in tests/mozjs-probe/engine.lock
+and the static frei0r bundle from the frei0r entry in tests/musl-inputs.lock.
+Verify the downloaded archives' SHA256 before extraction/build. The frei0r
+pin is revision 72dabf9034afa956cd7403cc8aca3bb9fcab7e11 (3.8.0), archive
+SHA256 e7f826476784d0d8f64d6f55bfc3fec6583f7a2f868db5beda0e1f6b616e6b00.
+The available 3.8.0 Linux portable package and 3.9.0 source archive cannot
+substitute for this Windows source build. The existing musl recipe is a
+source/bundle reference; its compiler flags and target are Linux-only.
+
+The user-authorized clone route exports the exact pinned commit, independently
+of the clone's HEAD or working tree. The verified tree is
+88d202f5b36fd5e50df491b2d822c54071cefc46. With a new source directory:
+
+    git -c "safe.directory=$PWD/frei0r" -C frei0r archive --format=tar `
+        --prefix=frei0r-pin/ "--output=$PWD/.gestalt/windows-evidence/l1/frei0r-pin.tar" `
+        72dabf9034afa956cd7403cc8aca3bb9fcab7e11
+
+This tar has SHA256 f12ba233d038bbc62a72ae4306608efe4291beba307c651ec2d48a0ad13a46cf.
+It is a Git export, not the CDN archive above; its bytes must not be presented
+as matching the CDN checksum. Extract and build this immutable copy, leaving
+the supplied clone untouched.
+
+The standalone probe accepts explicit Windows stage paths and archive lists;
+it does not infer a .a/.lib filename. Reuse the JS layout/metadata fields from
+tests/mozjs-stage-provenance.py: include/mozjs-161/ holds the complete public
+headers; share/mozjs-161/ holds provenance.json, the actual config.status.json
+and sourcestamp.txt. The existing helper itself is musl-only and must not be
+run against a Windows compiler. A Windows builder must record the same
+archive_sha256, config_sha256 and verified_downloads fields after building.
+Provide one merged engine/support archive, matching archive_sha256, at the
+explicit stage-relative path. Stages must describe actual builds; writing
+metadata alone does not establish their source or runtime correctness.
+
+The JS verified_downloads object must map firefox-161.0.1.source.tar.xz to
+the locked source SHA256. The unmodified configuration writer places these
+values in substs (JS_STANDALONE is serialized as the string "1"). It must
+report JS_STANDALONE, MOZILLA_VERSION=161.0.1, OS_TARGET=WINNT and RUST_TARGET
+x86_64-pc-windows-gnullvm for the UCRT64 ABI, or x86_64-pc-windows-msvc for
+the MSVC ABI, and must not enable MOZ_SHARED_JS or MOZ_MEMORY. Configure JS
+with --disable-jemalloc for the shared UCRT allocator. The source stamp must match
+the engine lock. The bundle stage keeps its existing root provenance.json,
+with files mapping stage-relative files to measured SHA256 values. It
+provides include/frei0r.h and include/frei0r/bundle.h, both in its files map,
+and a source object containing the locked frei0r version/revision/sha256,
+following tests/frei0r-musl-build.py's provenance fields.
+For the authorized Git route, source.kind is git-archive and source.sha256
+is omitted. Instead record source.repository, tree, archive (stage-relative
+source/frei0r-pin.tar) and archive_sha256, alongside version/revision. The
+validator checks the locked commit, resolves its tree from that repository,
+checks the staged tar's own SHA256 and recreates the same Git archive to
+compare bytes. Git is a configure-time dependency for this route; the user
+clone is read only and needed for provenance verification, not at runtime.
+The original source-archive route still requires the original locked sha256.
+
+Configure a fresh build with FREEJ_WINDOWS_ENGINE_PROBE=ON and explicit:
+
+    FREEJ_WINDOWS_MOZJS_STAGE
+    FREEJ_WINDOWS_MOZJS_LIBRARIES
+    FREEJ_WINDOWS_FREI0R_STAGE
+    FREEJ_WINDOWS_FREI0R_LIBRARIES
+    FREEJ_WINDOWS_ENGINE_FILTER_ID
+    FREEJ_WINDOWS_LLVM_BIN (MinGW route)
+
+Pass these as CMake -D arguments. The JS library value names its merged archive;
+the bundle library value lists semicolon-separated stage-relative paths for
+the bundle and its required support archives. Every bundle archive and its
+two API headers must match the existing provenance files map.
+Additional Windows system libraries belong in the corresponding
+FREEJ_WINDOWS_MOZJS_SYSTEM_LIBRARIES or FREEJ_WINDOWS_FREI0R_SYSTEM_LIBRARIES
+list. Select a staged filter ID with a numeric parameter that changes the
+fixture pixels between 0.25 and 0.75, such as brightness when present.
+Missing stages, file digests, wrong source identities or ABI metadata fail
+configuration. XP_WIN, STATIC_JS_API and JS_STANDALONE are used for this static probe;
+Linux SDK paths are excluded.
+
+Build, check ctest -N lists all three tests, then run both:
+
+    ctest --test-dir build-probe-engine -R '^windows-engine-probe$' --output-on-failure --no-tests=error
+    ctest --test-dir build-probe-engine --output-on-failure --no-tests=error
+
+The engine probe links SDL/FFmpeg, initializes SpiderMonkey, requires its
+locked runtime version, evaluates 6*7, enumerates unique embedded descriptors
+and processes a frame with the selected parameter at two values. A missing
+filter or unchanged output fails. Native contexts, filter instances and both
+runtimes are torn down in order. All three tests pass with the source-built
+no-jemalloc JS stage and pinned Git-source bundle described below. Missing
+engine tests and rejected metadata do not qualify that runtime gate.
+
+Current source-build progress: Firefox 161.0.1 cross-configuration completed
+with VS18 LLVM 22.1.3, clang-cl for MSVC host tools, clang/clang++ targeting
+x86_64-w64-mingw32 with --sysroot=C:/msys64/ucrt64 and -fuse-ld=lld for
+target tools. Rust 1.100.1 has the x86_64-pc-windows-gnullvm target installed;
+cbindgen 0.29.4 is available. The configure selections were
+--enable-project=js --host=x86_64-w64-windows-msvc
+--target=x86_64-w64-windows-gnu --disable-bootstrap --disable-tests --disable-jemalloc
+--build-backends=RecursiveMake, with MACH_BUILD_PYTHON_NATIVE_PACKAGE_SOURCE=none
+and VC_PATH pointing to the VS18 MSVC 14.51.36231 installation with ATL/MFC.
+Three narrow compatibility patches were applied only to the extracted source:
+windows_toolchain_flags in build/moz.configure/windows-toolchain.configure
+depends on target and returns [] unless target.abi == "msvc", preventing
+MSVC headers from overriding the UCRT64 sysroot; mozglue/misc/WindowsDiagnostics.h
+includes stdint.h; js/src/build/moz.build adds winpthread to OS_LIBS when
+OS_ARCH == "WINNT" and CC_TYPE == "clang". Keep the original source
+archive/hash and these patches with the build evidence.
+
+The actual generated configuration confirms JS_STANDALONE="1",
+MOZILLA_VERSION="161.0.1", OS_TARGET="WINNT" and
+RUST_TARGET="x86_64-pc-windows-gnullvm". MSYS GNU Make was rejected at
+config/baseconfig.mk:21. Native GNU Make 4.4.1 from
+$env:LOCALAPPDATA/vcpkg/downloads/tools/perl/5.42.0.1/c/bin/gmake.exe is
+available; selecting it through GMAKE allowed configure to complete.
+The source build completed with gmake -j8, exit zero, and its js.exe shell
+evaluated print(6 * 7) to 42. A separate JS-only subset of the probe also
+linked statically and evaluated 42 while reporting the same-process SDL3
+and FFmpeg versions. It linked these explicit object-directory archives:
+
+    dist/lib/libjs_static.a
+    x86_64-pc-windows-gnullvm/release/libjsrust.a
+    dist/lib/libpure_virtual.a
+
+System link inputs were SDL3, avutil, bcrypt, ntdll, synchronization,
+winpthread, ws2_32, userenv, advapi32 and dbghelp. No mozglue archive or DLL
+is required by the no-jemalloc variant. Earlier JS-only checks also exercised
+the DLL-linked engine; the qualified combined probe uses the merged archive.
+The real merged JS stage is .gestalt/windows-stage/mozjs-nojemalloc, with explicit
+archive lib/libmozjs-161-static.a and the metadata/header layout above.
+The JS-only probe linked and ran against that merged archive. The real
+frei0r stage is now .gestalt/windows-stage/frei0r, with
+lib/libfrei0r-bundle-static.a, the source Git tar, plugins.json, omissions.json
+and provenance.json. Both stages pass the following configuration:
+
+    cmake -S tests/windows -B build-probe-engine -G Ninja `
+        '-DFREEJ_WINDOWS_ENGINE_PROBE=ON' `
+        "-DFREEJ_WINDOWS_MOZJS_STAGE=$PWD/.gestalt/windows-stage/mozjs-nojemalloc" `
+        '-DFREEJ_WINDOWS_MOZJS_LIBRARIES=lib/libmozjs-161-static.a' `
+        '-DFREEJ_WINDOWS_MOZJS_SYSTEM_LIBRARIES=bcrypt;ntdll;synchronization;winpthread;ws2_32;userenv;advapi32;dbghelp' `
+        "-DFREEJ_WINDOWS_FREI0R_STAGE=$PWD/.gestalt/windows-stage/frei0r" `
+        '-DFREEJ_WINDOWS_FREI0R_LIBRARIES=lib/libfrei0r-bundle-static.a' `
+        '-DGIT_EXECUTABLE=C:/Program Files/Git/cmd/git.exe' `
+        '-DFREEJ_WINDOWS_LLVM_BIN=C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin' `
+        '-DFREEJ_WINDOWS_ENGINE_FILTER_ID=brightness'
+
+Quote each complete -D argument: the unquoted archive argument split its
+.a suffix in the tested PowerShell environment.
+
+Build with cmake --build build-probe-engine --verbose, then run all three
+registered tests with the CTest commands above. Runtime PATH needs only
+UCRT64/bin and the Windows system directories. The UCRT64 GCC16.2 compiler
+builds all three probes; the engine link selects LLVM22.1.3 LLD with
+-B<LLVM-bin>/ -fuse-ld=lld. GNU ld alone did not resolve the static engine's
+internal __imp references. Missing explicit LLD selection fails configuration.
+The complete native suite passed 3/3: dummy SDL/PNG, both decoder paths,
+JS42 and parameterized brightness processing. Recursive PE inspection of
+all three executables and their dependencies covered 112 PE files and 1468
+resolved edges, without missing/MSYS/Cygwin or mozjs/mozglue DLL imports.
+This static inspection excludes Windows system DLL internals. The release
+package still requires its own clean-machine validation and import audit.
+
+The UCRT64 frei0r bundle was configured from the immutable pinned export with
+FREI0R_VERSION=3.8.0, FREI0R_BUILD_BUNDLE=ON, FREI0R_BUNDLE_PROFILE=all,
+WITHOUT_OPENCV=ON, WITHOUT_CAIRO=ON, WITHOUT_GAVL=ON, WITHOUT_OPENGL=ON,
+BUILD_TESTING=OFF, CMAKE_BUILD_TYPE=Release and ccache for C/C++ compilation.
+Build target frei0r-bundle completed with --parallel 4. The portable upstream
+metadata extractor was compiled and linked natively against that archive;
+its catalog contains 163 entries, exactly matching the configured targets.
+Brightness has one numeric parameter. Twelve optional targets were explicitly
+omitted: OpenCV facebl0r/facedetect; Cairo cairoimagegrid/cairogradient/mirr0r/
+shake0scillate/cairoaffineblend/cairoblend; GAVL rgbparade/scale0tilt/vectorscope;
+OpenGL shadert0y. These dependency groups are disabled for this feasibility
+build, rather than silently treated as tested Windows plugins.
+
+The original MOZ_MEMORY=1 JS build imported malloc/free from mozglue.dll
+alongside the UCRT/C++ runtime and failed before main with heap-corruption
+status 0xc0000374 when linked with the bundle. The successful clean rebuild
+uses --disable-jemalloc; the probe now rejects custom-allocator metadata.
+Wrong Git revision/tree/archive digest and attempts to substitute the Git
+tar checksum for the original CDN checksum are also rejected. Windows
+focused probes are qualified; the Linux compatibility gate and whole L1
+review remain separate requirements.
+
 For the historical FreeJ 1.x build, see doc/legacy-reference.md.
