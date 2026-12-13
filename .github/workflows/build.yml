@@ -130,8 +130,16 @@ jobs:
           export PKG_CONFIG_PATH="$work/sdl-compat/sdk/lib/pkgconfig:$work/movie-compat/sdk/lib/pkgconfig:$work/pipewire/sdk/lib/pkgconfig:$debian_lib/pkgconfig"
           export LD_LIBRARY_PATH="$work/sdl-compat/sdk/lib:$work/movie-compat/sdk/lib:$work/pipewire/sdk/lib:$debian_lib"
           export FREEJ_BUILD_WORK="$work/test-build"
+          # Exercise the real Linux default before the required explicit full build.
+          cmake -S . -B "$work/default-profile" -G Ninja "-DFREEJ_FREI0R_BUNDLE=$work/effects"
+          grep -Fx 'FREEJ_NATIVE_PROFILE:STRING=compatibility' "$work/default-profile/CMakeCache.txt"
           tests/freej-build-test.sh -DFREEJ_NATIVE_PROFILE=compatibility \
             "-DFREEJ_FREI0R_BUNDLE=$work/effects"
+          # Keep the decoder's production consumer visible as its own focused gate.
+          ctest --test-dir "$FREEJ_BUILD_WORK/build" -N -R '^movie-replay-test$' | tee "$work/movie-replay-list.txt"
+          grep -Eq 'Test +#[0-9]+: movie-replay-test' "$work/movie-replay-list.txt"
+          ctest --test-dir "$FREEJ_BUILD_WORK/build" -R '^movie-replay-test$' --output-on-failure --no-tests=error \
+            --output-junit "$FREEJ_BUILD_WORK/build/tests/movie-replay.xml"
           linkage="$FREEJ_BUILD_WORK/build/tests/compatibility-ldd.txt"
           LC_ALL=C ldd "$FREEJ_BUILD_WORK/install/bin/freej" > "$linkage"
           cat "$linkage"
@@ -152,6 +160,8 @@ jobs:
         with:
           name: linux-compatibility-test-results-${{ github.run_attempt }}
           path: |
+            ${{ runner.temp }}/freej-compatibility/default-profile/CMakeCache.txt
+            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/movie-replay.xml
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/test-suite.xml
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/compatibility-ldd.txt
             ${{ runner.temp }}/freej-compatibility/test-build/build/Testing/Temporary/LastTest.log
