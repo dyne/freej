@@ -18,7 +18,8 @@ for (var frame=0; frame<100; ++frame) {
   var time=frame/25;
   var opacity=Math.min(1,time/2);
   second.place({x:0,y:0,width:width,height:height,opacity:opacity});
-  effect.set_parameter(1,time<2 ? 0.25 : 0.75);
+  // Exact binary steps keep the pinned integer brightness LUT reproducible.
+  effect.set_parameter(1,0.25+Math.min(frame,64)/128);
   if(frame==75) overlay.place({x:0,y:0,width:width,height:height,opacity:1});
   run(0);
 }

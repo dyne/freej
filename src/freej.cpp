@@ -219,7 +219,7 @@ void cmdline(int argc, char **argv) {
       if(!fd) {
 	error("can't open JS file '%s': %s", optarg, strerror(errno));
 	error("missing script, fatal error.");
-	exit(1);
+	exit(2);
       }
       else {
 	javascript = optarg;
@@ -447,8 +447,10 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
 #ifdef WITH_AUDIO
   PipeWireClient::PackUpAndGoHome();
 #endif
+  // Existing live callers use 1 for a completed show. Keep that convention;
+  // distinguish invalid scripts with 2 rather than making success ambiguous.
   return freej_engine::InterruptSignal::requested() ? 130 :
-    (!javascript.empty() || rehearsal_script) && script_ok ? 0 : 1;
+    (!javascript.empty() || rehearsal_script) && !script_ok ? 2 : 1;
 }
 
 int main(int argc,char **argv) {

@@ -77,7 +77,9 @@ are resolved from the current directory. The Windows host supports the calls
 above; device capture, text, geometry, SVG, PDF, Blender, encoders and controllers
 are unavailable and report an explicit backend error. The Linux host retains
 its complete existing API and display-name filter aliases. Script file,
-syntax, media and plugin errors produce diagnostics and nonzero exit status.
+syntax, media and plugin errors produce diagnostics. Windows returns zero
+for success and one for errors; Linux retains its established successful
+live-show status one and uses distinct status two for invalid scripts.
 
 For a visible, audible desktop check, generate six-second local inputs and
 copy the exact reference show into their directory:
@@ -88,8 +90,9 @@ Set-Location "C:\Shows\FreeJ demo"
 freej -j .\show.js
 ```
 
-The four-second reference fades SECOND over BASE for two seconds, changes its
-brightness, then reveals transparent/half-alpha/opaque PNG regions in the last
+The four-second reference fades SECOND over BASE for two seconds, animates its
+brightness through 65 values over 2.56 seconds, then reveals transparent,
+half-alpha and opaque PNG regions in the last
 second. Only the 440 Hz BASE tone should be audible. Close during the fade to
 check early termination, then launch again and let the script finish. The show
 uses its BASE geometry and also runs on Linux with
@@ -101,5 +104,9 @@ uses its BASE geometry and also runs on Linux with
 without needing a fixture-generation executable on Linux. Tests sample actual
 production viewports at explicit `run(0)` checkpoints; the fixed logical control
 times and source colors have independently computed expected pixels, allowing
-one byte for SDL alpha rounding. Windows additionally checks BASE-only emitted
+one byte for SDL alpha rounding. Linux CI retains its full default DIRECTORY
+suite with the qualified native brightness module in a fresh HOME, then runs
+the same reference using a compatibility build linked to the pinned BUNDLE
+archive with an empty HOME and no directory module. Both backend reports and
+raw frames are retained. Windows additionally checks BASE-only emitted
 PCM, its master clock, early audio drain and bounded close/error paths.

@@ -139,7 +139,17 @@ jobs:
           ctest --test-dir "$FREEJ_BUILD_WORK/build" -N -R '^windows-show$' | tee "$work/windows-show-list.txt"
           grep -Eq 'Test +#[0-9]+: windows-show' "$work/windows-show-list.txt"
           ctest --test-dir "$FREEJ_BUILD_WORK/build" -V -R '^windows-show$' --output-on-failure --no-tests=error \
-            --output-junit "$FREEJ_BUILD_WORK/build/tests/windows-show.xml"
+            --output-junit "$FREEJ_BUILD_WORK/build/tests/windows-show-directory.xml"
+          # Keep the full default DIRECTORY suite above. Independently qualify
+          # the same real -j path with the pinned statically linked provider.
+          cmake -S . -B "$work/bundle-reference" -G Ninja \
+            -DFREEJ_NATIVE_PROFILE=compatibility -DFREEJ_FREI0R_BACKEND=BUNDLE \
+            "-DFREEJ_FREI0R_BUNDLE=$work/effects"
+          cmake --build "$work/bundle-reference" --target freej --parallel "$FREEJ_CI_JOBS"
+          ctest --test-dir "$work/bundle-reference" -N -R '^windows-show$' | tee "$work/windows-show-bundle-list.txt"
+          grep -Eq 'Test +#[0-9]+: windows-show' "$work/windows-show-bundle-list.txt"
+          ctest --test-dir "$work/bundle-reference" -V -R '^windows-show$' --output-on-failure --no-tests=error \
+            --output-junit "$work/bundle-reference/tests/windows-show-bundle.xml"
           # Keep the decoder's production consumer visible as its own focused gate.
           ctest --test-dir "$FREEJ_BUILD_WORK/build" -N -R '^movie-replay-test$' | tee "$work/movie-replay-list.txt"
           grep -Eq 'Test +#[0-9]+: movie-replay-test' "$work/movie-replay-list.txt"
@@ -193,8 +203,11 @@ jobs:
           path: |
             ${{ runner.temp }}/freej-compatibility/default-profile/CMakeCache.txt
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/movie-replay.xml
-            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/windows-show.xml
+            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/windows-show-directory.xml
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/windows-show/
+            ${{ runner.temp }}/freej-compatibility/bundle-reference/CMakeCache.txt
+            ${{ runner.temp }}/freej-compatibility/bundle-reference/tests/windows-show-bundle.xml
+            ${{ runner.temp }}/freej-compatibility/bundle-reference/tests/windows-show/
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer-reference.xml
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer-reference-evidence/
             ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer-portable.xml
