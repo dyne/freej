@@ -1,0 +1,27 @@
+include_guard(GLOBAL)
+if(NOT FREEJ_WINDOWS_LITE)
+    return()
+endif()
+if(IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}" OR CMAKE_INSTALL_BINDIR MATCHES "(^|[/\\\\])\\.\\.([/\\\\]|$)")
+    message(FATAL_ERROR "The portable CMAKE_INSTALL_BINDIR must be relative and contained in the install prefix")
+endif()
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+get_filename_component(_freej_compiler_bin "${CMAKE_C_COMPILER}" DIRECTORY)
+get_filename_component(_freej_default_ucrt "${_freej_compiler_bin}" DIRECTORY)
+set(FREEJ_WINDOWS_RUNTIME_PREFIX "${_freej_default_ucrt}" CACHE PATH "Selected UCRT64 runtime prefix")
+find_program(FREEJ_WINDOWS_OBJDUMP objdump HINTS "${FREEJ_WINDOWS_RUNTIME_PREFIX}/bin" NO_DEFAULT_PATH REQUIRED)
+set(FREEJ_WINDOWS_MOZJS_NOTICES "${FREEJ_MOZJS_STAGE}/share/${FREEJ_MOZJS_LIBRARY}/notices" CACHE PATH "Mozilla source license notices")
+set(FREEJ_WINDOWS_FREI0R_NOTICES "${FREEJ_FREI0R_BUNDLE}/notices" CACHE PATH "Frei0r source license notices")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/WindowsPortableInstall.cmake.in"
+    "${PROJECT_BINARY_DIR}/WindowsPortableInstall.cmake" @ONLY)
+install(SCRIPT "${PROJECT_BINARY_DIR}/WindowsPortableInstall.cmake")
+
+set(FREEJ_WINDOWS_ARCHIVE_NAME "freej-${PROJECT_VERSION}-windows-x86_64")
+add_custom_target(windows-portable-zip
+    COMMAND "${CMAKE_COMMAND}" --install "${PROJECT_BINARY_DIR}"
+        --prefix "${PROJECT_BINARY_DIR}/${FREEJ_WINDOWS_ARCHIVE_NAME}"
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/windows/portable-package.py"
+        archive --stage "${PROJECT_BINARY_DIR}/${FREEJ_WINDOWS_ARCHIVE_NAME}"
+        --output "${PROJECT_BINARY_DIR}/${FREEJ_WINDOWS_ARCHIVE_NAME}.zip"
+    DEPENDS freej USES_TERMINAL VERBATIM)

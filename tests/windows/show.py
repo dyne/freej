@@ -30,6 +30,9 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument('--freej',required=True)
     p.add_argument('--ffmpeg')
+    p.add_argument('--reference-only',action='store_true',help='Use prepared fixtures; omit FFmpeg-generated audio cases')
+    p.add_argument('--show',type=Path,help='Exercise the exact installed reference script')
+    p.add_argument('--fixtures-dir',type=Path,help='Read separately prepared checksum-verified fixtures')
     p.add_argument('--plugin',type=Path)
     p.add_argument('--scratch',type=Path,required=True)
     p.add_argument('--platform',choices=['windows','linux'],required=True)
@@ -56,11 +59,12 @@ def main():
     fixture_hashes={}
     fixture_data=json.loads(Path(__file__).with_name('show-fixtures.json').read_text(encoding='utf-8'))
     for fixture in fixture_data['fixtures']:
-        content=base64.b64decode(fixture['base64'],validate=True)
+        content=((a.fixtures_dir/fixture['name']).read_bytes() if a.fixtures_dir else
+                 base64.b64decode(fixture['base64'],validate=True))
         assert hashlib.sha256(content).hexdigest()==fixture['sha256'],fixture['name']
         (root/fixture['name']).write_bytes(content)
         fixture_hashes[fixture['name']]=fixture['sha256']
-    show=Path(__file__).with_name('show.js').read_bytes()
+    show=(a.show or Path(__file__).with_name('show.js')).read_bytes()
     (root/'show.js').write_bytes(show)
     frames=[];cases=[]
     report=dict(platform=a.platform,backend=a.backend,scratch=str(root),status='running',
@@ -147,7 +151,7 @@ def main():
             cases.append(dict(case=name,exit=run.returncode))
         # The show adapter uses the same production BASE queue as positional
         # playback: SECOND audio is discarded and early drain keeps advancing.
-        for name,duration in [('audio',1.0),('early-audio',0.18)]:
+        for name,duration in ([] if a.reference_only else [('audio',1.0),('early-audio',0.18)]):
             sources=[]
             expected=None
             for which,tone in [('primary',440),('secondary',1000)]:

@@ -127,6 +127,7 @@ END
     config_sha256 = (Get-FileHash "$jsMeta/config.status.json").Hash.ToLowerInvariant()
     archive_sha256 = (Get-FileHash "$js/$jsArchive").Hash.ToLowerInvariant()
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$jsMeta/provenance.json"
+& $python "$PSScriptRoot/stage-notices.py" --kind mozjs --source $source --object $obj --output "$jsMeta/notices"
 
 # Keep the MSYS and Visual Studio paths out of the native probe build and run.
 $env:PATH = $nativePath
@@ -165,12 +166,15 @@ $bundle = 'lib/libfrei0r-bundle-static.a'
 Copy-Item -LiteralPath "$frei0rBuild/libfrei0r-bundle-static.a" -Destination "$frei0r/$bundle"
 . "$PSScriptRoot/Write-Frei0rMetadata.ps1"
 Write-FreejFrei0rMetadata -Source $frei0rSource -Build $frei0rBuild -Stage $frei0r -SourceIdentity $pin -Ucrt64 $ucrt -Patch $frei0rPatch
+& $python "$PSScriptRoot/stage-notices.py" --kind frei0r --source $frei0rSource --output "$frei0r/notices"
 
 $probe = "$workPath/probe"
 $probeOptions = @('-DFREEJ_NATIVE_PROFILE=windows-lite', "-DFREEJ_MOZJS_STAGE=$js",
+    "-DPython3_EXECUTABLE=$python",
     "-DFREEJ_WINDOWS_MOZJS_LIBRARIES=$jsArchive",
     "-DFREEJ_FREI0R_BUNDLE=$frei0r", "-DFREEJ_WINDOWS_FREI0R_LIBRARIES=$bundle",
     "-DFREEJ_WINDOWS_LLVM_BIN=$llvm", '-DFREEJ_WINDOWS_ENGINE_FILTER_ID=brightness')
+if ($env:FREEJ_BUILD_VERSION) { $probeOptions += "-DFREEJ_BUILD_VERSION=$env:FREEJ_BUILD_VERSION" }
 cmake -S $repo -B $probe -G Ninja @probeOptions
 cmake --build $probe --parallel $Jobs --verbose
 ctest --test-dir $probe -N
