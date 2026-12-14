@@ -27,6 +27,8 @@ if ($binary.VersionInfo.ProductVersion -ne $manifest.version) {
 $outputPath = (New-Item -ItemType Directory -Force -Path $Output).FullName
 $installer = Join-Path $outputPath "freej-$($manifest.version)-windows-x86_64-setup.exe"
 & $Compiler "/DStageDir=$stagePath" "/O$outputPath" (Resolve-Path -LiteralPath $Script).Path
-if ((Get-Item -LiteralPath $installer).VersionInfo.ProductVersion -ne $manifest.version) {
-    throw 'The Setup version differs from the runtime manifest.'
+# Inno fills fixed-width slots in its loader's version resource with spaces.
+$setupVersion = [string](Get-Item -LiteralPath $installer).VersionInfo.ProductVersion
+if ($setupVersion.TrimEnd(' ') -cne $manifest.version) {
+    throw "Expected Setup version '$($manifest.version)', got '$setupVersion'."
 }
