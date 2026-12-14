@@ -299,6 +299,15 @@ class VersionWorkflow(unittest.TestCase):
         self.assertNotIn("needs", compatibility)
         self.assertNotIn("if", compatibility)
         self.assertEqual(compatibility["env"]["FREEJ_CI_TEST_SUITE"], "full")
+        self.assertEqual(compatibility["env"]["CTEST_PARALLEL_LEVEL"], "2")
+        self.assertIn("schedule", native["on"])
+        suite, = [step for step in compatibility["steps"]
+                  if step.get("name") == "Select the compatibility test suite"]
+        self.assertEqual(suite["if"], "github.event_name == 'pull_request'")
+        self.assertEqual(suite["env"]["PR_BASE"], "${{ github.event.pull_request.base.sha }}")
+        self.assertIn('git diff --quiet "$PR_BASE" HEAD --', suite["run"])
+        self.assertIn("src/editor src/engine src/media", suite["run"])
+        self.assertIn('echo "FREEJ_CI_TEST_SUITE=standard" >> "$GITHUB_ENV"', suite["run"])
         checks, = [step for step in compatibility["steps"]
                    if "tests/freej-build-test.sh" in step.get("run", "")]
         self.assertIn("tests/freej-build-test.sh -DFREEJ_NATIVE_PROFILE=compatibility", checks["run"])

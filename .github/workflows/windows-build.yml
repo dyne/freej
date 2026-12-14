@@ -2,6 +2,10 @@ name: Windows portable archive
 
 on:
   pull_request:
+  push:
+    branches: [master]
+  schedule:
+    - cron: '37 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -42,7 +46,10 @@ jobs:
       - name: Record UCRT64 prefix and media SDK versions
         shell: msys2 {0}
         run: |
+          set -euo pipefail
           echo "FREEJ_UCRT64=$(cygpath -am /ucrt64)" >> "$GITHUB_ENV"
+          packages=$(pacman -Q | sha256sum)
+          echo "FREEJ_UCRT_PACKAGES_SHA=${packages%% *}" >> "$GITHUB_ENV"
           pkg-config --modversion sdl3 sdl3-image libavformat libavcodec libavutil libswscale libswresample
           g++ --version
           ffmpeg -version
@@ -71,12 +78,42 @@ jobs:
           New-Item -ItemType Directory -Path $llvm | Out-Null
           tar.exe -xf $archive -C $llvm --strip-components=1
           "FREEJ_LLVM_BIN=$llvm/bin" >> $env:GITHUB_ENV
-      - name: Build pinned engines and run all root probes
+      - name: Identify the pinned Windows engine stage inputs
+        id: engine-key
         shell: pwsh
         env:
           FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
+          ENGINE_RECIPE: >-
+            ${{ hashFiles('.github/workflows/windows-build.yml', '.gitattributes',
+            'tests/mozjs-probe/engine.lock', 'tests/musl-inputs.lock', 'tests/windows/*.patch',
+            'tests/windows/build-engine-stages.ps1', 'tests/windows/engine-stage-cache.py',
+            'tests/windows/Apply-Frei0rPatch.ps1', 'tests/windows/Write-Frei0rMetadata.ps1',
+            'tests/windows/stage-notices.py') }}
         run: |
-          ./tests/windows/build-engine-stages.ps1 -Work "$env:RUNNER_TEMP/fj" -Ucrt64 $env:FREEJ_UCRT64 -LlvmBin $env:FREEJ_LLVM_BIN -HostPython $env:FREEJ_HOST_PYTHON
+          $ErrorActionPreference = 'Stop'
+          $toolchain = ./tests/windows/build-engine-stages.ps1 -Work "$env:RUNNER_TEMP/fj" -Ucrt64 $env:FREEJ_UCRT64 -LlvmBin $env:FREEJ_LLVM_BIN -HostPython $env:FREEJ_HOST_PYTHON -StageToolchainHash
+          if ($toolchain -isnot [string] -or $toolchain -notmatch '^[0-9a-f]{64}$' -or $env:ENGINE_RECIPE -notmatch '^[0-9a-f]{64}$') {
+            throw 'Missing Windows engine cache inputs.'
+          }
+          "key=freej-windows-engines-v1-$env:ENGINE_RECIPE-$toolchain" >> $env:GITHUB_OUTPUT
+      - name: Look up the exact engine stage cache
+        id: engine-cache
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          key: ${{ steps.engine-key.outputs.key }}
+          lookup-only: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          path: |
+            ${{ runner.temp }}/fj/mozjs
+            ${{ runner.temp }}/fj/frei0r
+            ${{ runner.temp }}/fj/engine-stage-manifest.json
+      - name: Build FreeJ with the pinned engines and run all root probes
+        shell: pwsh
+        env:
+          FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
+          ENGINE_KEY: ${{ steps.engine-key.outputs.key }}
+          USE_ENGINE_CACHE: ${{ steps.engine-cache.outputs.cache-hit == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+        run: |
+          ./tests/windows/build-engine-stages.ps1 -Work "$env:RUNNER_TEMP/fj" -Ucrt64 $env:FREEJ_UCRT64 -LlvmBin $env:FREEJ_LLVM_BIN -HostPython $env:FREEJ_HOST_PYTHON -StageCacheKey $env:ENGINE_KEY -UseStagedEngines:($env:USE_ENGINE_CACHE -eq 'true')
       - name: Verify stage hashes and inventory, then package the tested binary
         id: package
         shell: pwsh
@@ -90,6 +127,15 @@ jobs:
             --build "$env:RUNNER_TEMP/fj/probe" --suite "$env:RUNNER_TEMP/fj/probe/windows-engine.xml" `
             --output ci-evidence/windows-package --fixtures ci-evidence/windows-fixtures `
             --ffmpeg "$env:FREEJ_UCRT64/bin/ffmpeg.exe"
+      - name: Save the validated engine stages from master
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && steps.engine-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          key: ${{ steps.engine-key.outputs.key }}
+          path: |
+            ${{ runner.temp }}/fj/mozjs
+            ${{ runner.temp }}/fj/frei0r
+            ${{ runner.temp }}/fj/engine-stage-manifest.json
       - name: Upload the inert versioned runtime ZIP
         id: archive-upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

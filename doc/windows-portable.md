@@ -79,12 +79,15 @@ Use a fresh stage after dependency changes: staging rejects stale DLLs.
 
 ## Verify the hosted archive on a physical desktop
 
-The Windows workflow requires two jobs: the producer builds locked SpiderMonkey
-and frei0r stages, verifies their hashes/inventory and passes the complete native
-suite before packaging; a fresh runner downloads the exact artifact IDs and
-tests the extracted executable with Windows-only PATH. The Linux native workflow
-also checks this CI policy and retains its complete existing native gates.
-These checks create test artifacts and do not publish Windows releases.
+The Windows producer builds FreeJ and passes the complete native suite before
+packaging. It verifies an exact cache match for the locked SpiderMonkey and
+frei0r stages or builds them from source. Successful runs on `master` can seed
+the stage cache. Nightly and manual runs rebuild both stages from source.
+A fresh runner downloads the exact artifact IDs and tests the extracted
+executable with a Windows-only PATH. Linux checks this workflow policy and
+runs its full compatibility suite on pushes, release builds, and nightly runs.
+Routine pull requests defer the two CTest cases labeled `nightly`.
+The workflows produce test artifacts for verification.
 
 The producer summary records the versioned ZIP SHA256, GitHub artifact ID, outer
 artifact digest and separate fixture artifact ID. GitHub wraps uploaded files

@@ -99,6 +99,54 @@ class ArchivePolicy(unittest.TestCase):
         native = yaml.load((REPO / '.github/workflows/build.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertTrue(any('test-portable-policy.py' in step.get('run', '') for step in native['jobs']['release-tests']['steps']))
 
+    def test_engine_cache_only_reuses_verified_dependency_stages(self):
+        workflow = yaml.load((REPO / '.github/workflows/windows-build.yml').read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow['on']['push']['branches'], ['master'])
+        self.assertIn('schedule', workflow['on'])
+        steps = workflow['jobs']['windows-probes']['steps']
+        restore, = [s for s in steps if s.get('uses', '').startswith('actions/cache/restore@')]
+        save, = [s for s in steps if s.get('uses', '').startswith('actions/cache/save@')]
+        build, = [s for s in steps if '-UseStagedEngines:' in s.get('run', '')]
+        package, = [s for s in steps if s.get('id') == 'package']
+        self.assertIn("github.event_name == 'schedule'", restore['with']['lookup-only'])
+        self.assertIn("github.event_name == 'workflow_dispatch'", restore['with']['lookup-only'])
+        self.assertNotIn('restore-keys', restore['with'])
+        self.assertEqual(restore['with']['key'], save['with']['key'])
+        self.assertEqual(restore['with']['path'], save['with']['path'])
+        self.assertEqual(restore['with']['path'].splitlines(), [
+            '${{ runner.temp }}/fj/mozjs', '${{ runner.temp }}/fj/frei0r',
+            '${{ runner.temp }}/fj/engine-stage-manifest.json'])
+        self.assertIn("github.ref == 'refs/heads/master'", save['if'])
+        self.assertIn("github.event_name != 'pull_request'", save['if'])
+        self.assertIn("steps.engine-cache.outputs.cache-hit == 'true'", build['env']['USE_ENGINE_CACHE'])
+        self.assertNotIn('if', build)
+        self.assertLess(steps.index(restore), steps.index(build))
+        self.assertLess(steps.index(build), steps.index(package))
+        self.assertLess(steps.index(package), steps.index(save))
+
+    def test_cache_rejects_changed_headers_added_files_and_another_key(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            mozjs, frei0r = root / 'mozjs', root / 'frei0r'
+            mozjs.mkdir()
+            frei0r.mkdir()
+            header = mozjs / 'jsapi.h'
+            header.write_bytes(b'locked header')
+            (frei0r / 'libfrei0r.a').write_bytes(b'locked archive')
+            tool = [sys.executable, str(HERE / 'engine-stage-cache.py')]
+            args = ['--work', str(root), '--key']
+            subprocess.run([*tool, 'record', *args, 'qualified'], check=True, capture_output=True)
+            subprocess.run([*tool, 'verify', *args, 'qualified'], check=True, capture_output=True)
+            with self.assertRaises(subprocess.CalledProcessError):
+                subprocess.run([*tool, 'verify', *args, 'different'], check=True, capture_output=True)
+            (frei0r / 'unexpected.a').touch()
+            with self.assertRaises(subprocess.CalledProcessError):
+                subprocess.run([*tool, 'verify', *args, 'qualified'], check=True, capture_output=True)
+            (frei0r / 'unexpected.a').unlink()
+            header.write_bytes(b'changed header')
+            with self.assertRaises(subprocess.CalledProcessError):
+                subprocess.run([*tool, 'verify', *args, 'qualified'], check=True, capture_output=True)
+
     def test_suite_requires_every_production_test_and_no_skip(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'suite.xml'
