@@ -31,8 +31,11 @@ try {
     $registration = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
         Where-Object { $_.UninstallString -and $_.UninstallString.Trim('"') -eq $uninstaller[0].FullName })
     $setupInfo = (Get-Item -LiteralPath $setupPath).VersionInfo
-    if ($registration.Count -ne 1 -or $registration[0].DisplayName -ne $setupInfo.ProductName -or
-        $registration[0].DisplayVersion -ne $deliveryInfo.version -or $registration[0].Publisher -ne $setupInfo.CompanyName) {
+    # Installed Apps uses the literal values from [Setup], without the PE slot padding.
+    $appName = ([string]$setupInfo.ProductName).TrimEnd(' ')
+    $publisher = ([string]$setupInfo.CompanyName).TrimEnd(' ')
+    if ($registration.Count -ne 1 -or $registration[0].DisplayName -cne $appName -or
+        $registration[0].DisplayVersion -cne $deliveryInfo.version -or $registration[0].Publisher -cne $publisher) {
         throw 'Expected a single current-user Installed Apps entry with the Setup identity and release version.'
     }
     $manifestPath = Join-Path $destination 'manifest.json'
