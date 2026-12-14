@@ -1,3 +1,4 @@
+#include "editor/show.h"
 /*  FreeJ
  *  (c) Copyright 2001-2009 Denis Roio <jaromil@dyne.org>
  *
@@ -31,6 +32,10 @@
 #include <controller.h>
 //#include <fps.h>
 
+JS(show_time);
+JS(on_show_frame);
+JS(set_show_soundtrack);
+
 // global environment class
 JSClass global_class = {"Freej", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps};
 
@@ -38,6 +43,9 @@ JSFunctionSpec global_functions[] = {
     /*    name          native			nargs    */
     JS_FN("cafudda", js_method<cafudda>, 1, 0),
     JS_FN("run", js_method<cafudda>, 1, 0),
+    JS_FN("show_time", js_method<show_time>, 0, 0),
+    JS_FN("on_show_frame", js_method<on_show_frame>, 1, 0),
+    JS_FN("set_show_soundtrack", js_method<set_show_soundtrack>, 1, 0),
     JS_FN("quit", js_method<quit>, 0, 0),
     JS_FN("add_screen", js_method<add_screen>, 1, 0),
     JS_FN("rem_screen", js_method<rem_screen>, 1, 0),
@@ -98,7 +106,79 @@ JS(cafudda) {
   double seconds = 0;
   if (argc && !js_get_double(cx, argv[0], seconds))
     return false;
-  owner->cafudda(seconds);
+  if (owner->show_callback_only || owner->show_in_callback)
+    JS_ERROR("let FreeJ advance the on_show_frame callback");
+  if (owner->show_frame_output && owner->show_frame>=owner->show_end_frame) {
+    owner->show_finished_run=true;
+    return false;
+  }
+  try {
+    owner->cafudda(seconds);
+  } catch (const std::exception &error) {
+    if (owner->show_frame_output) owner->show_failure=std::current_exception();
+    JS_ReportErrorUTF8(cx, "%s", error.what());
+    return false;
+  }
+  return true;
+}
+
+JS(on_show_frame) {
+  JS_CHECK_ARGC(1);
+  if (!argv[0].isObject() || !JS::IsCallable(&argv[0].toObject()))
+    JS_ERROR("expected on_show_frame(callback)");
+  auto *show=js_execution(cx);
+  if (!show || !show->set_show_callback(argv[0]))
+    JS_ERROR("register one on_show_frame callback per show");
+  return true;
+}
+
+JS(show_time) {
+  Context *owner=js_get_owner(cx);
+  if (!owner) return false;
+  JS::RootedObject result(cx,JS_NewPlainObject(cx));
+  if (!result) return false;
+  const auto numerator=double(owner->show_frame)*double(owner->show_fps_den);
+  const auto denominator=double(owner->show_fps_num);
+  if (!JS_DefineProperty(cx,result,"frame",double(owner->show_frame),JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx,result,"num",numerator,JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx,result,"den",denominator,JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx,result,"seconds",numerator/denominator,JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx,result,"finished",owner->show_end_frame>=0 &&
+          owner->show_frame>=owner->show_end_frame,JSPROP_ENUMERATE))
+    return false;
+  rval.setObject(*result);
+  return true;
+}
+
+JS(set_show_soundtrack) {
+  Context *owner=js_get_owner(cx);
+  if (!owner) return false;
+  if (owner->show_frame || owner->show_soundtrack)
+    JS_ERROR("declare one soundtrack before the first show frame");
+  if (argc!=1 && argc!=2 && argc!=4)
+    JS_ERROR("expected set_show_soundtrack(path[, stream[, fadeStart, fadeEnd]])");
+  std::string path;
+  int32_t stream=0;
+  if (!js_get_string(cx,argv[0],path) ||
+      (argc>=2 && !js_get_int(cx,argv[1],stream)))
+    return false;
+  if (path.find('\0')!=std::string::npos) JS_ERROR("soundtrack path contains a NUL character");
+  try {
+    freej_edit::Rational first,last;
+    if (argc==4) {
+      JS::RootedString start(cx,JS::ToString(cx,argv[2])), end(cx,JS::ToString(cx,argv[3]));
+      std::string first_text,last_text;
+      if (!start || !end || !js_get_string(cx,JS::StringValue(start),first_text) ||
+          !js_get_string(cx,JS::StringValue(end),last_text)) return false;
+      first=freej_edit::show_time_argument(first_text,"/soundtrack/fade_start");
+      last=freej_edit::show_time_argument(last_text,"/soundtrack/fade_end");
+      if (!(first<last)) JS_ERROR("soundtrack fade end must follow fade start");
+    }
+    owner->show_soundtrack=std::make_unique<freej_edit::ShowSoundtrack>(path,stream,first,last);
+  } catch (const std::exception &error) {
+    JS_ReportErrorUTF8(cx,"%s",error.what());
+    return false;
+  }
   return true;
 }
 
@@ -136,6 +216,11 @@ JS(add_screen) {
   Context *owner = js_get_owner(cx);
   if (!owner)
     return false;
+  if (owner->show_frame_output) {
+    if (screen!=owner->screens.selected()) JS_ERROR("export uses one viewport");
+    rval.setBoolean(true);
+    return true;
+  }
   rval.set(JS::BooleanValue(owner->add_screen(screen)));
   return true;
 }
@@ -205,6 +290,8 @@ JS(register_encoder) {
   Context *owner = js_get_owner(cx);
   if (!owner)
     return false;
+  if (owner->show_frame_output)
+    JS_ERROR("native encoder activation is unavailable during show evaluation");
   rval.set(JS::BooleanValue(owner->add_encoder(encoder)));
   return true;
 }
@@ -250,7 +337,12 @@ JS(set_fps) {
     JS_ReportErrorUTF8(cx, "set_fps requires a positive rate");
     return false;
   }
-  owner->fps.set(fps);
+  if (!owner->show_frame_output) {
+    if (owner->show_soundtrack && owner->show_frame && owner->show_fps_num!=fps)
+      JS_ERROR("the soundtrack clock requires a fixed frame rate");
+    owner->show_fps_num=fps;
+    owner->fps.set(fps);
+  }
   return true;
 }
 
@@ -299,6 +391,8 @@ JS(set_resolution) {
     return false;
   if (width <= 0 || height <= 0)
     JS_ERROR("set_resolution requires positive dimensions");
+  if (owner->show_frame_output && (width!=screen->geo.w || height!=screen->geo.h))
+    JS_ERROR("export canvas is fixed by --size");
   script_thread::on_host([&] { screen->resize(width, height); });
   return true;
 }
@@ -370,7 +464,9 @@ JS(freej_echo) {
   std::string message;
   if (!js_get_string(cx, argv[0], message))
     return false;
-  fprintf(stdout, "%s\n", message.c_str());
+  auto *owner=js_get_owner(cx);
+  auto *stream=owner && owner->show_frame_output ? stderr : stdout;
+  fprintf(stream, "%s\n", message.c_str());
   return true;
 }
 
@@ -703,6 +799,8 @@ JS(execute_javascript_command) {
 // XXX - are we sure that we really want to expose such a function? :/
 JS(system_exec) {
   JS_CHECK_ARGC(1);
+  if (auto *owner=js_get_owner(cx); owner && owner->show_frame_output)
+    JS_ERROR("exec is unavailable during export; use file-backed show inputs");
   try {
     std::vector<std::string> arguments(argc);
     std::vector<char *> command(argc + 1, nullptr);

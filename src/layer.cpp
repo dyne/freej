@@ -23,7 +23,14 @@
 
 //#include <SDL3/SDL.h>
 
+#include <config.h>
 #include <layer.h>
+#ifdef FREEJ_WITH_BLENDER
+#include <blender_layer.h>
+#endif
+#ifdef WITH_PDF
+#include <pdf_layer.h>
+#endif
 #include <blitter.h>
 #include <filter.h>
 #include <iterator.h>
@@ -31,7 +38,6 @@
 
 #include <context.h>
 #include <jutils.h>
-#include <config.h>
 #include "engine/frame_storage.h"
 
 #include <jsparser_data.h>
@@ -158,6 +164,25 @@ void Layer::thread_loop() {
   fps.delay();
 }
 
+bool Layer::samples_on_show_clock() const {
+  if (type==VIDEOLAYER || type==V4L2LAYER) return false;
+#ifdef FREEJ_WITH_BLENDER
+  if (dynamic_cast<const BlenderLayer *>(this)) return false;
+#endif
+#ifdef WITH_PDF
+  if (dynamic_cast<const PDFLayer *>(this)) return false;
+#endif
+  return true;
+}
+
+void Layer::sample_show(double seconds) {
+  if (!cafudda()) return;
+  show_sample_time_ = seconds;
+  try { publish_frame(feed()); }
+  catch (...) { show_sample_time_.reset(); throw; }
+  show_sample_time_.reset();
+}
+
 void Layer::publish_frame(void *source) {
   publish_frame_if(source, [] { return true; });
 }
@@ -276,8 +301,10 @@ void *Layer::do_filters(void *tmp_buf) {
   for (FilterInstance *filter = filters.begin(); filter;
        filter = static_cast<FilterInstance *>(filter->next)) {
     std::lock_guard<Linklist<Parameter>> parameters_lock(filter->parameters);
-    if (filter->active && filter->frame_width_ == geo.w && filter->frame_height_ == geo.h)
-      tmp_buf = filter->process(fps.fps, static_cast<uint32_t *>(tmp_buf));
+    if (filter->active && filter->frame_width_ == geo.w && filter->frame_height_ == geo.h) {
+      auto *pixels = static_cast<uint32_t *>(tmp_buf);
+      tmp_buf = show_sample_time_ ? filter->process_at(*show_sample_time_, pixels) : filter->process(fps.fps, pixels);
+    }
   }
   return tmp_buf;
 }

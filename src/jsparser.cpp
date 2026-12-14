@@ -734,6 +734,45 @@ int JsParser::include(JSContext *cx, const char* jscript) {
 }
 
 /* Return 1 on successful evaluation, or 0 on error. */
+bool JsExecutionContext::set_show_callback(JS::HandleValue callback) {
+  if (show_callback_.initialized()) return false;
+  show_callback_.init(cx,callback);
+  return true;
+}
+
+bool JsParser::has_show_callback() {
+  if (!script_thread::is_owner())
+    return script_thread::from_owner([&] { return has_show_callback(); });
+  for (auto *show=runtimes.begin();show;show=static_cast<JsExecutionContext *>(show->next))
+    if (!show->retiring_ && show->show_callback_.initialized()) return true;
+  return false;
+}
+
+bool JsParser::dispatch_show_frame() {
+  if (!script_thread::is_owner())
+    return script_thread::from_owner([&] { return dispatch_show_frame(); });
+  if (!has_show_callback()) return true;
+  bool ok=true;
+  {
+    EvaluationScope evaluation(*this);
+    std::vector<JsExecutionContext *> callbacks;
+    for (auto *show=runtimes.begin();show;show=static_cast<JsExecutionContext *>(show->next))
+      if (!show->retiring_ && show->show_callback_.initialized()) callbacks.push_back(show);
+    for (auto *show:callbacks) {
+      if (show->retiring_) continue;
+      JsRealmScope realm(*show);
+      JS::RootedValue callback(show->cx,show->show_callback_), result(show->cx);
+      if (!JS::Call(show->cx,JS::UndefinedHandleValue,callback,JS::HandleValueArray::empty(),&result)) {
+        js_report_exception(show->cx);
+        ok=false;
+        break;
+      }
+    }
+  }
+  settle_script_changes();
+  return ok;
+}
+
 int JsParser::open(const char* script_file) {
   ShowId id;
   return open(script_file, id);

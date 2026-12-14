@@ -7,19 +7,25 @@
 
 namespace freej_engine {
 
-// One foreground command owns SIGINT at a time. The handler only records it
+// One foreground command owns interrupt signals at a time. The handler only records it
 // so normal threads can cancel work and run their usual cleanup.
 class InterruptSignal {
 public:
-  InterruptSignal() {
+  explicit InterruptSignal(bool terminate = false) : terminate_(terminate) {
     requested_.store(0, std::memory_order_relaxed);
     struct sigaction action{};
     action.sa_handler = record;
     sigemptyset(&action.sa_mask);
     if (::sigaction(SIGINT, &action, &previous_) < 0)
       throw std::system_error(errno, std::generic_category(), "install interrupt handler");
+    if (terminate_ && ::sigaction(SIGTERM, &action, &previous_term_) < 0) {
+      const auto failure=errno;
+      ::sigaction(SIGINT,&previous_,nullptr);
+      throw std::system_error(failure,std::generic_category(),"install termination handler");
+    }
   }
   ~InterruptSignal() {
+    if (terminate_) ::sigaction(SIGTERM,&previous_term_,nullptr);
     ::sigaction(SIGINT, &previous_, nullptr);
     requested_.store(0, std::memory_order_relaxed);
   }
@@ -33,7 +39,8 @@ private:
 
   static_assert(std::atomic<std::sig_atomic_t>::is_always_lock_free);
   inline static constinit std::atomic<std::sig_atomic_t> requested_{0};
-  struct sigaction previous_{};
+  bool terminate_;
+  struct sigaction previous_{},previous_term_{};
 };
 
 }

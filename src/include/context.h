@@ -47,6 +47,8 @@
 #include <config.h>
 #include <atomic>
 #include <condition_variable>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -58,6 +60,7 @@ class OscController;
 class JsParser;
 class AudioCollector;
 class VideoEncoder;
+namespace freej_edit { class ShowSoundtrack; }
 
 
 class FreejDaemon;
@@ -126,6 +129,16 @@ class Context {
 
   //  void close();
   void cafudda(double secs); ///< run and pace one frame; secs is retained for compatibility
+
+  // The host may bind frame-driven evaluation to its fixed output clock.
+  std::function<void(ViewPort &)> show_frame_output;
+  std::int64_t show_frame = 0, show_fps_num = 25, show_fps_den = 1;
+  std::int64_t show_end_frame = -1;
+  bool show_finished_run = false;
+  bool show_callback_only = false;
+  bool show_in_callback = false;
+  std::exception_ptr show_failure;
+  std::unique_ptr<freej_edit::ShowSoundtrack> show_soundtrack;
 
   void start(); ///< start the engine and loop until quit is true
   void start_threaded(); ///< start a background frame loop

@@ -28,6 +28,7 @@
 #include <inttypes.h>
 #include <memory>
 #include <functional>
+#include <optional>
 #include <geometry.h>
 #include <filter.h>
 #include <screen.h>
@@ -109,6 +110,7 @@ class Layer: public Entry, public JSyncThread {
   virtual int start() { return JSyncThread::start(); }
 
   Type type; ///< type of the layer
+  bool samples_on_show_clock() const;
 
   /* these must be defined in layer implementations */
 
@@ -247,6 +249,8 @@ class Layer: public Entry, public JSyncThread {
  private:
 
   friend struct freej_engine::FrameAccess;
+  void sample_show(double seconds);
+  std::optional<double> show_sample_time_;
   std::unique_ptr<freej_engine::FrameStore> frames_;
   bool resume_on_attach_ = false;
 

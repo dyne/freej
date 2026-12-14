@@ -1,3 +1,4 @@
+#include "show.h"
 #include "layout.h"
 #include "play.h"
 #include "project.h"
@@ -402,12 +403,15 @@ Preview an edit
       A proposal previews a patch before you save it.
   freej edit preview --show SHOW.js --screen
       Rehearse a trusted local script with recording and streaming disabled.
+      Use --allow-scripts to execute show assets in a trusted saved sequence.
   freej edit swatch PROJECT --frame N -o DIRECTORY [--layout NAME] [--json]
   freej edit frame PROJECT (--time N/D | --frame N) --alpha straight|premultiplied -o FILE [--layout NAME] [--json]
 
 Export and check a delivery
+  freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--preset reference] -o FILE [--json]
+  freej edit frame --show SHOW.js --size W H --fps FPS --frame N -o FILE [--json]
   freej edit render PROJECT -o FILE [--layout NAME] [--preset reference|webm-sdr] [--json]
-  freej edit verify PROJECT OUTPUT [--layout NAME] [--target technical|web] [--json]
+  freej edit verify PROJECT OUTPUT [--layout NAME] [--target technical|web] [--allow-scripts] [--json]
 
 Audio, captions, layouts and review
   freej edit audio-tap PROJECT --tap NAME --frame N [--json]
@@ -488,13 +492,18 @@ Audio, captions, layouts and review
         return play_command(int(pointers.size()),pointers.data(),true,command_entry);
       }
     }
+    if (argc>=3 && (verb=="render" || verb=="frame") && std::string_view(argv[2])=="--show") {
+      const auto result=show_command(argc,argv);
+      std::cout<<editor_report_text(result,json_requested);
+      return 0;
+    }
     if (argc<3 || (argc==3 && json_requested)) invalid("/arguments","expected an input; see freej edit --help");
     std::string command=argv[1]; bool json=false;
     int stream=-1; std::int64_t first=-1,end=-1,frame=-1;
     std::string output,scheduler,around,patch,tap,analysis_settings,cache,boundary_clip,words,request_file,proposal;
     std::string preset_option,target,attachment_id,note_id,frame_time,alpha;
     std::optional<std::string> layout_id;
-    bool dry_run=false,context_given=false,map=false,around_end=false;
+    bool dry_run=false,context_given=false,map=false,around_end=false,allow_scripts=false;
     std::int64_t context=12;
     if (command=="verify") {
       if (argc<4 || std::string(argv[3]).empty() || std::string(argv[3]).starts_with("--"))
@@ -543,6 +552,8 @@ Audio, captions, layouts and review
         context=argument(argv[++i],"/context_frames");
         if (context<1 || context>250) invalid("/context_frames","expected 1..250 context frames");
       }
+      else if ((command=="render" || command=="preview" || command=="frame" || command=="swatch" || command=="verify") &&
+          option=="--allow-scripts" && !allow_scripts) allow_scripts=true;
       else if ((command=="render" || command=="preview") && option=="--scheduler" && scheduler.empty() && i+1<argc) {
         scheduler=argv[++i];
         if (scheduler!="live" && scheduler!="timeline") invalid("/scheduler","expected live or timeline scheduler");
@@ -576,6 +587,7 @@ Audio, captions, layouts and review
     auto picture_project=[&] {
       auto project=load_project(argv[2]);
       project.select_layout(layout_id);
+      project.allow_scripts=allow_scripts;
       return project;
     };
     const auto preset=delivery_preset(preset_option);
@@ -659,6 +671,7 @@ Audio, captions, layouts and review
         if(proposal.empty()) candidate=load_project(argv[2]);
         else candidate=load_sequence(patch_project(argv[2],proposal,true).at("project"),std::filesystem::canonical(argv[2]));
         candidate.select_layout(layout_id);
+        candidate.allow_scripts=allow_scripts;
         result=preview_edge_command(candidate,output,around,context,around_end ? "end":"start");
         std::get<Json::Object>(result.value)["view"]=candidate.picture_view();
         if(!proposal.empty()) std::get<Json::Object>(result.value)["proposal"]=Json::Object{{"path",proposal},{"applied",false}};

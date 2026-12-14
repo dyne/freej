@@ -85,6 +85,10 @@ JS(screen_init) {
     return false;
   }
   
+  if (auto *owner = js_get_owner(cx); owner && owner->show_frame_output) {
+    if (w != screen->geo.w || h != screen->geo.h) JS_ERROR("export canvas is fixed by --size");
+    return true;
+  }
   script_thread::on_host([&] { screen->init(w, h, 32); }); // hardcoded at 32bit bpp
 
   return true;

@@ -356,6 +356,17 @@ if(FREEJ_FREI0R_BUNDLED)
         "$<TARGET_FILE:freej>" "$<TARGET_FILE:freej-script-test>" frei0r)
     set_tests_properties(edit-media-free-generator PROPERTIES TIMEOUT 60)
 endif()
+add_executable(editor-show-rehearsal-driver editor/show-rehearsal-driver.cpp)
+if(FREEJ_STRICT_STATIC)
+    freej_link_static_profile(editor-show-rehearsal-driver)
+else()
+    target_link_libraries(editor-show-rehearsal-driver PRIVATE libfreej)
+endif()
+add_test(NAME edit-show-delivery COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_show_delivery.py"
+    "$<TARGET_FILE:freej>" "$<TARGET_FILE:editor-show-rehearsal-driver>")
+set_tests_properties(edit-show-delivery PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77)
+
 add_test(NAME edit-live-interrupt COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_live_interrupt.py" "$<TARGET_FILE:freej>")
 set_tests_properties(edit-live-interrupt PROPERTIES TIMEOUT 40)
