@@ -309,7 +309,7 @@ class VersionWorkflow(unittest.TestCase):
         self.assertIn("src/editor src/engine src/media", suite["run"])
         self.assertIn('echo "FREEJ_CI_TEST_SUITE=standard" >> "$GITHUB_ENV"', suite["run"])
         checks, = [step for step in compatibility["steps"]
-                   if "tests/freej-build-test.sh" in step.get("run", "")]
+                   if step.get("name") == "Build FreeJ and run the full compatibility CTest suite"]
         self.assertIn("tests/freej-build-test.sh -DFREEJ_NATIVE_PROFILE=compatibility", checks["run"])
         musl = native["jobs"]["musl"]
         self.assertNotIn("needs", musl)
