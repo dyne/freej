@@ -766,3 +766,22 @@ set_tests_properties(edit-verify-long PROPERTIES LABELS nightly TIMEOUT 900)
 add_test(NAME edit-demo COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_demo.py"
     "${PROJECT_BINARY_DIR}" "${FREEJ_NATIVE_PROFILE}")
 set_tests_properties(edit-demo PROPERTIES LABELS nightly TIMEOUT 900)
+
+# CMake installs share the build tree's install_manifest.txt even with separate prefixes.
+foreach(install_test IN ITEMS blender-installed-show pdf-installed-show
+        edit-audition edit-boundaries edit-demo edit-dialogue edit-effects
+        edit-inventory-guide edit-inventory-unknown edit-mix edit-probe edit-rank
+        edit-react edit-reference-export edit-resolve edit-scheduler-mode
+        edit-text edit-tracks edit-verify edit-verify-long)
+    if(TEST ${install_test})
+        set_tests_properties(${install_test} PROPERTIES RESOURCE_LOCK freej-install-tree)
+    endif()
+endforeach()
+
+# These tests measure wall-clock deadlines or the cadence of real playback.
+foreach(timing_test IN ITEMS windows-show edit-play-audio-output edit-play-audio-transport
+        edit-play-startup edit-play-startup-continuity edit-preparation-deadline)
+    if(TEST ${timing_test})
+        set_tests_properties(${timing_test} PROPERTIES RUN_SERIAL TRUE)
+    endif()
+endforeach()

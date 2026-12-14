@@ -82,6 +82,7 @@ jobs:
     env:
       FREEJ_CI_JOBS: '4'
       FREEJ_CI_TEST_SUITE: full
+      CTEST_PARALLEL_LEVEL: '2'
     steps:
       - name: Provision Debian 13 build and test tools
         run: |
@@ -98,7 +99,28 @@ jobs:
             libpng-dev libjpeg-dev libtiff-dev libwebp-dev
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - name: Select the compatibility test suite
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          # Compare the tested merge to its base. Missing history keeps the full suite.
+          if git cat-file -e "$PR_BASE^{commit}" 2>/dev/null &&
+             git diff --quiet "$PR_BASE" HEAD -- \
+               src/editor src/engine src/media src/context.cpp src/context_js.cpp \
+               src/freej.cpp src/jsparser.cpp src/sdl_screen.cpp src/blitter.cpp src/linear_blits.cpp \
+               src/include/context.h src/include/jsparser.h src/include/sdl_screen.h \
+               src/CMakeLists.txt CMakeLists.txt cmake tests/CMakeLists.txt tests/editor \
+               .github/workflows/build.yml tests/freej-build-test.sh \
+               'doc/editor*' .agents/skills/freej; then
+            echo "FREEJ_CI_TEST_SUITE=standard" >> "$GITHUB_ENV"
+            echo "Routine PR selected the standard compatibility suite."
+          else
+            echo "Editor or shared runtime changes selected the full compatibility suite."
+          fi
       - name: Build the pinned compatibility SDKs
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
