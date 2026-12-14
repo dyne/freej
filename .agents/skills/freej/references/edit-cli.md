@@ -17,6 +17,10 @@ freej edit render --show show.js --size 1920 1080 --fps 30 --duration 13 -o show
 freej edit frame --show show.js --size 1920 1080 --fps 30 --frame 60 -o clap.png
 ```
 
+Direct renders default to FFV1/FLAC when the linked encoder supports it. Use
+`--preset reference` to preserve the float32 mix, `--preset webm-quality` for
+a higher-quality VP9/Opus export, or `--preset webm-sdr` for a smaller WebM.
+
 Use [the show transport](../guide/editor.md#render-a-javascript-show) for
 frame timing and file-backed audio. To compose the same show with other
 sources, [place it in a sequence](../guide/editor.md#place-a-show-in-a-saved-sequence)
@@ -167,7 +171,7 @@ seconds, while frame ranges use a start index and an exclusive end index.
 | `create` | `create NEW_PROJECT [--video FILE [--video-stream I]] [--audio FILE [--audio-stream I]] --duration N/D [--start N/D] [--fps N/D] [--size WIDTH HEIGHT]` | Creates a version-2 project from local streams. Supply video, audio, or both. `--frames START:END` selects a video frame interval instead of duration and start. An extensionless project name gains `.yaml`. |
 | `append` | `append PROJECT --track ID --input FILE --expected-revision N --duration N/D [--start N/D] [--stream I] [--id ID] [--at end\|N/D] [--dry-run]` | Adds a clip at the track end or an explicit sequence time. Also accepts `--frames START:END` for video. Returns the patch and inverse. Dry-run leaves the project file untouched. |
 | `patch` | `patch PROJECT --patch PATCH [--dry-run]` | Tests or applies a revision-bound YAML/JSON patch. Keep the returned inverse for undo. |
-| `validate` | `validate PROJECT [--preset reference\|webm-sdr]` | Resolves the edit and checks its sources, timing, layout, and optional delivery limits. YAML is brief. JSON includes the resolved report. |
+| `validate` | `validate PROJECT [--preset reference\|ffv1-flac\|webm-quality\|webm-sdr]` | Resolves the edit and checks its sources, timing, layout, and optional delivery limits. YAML is brief. JSON includes the resolved report. |
 | `probe` | `probe FILE [--video-stream I --frames START:END]` | Reports available streams and source properties. Request a frame range to inspect decoded video timing. |
 | `explain` | `explain PROJECT --frame N [--layout NAME]` | Explains what contributes to a sequence frame, including active clips, cues, effects, and audio information. |
 | `capabilities` | `capabilities` | Inspects the selected build's available effects, controls, stream features, and delivery presets. |
@@ -176,7 +180,7 @@ seconds, while frame ranges use a start index and an exclusive end index.
 | `preview` | `preview PROJECT -o FILE` or `preview PROJECT --screen` | Produces a file preview or opens the screen player. `--around CLIP_ID -o DIRECTORY [--context-frames N]` and `--around-end CLIP_ID -o DIRECTORY` inspect join edges. Use `--proposal PATCH` with `--around-end` or `--screen` to inspect an unapplied patch. Use `--layout NAME` for a named design. `preview --show SHOW.js --screen` rehearses one trusted live script with native recording and streaming disabled. |
 | `swatch` | `swatch PROJECT --frame N -o DIRECTORY [--layout NAME]` | Writes the inspection bundle for a frame. |
 | `frame` | `frame PROJECT --frame N --alpha straight -o FILE [--layout NAME]` | Exports one PNG or raw RGBA frame. `--time N/D` selects an exact time instead of a frame. Raw RGBA also accepts `--alpha premultiplied`. |
-| `render` | `render PROJECT -o FILE [--layout NAME] [--preset reference\|webm-sdr]` | Encodes the complete saved edit. Use this for delivery. |
+| `render` | `render PROJECT -o FILE [--layout NAME] [--preset reference\|ffv1-flac\|webm-quality\|webm-sdr]` | Encodes the complete saved edit. Use this for delivery. |
 | `verify` | `verify PROJECT OUTPUT [--layout NAME] [--target technical\|web]` | Checks the encoded file against the resolved project, including identity, picture timing, and audio where present. |
 | `audio-tap` | `audio-tap PROJECT --tap NAME --frame N` | Inspects a named audio tap at a sequence frame. |
 | `analyze` | `analyze PROJECT --tap NAME [--settings FILE] [--cache DIRECTORY]` | Produces reproducible audio analysis for the selected tap. |

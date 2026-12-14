@@ -206,11 +206,12 @@ struct AudioObservation {
   std::int64_t samples=0;
   Json report;
 };
-AudioObservation observe_audio(const MediaInfo &media,const Project &p,bool webm,Findings &issues) {
+AudioObservation observe_audio(const MediaInfo &media,const Project &p,DeliveryPreset preset,Findings &issues) {
+  const bool webm=webm_delivery(preset);
   AudioObservation result;
   const auto channels=delivery_channels(p);
   const auto &stream=media.streams[1];
-  if (text(stream.at("codec"))!=(webm ? "opus" : "pcm_f32le"))
+  if (text(stream.at("codec"))!=(webm ? "opus" : delivery_audio_encoder(preset)))
     issues.add("/audio/codec","audio codec differs from the delivery preset");
   if (number(stream.at("sample_rate"))!=p.sample_rate || number(stream.at("channels"))!=channels)
     issues.add("/audio/format","audio sample rate or channel count differs from the project");
@@ -314,7 +315,8 @@ Json picture_alignment(const VerificationStore<PictureSample> &samples,std::opti
 }
 
 void compare_audio(const std::vector<float> &expected,AudioStreamReader &reader,AudioBlock &decoded,
-                   std::size_t &block_offset,int channels,bool webm,Rational at,Content &content,Findings &issues) {
+                   std::size_t &block_offset,int channels,DeliveryPreset preset,Rational at,Content &content,Findings &issues) {
+  const bool exact=!webm_delivery(preset);
   double actual_peak=0,expected_peak=0;
   bool mismatch=false;
   for (std::size_t i=0;i<expected.size();) {
@@ -327,11 +329,13 @@ void compare_audio(const std::vector<float> &expected,AudioStreamReader &reader,
     const auto &block=decoded.samples;
     double actual_power=0,expected_power=0;
     for (int ch=0;ch<channels;++ch,++i,++block_offset) {
-      const auto actual=block[block_offset],wanted=expected[i];
+      const auto actual=block[block_offset];
+      const auto wanted=preset==DeliveryPreset::ffv1_flac ?
+          float(flac_sample(expected[i]))/flac_sample_scale : expected[i];
       actual_peak=std::max(actual_peak,double(std::abs(actual)));
       expected_peak=std::max(expected_peak,double(std::abs(wanted)));
       actual_power+=double(actual)*actual; expected_power+=double(wanted)*wanted;
-      mismatch|=!webm && std::bit_cast<std::uint32_t>(actual)!=std::bit_cast<std::uint32_t>(wanted);
+      mismatch|=exact && std::bit_cast<std::uint32_t>(actual)!=std::bit_cast<std::uint32_t>(wanted);
     }
     content.expected.push(expected_power/channels);
     content.delivered.push(actual_power/channels);
@@ -344,7 +348,8 @@ void compare_audio(const std::vector<float> &expected,AudioStreamReader &reader,
 }
 
 Content compare_content(const MediaInfo &media,const Project &p,const DeliveryVideo &settings,
-                        bool has_audio,bool webm,Findings &issues) {
+                        bool has_audio,DeliveryPreset preset,Findings &issues) {
+  const bool webm=webm_delivery(preset);
   freej_engine::CompositionOptions options;
   options.workers=4;
   options.request_at=[&](std::int64_t n,const auto &r) { return p.request(n,r.epoch); };
@@ -414,7 +419,7 @@ Content compare_content(const MediaInfo &media,const Project &p,const DeliveryVi
       result.last=std::move(edge);
     }
     if (audio)
-      compare_audio(composed->audio.samples,*audio,decoded,block_offset,composed->audio.channels,webm,stamp.begin,result,issues);
+      compare_audio(composed->audio.samples,*audio,decoded,block_offset,composed->audio.channels,preset,stamp.begin,result,issues);
   });
   if (result.black.unexpected) issues.add("/video/black","unexpected black frames",result.black.first_unexpected);
   if (result.silence.unexpected) issues.add("/audio/silence","unexpected silent frame spans",result.silence.first_unexpected);
@@ -442,7 +447,7 @@ Json verify_delivery(const Project &p,const std::filesystem::path &artifact,cons
   if (text(metadata.at("format"))!="matroska,webm" || metadata.at("preset").null())
     throw Error("verification_failed","/output/preset","expected a tagged FreeJ delivery");
   const auto preset=delivery_preset(text(metadata.at("preset")));
-  const bool webm=preset==DeliveryPreset::webm_sdr;
+  const bool webm=webm_delivery(preset);
   if (container!=(webm ? "webm" : "matroska"))
     throw Error("verification_failed","/output/container","container document type differs from the delivery preset");
   const std::string target=requested_target.empty() ? (webm ? "web" : "technical") : requested_target;
@@ -501,7 +506,7 @@ Json verify_delivery(const Project &p,const std::filesystem::path &artifact,cons
     issues.add("/output/duration","container duration differs from the delivery interval");
   AudioObservation audio;
   if (has_audio) {
-    audio=observe_audio(media,p,webm,issues);
+    audio=observe_audio(media,p,preset,issues);
     if (target=="web") {
       const auto &meter=audio.report.at("meter");
       if (meter.null()) issues.add("/audio/loudness","the web target requires 48 kHz mono/stereo metering");
@@ -514,7 +519,7 @@ Json verify_delivery(const Project &p,const std::filesystem::path &artifact,cons
       }
     }
   }
-  auto content=compare_content(media,p,settings,has_audio,webm,issues);
+  auto content=compare_content(media,p,settings,has_audio,preset,issues);
   const auto video_end=content.video_end;
   if (content.frames!=p.output_count())
     issues.add("/video/duration","decoded frame count differs from the project",video_end.json());
