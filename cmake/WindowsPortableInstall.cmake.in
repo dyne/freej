@@ -1,9 +1,11 @@
-execute_process(COMMAND "@Python3_EXECUTABLE@" "@PROJECT_SOURCE_DIR@/tests/windows/portable-package.py"
-    stage --stage "${CMAKE_INSTALL_PREFIX}" --repo "@PROJECT_SOURCE_DIR@"
-    --prefix "@FREEJ_WINDOWS_RUNTIME_PREFIX@" --objdump "@FREEJ_WINDOWS_OBJDUMP@" --bindir "@CMAKE_INSTALL_BINDIR@"
-    --mozjs "@FREEJ_MOZJS_STAGE@" --frei0r "@FREEJ_FREI0R_BUNDLE@"
-    --mozjs-notices "@FREEJ_WINDOWS_MOZJS_NOTICES@"
-    --frei0r-notices "@FREEJ_WINDOWS_FREI0R_NOTICES@" --version "@PROJECT_VERSION@"
+# Bracket arguments preserve configured Windows paths as literal text. The
+# install prefix is expanded at install time and remains a quoted variable.
+execute_process(COMMAND [====[@Python3_EXECUTABLE@]====] [====[@PROJECT_SOURCE_DIR@/tests/windows/portable-package.py]====]
+    stage --stage "${CMAKE_INSTALL_PREFIX}" --repo [====[@PROJECT_SOURCE_DIR@]====]
+    --prefix [====[@FREEJ_WINDOWS_RUNTIME_PREFIX@]====] --objdump [====[@FREEJ_WINDOWS_OBJDUMP@]====] --bindir [====[@CMAKE_INSTALL_BINDIR@]====]
+    --mozjs [====[@FREEJ_MOZJS_STAGE@]====] --frei0r [====[@FREEJ_FREI0R_BUNDLE@]====]
+    --mozjs-notices [====[@FREEJ_WINDOWS_MOZJS_NOTICES@]====]
+    --frei0r-notices [====[@FREEJ_WINDOWS_FREI0R_NOTICES@]====] --version [====[@PROJECT_VERSION@]====]
     RESULT_VARIABLE status)
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "Windows portable staging failed (${status})")

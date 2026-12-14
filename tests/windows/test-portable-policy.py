@@ -1,7 +1,11 @@
 """Exercise Windows archive transport checks and required CI gate policy."""
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -25,6 +29,37 @@ producer = load_script('stage-portable-ci')
 
 
 class ArchivePolicy(unittest.TestCase):
+    def test_configured_install_preserves_native_paths_and_runtime_prefix(self):
+        with tempfile.TemporaryDirectory(prefix='freej-cmake-') as temp:
+            root = Path(temp)
+            source = root / 'source é 日本 spaces'
+            recorder = source / 'tests/windows/portable-package.py'
+            recorder.parent.mkdir(parents=True)
+            recorder.write_text('import json,sys\nfrom pathlib import Path\n'
+                'Path(__file__).parents[2].joinpath("argv.json").write_text(json.dumps(sys.argv[1:]))\n', encoding='utf-8')
+            native = lambda value: str(value).replace('/', '\\') if os.name == 'nt' else str(value)
+            values = dict(Python3_EXECUTABLE=native(sys.executable), PROJECT_SOURCE_DIR=native(source),
+                FREEJ_WINDOWS_RUNTIME_PREFIX=r'C:\hostedtoolcache\native SDK\日本',
+                FREEJ_WINDOWS_OBJDUMP=r'C:\native\tools\objdump.exe', CMAKE_INSTALL_BINDIR='tools 日本 é/bin',
+                FREEJ_MOZJS_STAGE=r'C:\native\JS stage', FREEJ_FREI0R_BUNDLE=r'C:\native\frei0r stage',
+                FREEJ_WINDOWS_MOZJS_NOTICES=r'C:\native\JS notices', FREEJ_WINDOWS_FREI0R_NOTICES=r'C:\native\frei0r notices',
+                PROJECT_VERSION='2.0.0')
+            prefix = native(root / 'runtime prefix é 日本 spaces')
+            configured = root / 'installed.cmake'
+            driver = root / 'configure.cmake'
+            script = ''.join('set(' + key + ' [====[' + value + ']====])\n' for key,value in values.items())
+            script += 'configure_file([====[' + str(REPO / 'cmake/WindowsPortableInstall.cmake.in') + ']====] [====[' + str(configured) + ']====] @ONLY)\n'
+            script += 'set(CMAKE_INSTALL_PREFIX [====[' + prefix + ']====])\ninclude([====[' + str(configured) + ']====])\n'
+            driver.write_text(script, encoding='utf-8')
+            result = subprocess.run([shutil.which('cmake') or 'cmake', '-P', str(driver)], capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+            arguments = json.loads((source / 'argv.json').read_text())
+            self.assertEqual(arguments, ['stage', '--stage', prefix, '--repo', values['PROJECT_SOURCE_DIR'],
+                '--prefix', values['FREEJ_WINDOWS_RUNTIME_PREFIX'], '--objdump', values['FREEJ_WINDOWS_OBJDUMP'],
+                '--bindir', values['CMAKE_INSTALL_BINDIR'], '--mozjs', values['FREEJ_MOZJS_STAGE'],
+                '--frei0r', values['FREEJ_FREI0R_BUNDLE'], '--mozjs-notices', values['FREEJ_WINDOWS_MOZJS_NOTICES'],
+                '--frei0r-notices', values['FREEJ_WINDOWS_FREI0R_NOTICES'], '--version', values['PROJECT_VERSION']])
+
     def test_two_required_windows_jobs_and_separate_artifacts(self):
         workflow = yaml.load((REPO / '.github/workflows/windows-build.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(workflow['jobs']), {'windows-probes', 'windows-archive-runtime'})
@@ -83,9 +118,9 @@ class ArchivePolicy(unittest.TestCase):
     def test_cache_paths_survive_comments_blank_lines_and_drive_colons(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'CMakeCache.txt'
-            path.write_text('# CMake cache\n\n// selected JS stage\nFREEJ_MOZJS_STAGE:PATH=C:/SDK/engine\n'
-                            '\n// command\nCMAKE_COMMAND:INTERNAL=C:/Tools/cmake.exe\nEMPTY:STRING=\n')
-            self.assertEqual(producer.cache_values(path), dict(FREEJ_MOZJS_STAGE='C:/SDK/engine',
+            path.write_text('# CMake cache\n\n// selected JS stage\nFREEJ_MOZJS_STAGE:PATH=C:/SDK/engine 日本 é\n'
+                            '\n// command\nCMAKE_COMMAND:INTERNAL=C:/Tools/cmake.exe\nEMPTY:STRING=\n', encoding='utf-8')
+            self.assertEqual(producer.cache_values(path), dict(FREEJ_MOZJS_STAGE='C:/SDK/engine 日本 é',
                              CMAKE_COMMAND='C:/Tools/cmake.exe', EMPTY=''))
 
     def fixture_transport(self, root):

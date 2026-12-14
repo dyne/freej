@@ -54,7 +54,11 @@ def stage(a):
         key = path.name.lower()
         if key in imports:
             continue
-        result = subprocess.run([str(a.objdump), '-p', str(path)], capture_output=True, check=True, text=True)
+        # UCRT objdump's narrow filename argument cannot represent every Unicode
+        # install prefix. Windows accepts the working directory through its wide
+        # process API; all selected PE basenames are ASCII runtime filenames.
+        result = subprocess.run([str(a.objdump), '-p', path.name], cwd=path.parent,
+                                capture_output=True, check=True, text=True)
         if 'pei-x86-64' not in result.stdout:
             raise RuntimeError(f'Expected x86-64 PE: {path}')
         names = re.findall(r'DLL Name:\s*(\S+)', result.stdout)
