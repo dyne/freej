@@ -223,8 +223,10 @@ a saved edit. FLAC preserves the 24-bit samples exactly after rounding the
 mixed float samples. For a float mix that exceeds full scale, reduce the
 mix level or select `reference`. WebM uses even dimensions up to 1920
 per side and 48 kHz mono or stereo when audio is present.
-`freej edit capabilities --json` lists the installed show's presets and
-default under `delivery.show_render`.
+Run `freej edit render --preset list` to see each preset, codec availability,
+and the defaults for shows and saved edits. Add `--json` for machine-readable
+output. `freej edit capabilities --json` includes the same codec availability
+alongside the installed effects.
 
 `show_time()` returns `{frame, num, den, seconds, finished}`. For an output
 rate of 30 fps, successive frames see `0/30`, `1/30`, `2/30`, and so on.
