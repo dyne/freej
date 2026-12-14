@@ -306,8 +306,8 @@ case "$1 $2" in
     'api --method') echo 'Changes by @contributor in #42' ;;
     'release create') test ! -f "$FIXTURE/draft"; touch "$FIXTURE/draft" ;;
     'release upload')
-        [[ $# == 8 && $4 == freej-linux-amd64-static.tar.gz && $5 == SHA256SUMS &&
-           $6 == --clobber && $7 == --repo && $8 == "$GITHUB_REPOSITORY" ]] || exit 1
+        [[ $# == 9 && $4 == freej-linux-amd64-static.tar.gz && $5 == freej-2.0.1-windows-x86_64-setup.exe &&
+           $6 == SHA256SUMS && $7 == --clobber && $8 == --repo && $9 == "$GITHUB_REPOSITORY" ]] || exit 1
         sha256sum -c SHA256SUMS
         test ! -f "$FIXTURE/fail-upload"
         ;;
@@ -316,12 +316,22 @@ case "$1 $2" in
 esac
 STUB
 chmod +x bin/gh
+windows_setup=freej-2.0.1-windows-x86_64-setup.exe
+printf 'tested Windows Setup\n' > "packages/$windows_setup"
+(cd packages && sha256sum -- "$windows_setup" > windows-setup.sha256)
 mv "$archive" correct-static.tar.gz
 printf '2.0.2\n' > extracted/freej/VERSION
 tar -C extracted -czf "$archive" freej
 if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
 test ! -f draft
 mv correct-static.tar.gz "$archive"
+mv "packages/$windows_setup" setup.saved
+if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
+test ! -f draft
+printf 'different Setup\n' > "packages/$windows_setup"
+if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
+test ! -f draft
+mv setup.saved "packages/$windows_setup"
 touch fail-upload
 if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
 test -f draft
@@ -333,8 +343,9 @@ grep -Fq 'fix: preserve frames' notes
 grep -Fq 'Changes by @contributor in #42' notes
 grep -Fq 'static musl package' notes
 grep -Fq 'GitHub provides the source archives' notes
-test "$(wc -l < packages/SHA256SUMS)" -eq 1
+test "$(wc -l < packages/SHA256SUMS)" -eq 2
 grep -Fq '  freej-linux-amd64-static.tar.gz' packages/SHA256SUMS
+grep -Fq "  $windows_setup" packages/SHA256SUMS
 git tag v2.0.1 HEAD^
 if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
-echo 'Passed static archive layout, release version, notes, draft recovery, and conflicting tag checks.'
+echo 'Passed archive layout, Windows asset integrity, release version, notes, draft recovery, and conflicting tag checks.'

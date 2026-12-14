@@ -88,6 +88,13 @@ jobs:
     with:
       version: ${{ needs.version.outputs.nextStrict }}
 
+  windows:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && !contains(fromJSON('["patch","minor","major"]'), needs.version.outputs.bump)
+    needs: version
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      version: ''
+
   publish:
     needs: [version, build]
     runs-on: ubuntu-24.04
@@ -104,7 +111,11 @@ jobs:
         with:
           name: release-musl
           path: ${{ runner.temp }}/packages
-      - name: Publish the verified musl package and release notes
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-windows
+          path: ${{ runner.temp }}/packages
+      - name: Publish the verified Linux and Windows packages and release notes
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.nextStrict }}

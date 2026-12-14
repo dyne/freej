@@ -45,6 +45,9 @@ void blender_js_show(const char* source,const char* assets) {
     for(auto expected:{0xffff0000u,0u,0xffff0000u,0xff0000ffu,0xffff0000u,0xffff0000u}) {
         context.cafudda(0);
         const auto lease=freej_engine::FrameAccess::layer(*deck);
+        if (lease && lease->pixels[67*128+33]!=expected)
+            std::fprintf(stderr,"%s frame %u at (33,67): expected %08x, got %08x\n",
+                deck->rendererName().c_str(),frames,expected,lease->pixels[67*128+33]);
         require(lease&&lease->pixels[67*128+33]==expected,"exact script sample has independent native sentinel pixels");
         require((static_cast<const std::uint32_t*>(viewport->get_surface())[67*128+33]&0xffffff)==(expected&0xffffff),
                 "ordinary viewport composites the same callback frame");

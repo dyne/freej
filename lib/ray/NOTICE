@@ -1,0 +1,16 @@
+Ray CPU source distribution
+
+Upstream: https://github.com/sergcpp/Ray
+Commit: 791c093746ebda1bb2edcf103563c5c4915dc0bb
+License: see LICENSE.md
+
+This tree retains the reference and SIMD CPU renderers, their data and
+headers, and the optional generated CPU denoiser kernels. It omits the
+upstream examples, tests, GPU backends, shaders, and GPU SDK files.
+
+FreeJ tracks its integration changes directly in this tree. They include
+orthographic and explicit-aspect camera projection, transparent camera
+misses, support for assembling the CPU kernels through the target C driver,
+and preserving sparse CPU instance indices when rebuilding the scene after
+mesh removal. CMake writes the generated configuration header in the build
+tree.

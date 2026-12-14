@@ -23,10 +23,18 @@ if git show-ref --verify --quiet "refs/tags/$tag"; then
     }
 fi
 
-asset=freej-linux-amd64-static.tar.gz
-static_version=$(tar -xOzf "$packages/$asset" freej/VERSION)
+linux_asset=freej-linux-amd64-static.tar.gz
+windows_setup="freej-$version-windows-x86_64-setup.exe"
+assets=("$linux_asset" "$windows_setup")
+static_version=$(tar -xOzf "$packages/$linux_asset" freej/VERSION)
 [[ $static_version == "$version" ]]
-(cd "$packages" && sha256sum -- "$asset" > SHA256SUMS)
+(
+    cd "$packages"
+    test -s "$windows_setup"
+    # Match the exact Setup that passed the Windows consumer job.
+    sha256sum -- "$windows_setup" | cmp - windows-setup.sha256
+    sha256sum -- "${assets[@]}" > SHA256SUMS
+)
 
 # Only resume a draft created for this candidate. Published assets are final.
 releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
@@ -47,7 +55,9 @@ notes=$(mktemp)
     printf '\n</details>\n\n## Downloads\n\n'
     echo "The Linux amd64 static musl package uses built-in frei0r effects and extracts into freej/, with the release version in freej/VERSION."
     echo "BlenderLayer uses the Ray CPU renderer in this package. The Blender playback example is in freej/examples/javascript/blender-playback/."
-    echo "GitHub provides the source archives. Verify the binary package with \`sha256sum -c SHA256SUMS\`."
+    echo "On Windows x64, run the Inno Setup installer. It includes bin/freej.exe, its DLLs, and the documentation."
+    echo "The Windows installer is unsigned."
+    echo "GitHub provides the source archives. SHA256SUMS contains the checksums for the Linux and Windows downloads."
     printf "\n[Build and test results](%s/%s/actions/runs/%s) for commit \`%s\`.\n" \
         "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA"
 } > "$notes"
@@ -56,6 +66,6 @@ if [[ -z $releases ]]; then
 fi
 (
     cd "$packages"
-    gh release upload "$tag" "$asset" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+    gh release upload "$tag" "${assets[@]}" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
 )
 gh release edit "$tag" --draft=false --notes-file "$notes" --latest

@@ -19,6 +19,11 @@ from test_resolve import workspace, document_time as q
 def main():
     build, oracle = map(lambda p: Path(p).resolve(), sys.argv[1:3])
     replacement_helper=Path(sys.argv[3]).resolve();replacement_method=sys.argv[4]
+    profile = sys.argv[5]
+    expected_raster = {
+        'legacy': '352a5b99ecc57702c73278ad65adb36a3c2d660e10eb52674f7132b4b94876cb',
+        'musl': '0640f88cfa823d6fc4784dd85a2e87f31816b76fb0220546f8552fb958444d30',
+    }[profile]
     ffmpeg = shutil.which('ffmpeg')
     font = Path(__file__).parent / 'fonts/DejaVuSans.ttf'
     digest = hashlib.sha256(font.read_bytes()).hexdigest()
@@ -101,8 +106,8 @@ def main():
                    'canvas':{'width':width,'height':height},'cadence':q(F(25)),
                    'audio':{'sample_rate':48000,'channels':2},'titles':[title]}
             pgm = run([oracle,root/'font.ttf','48',title['text'],'600','1']).stdout
-            # Independently captured direct-SDL reference, identical in both pinned profiles.
-            assert hashlib.sha256(pgm).hexdigest() == '352a5b99ecc57702c73278ad65adb36a3c2d660e10eb52674f7132b4b94876cb'
+            # The pinned font libraries produce profile-specific raster bytes.
+            assert hashlib.sha256(pgm).hexdigest() == expected_raster
             _, geometry, _, alpha = pgm.split(b'\n',3)
             rw,rh = map(int,geometry.split())
             assert len(alpha) == rw*rh

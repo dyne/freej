@@ -1,9 +1,10 @@
 FreeJ builds LunaSVG v3.5.0 with its bundled PlutoVG v1.3.1.
-The source archive is the unmodified GitHub archive for upstream commit
-83c58df8103dc7dca423dfd824992af94d49bed6.
+The checked-in library sources, headers, and CMake configuration come from
+upstream commit 83c58df8103dc7dca423dfd824992af94d49bed6. Examples and upstream
+CI files are omitted.
 
 https://codeload.github.com/sammycage/lunasvg/tar.gz/83c58df8103dc7dca423dfd824992af94d49bed6
-SHA-256 37f051e6f95ca53d4d17aebb548eaea14536de87edaf105073260d5e5f6ffd1a
+Original archive SHA-256 37f051e6f95ca53d4d17aebb548eaea14536de87edaf105073260d5e5f6ffd1a
 
 LunaSVG and PlutoVG are distributed under their respective MIT licenses.
 PlutoVG includes FreeType code distributed under the FreeType Project License

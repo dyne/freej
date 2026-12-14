@@ -287,8 +287,14 @@ else()
     target_link_libraries(editor-font-replacement PRIVATE freej_dependencies ${CMAKE_DL_LIBS})
     set(font_snapshot_test "$<TARGET_FILE:editor-font-replacement>" preload)
 endif()
+set(editor_text_profile legacy)
+set(editor_delivery_profile "${FREEJ_NATIVE_PROFILE}")
+if(FREEJ_STRICT_STATIC AND FREEJ_MOZJS_STAGE)
+    set(editor_text_profile musl)
+    set(editor_delivery_profile musl)
+endif()
 add_test(NAME edit-text COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_text.py"
-    "${PROJECT_BINARY_DIR}" "$<TARGET_FILE:editor-text-oracle>" ${font_snapshot_test})
+    "${PROJECT_BINARY_DIR}" "$<TARGET_FILE:editor-text-oracle>" ${font_snapshot_test} "${editor_text_profile}")
 set_tests_properties(edit-text PROPERTIES TIMEOUT 240)
 add_test(NAME edit-audition COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_audition.py" "${PROJECT_BINARY_DIR}")
@@ -336,7 +342,7 @@ add_test(NAME edit-video-index-reload COMMAND "${Python3_EXECUTABLE}"
 set_tests_properties(edit-video-index-reload PROPERTIES TIMEOUT 120)
 add_test(NAME edit-resolve COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_resolve.py" "${PROJECT_BINARY_DIR}"
-    "$<TARGET_FILE:editor-resolve-driver>")
+    "$<TARGET_FILE:editor-resolve-driver>" "${editor_text_profile}")
 set_tests_properties(edit-resolve PROPERTIES TIMEOUT 120)
 if(FREEJ_STRICT_STATIC)
     add_executable(editor-publication-driver editor/publication-driver.cpp editor/publication-barrier.c)
@@ -758,7 +764,7 @@ set_tests_properties(edit-boundaries PROPERTIES TIMEOUT 240)
 add_test(NAME edit-rank COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_rank.py" "${PROJECT_BINARY_DIR}")
 set_tests_properties(edit-rank PROPERTIES TIMEOUT 240)
 add_test(NAME edit-verify COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_verify.py"
-    "${PROJECT_BINARY_DIR}" "${FREEJ_NATIVE_PROFILE}")
+    "${PROJECT_BINARY_DIR}" "${editor_delivery_profile}")
 set_tests_properties(edit-verify PROPERTIES TIMEOUT 240)
 add_test(NAME edit-verify-long COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_verify_long.py"
     "${PROJECT_BINARY_DIR}" "${FREEJ_NATIVE_PROFILE}")

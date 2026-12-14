@@ -1,0 +1,32 @@
+#ifndef StageDir
+  #error Supply the staged FreeJ runtime with /DStageDir
+#endif
+
+[Setup]
+AppId={{ad91fefc-9274-420a-913c-ed14d49bb64d}
+AppName=@FREEJ_WINDOWS_PRODUCT@
+AppVersion=@PROJECT_VERSION@
+AppPublisher=@FREEJ_WINDOWS_PUBLISHER@
+AppPublisherURL=@PROJECT_HOMEPAGE_URL@
+VersionInfoCompany=@FREEJ_WINDOWS_PUBLISHER@
+VersionInfoProductName=@FREEJ_WINDOWS_PRODUCT@
+VersionInfoDescription=@FREEJ_WINDOWS_PRODUCT@ Setup
+VersionInfoVersion=@PROJECT_VERSION@
+VersionInfoTextVersion=@PROJECT_VERSION@
+VersionInfoProductTextVersion=@PROJECT_VERSION@
+DefaultDirName={autopf}\FreeJ
+UninstallDisplayName=@FREEJ_WINDOWS_PRODUCT@
+UninstallDisplayIcon={app}\@CMAKE_INSTALL_BINDIR@\freej.exe
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+DisableWelcomePage=no
+DisableDirPage=no
+LicenseFile={#StageDir}\share\doc\freej\COPYING
+OutputBaseFilename=freej-@PROJECT_VERSION@-windows-x86_64-setup
+WizardStyle=modern
+SolidCompression=yes
+
+[Files]
+Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

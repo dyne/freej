@@ -16,13 +16,19 @@ else()
 endif()
 
 if(FREEJ_WINDOWS_LITE)
+    enable_language(RC)
+    set(FREEJ_WINDOWS_PRODUCT "FreeJ")
+    set(FREEJ_WINDOWS_PUBLISHER "Dyne.org foundation")
+    configure_file(windows/version.rc.in freej-version.rc @ONLY)
+    configure_file(windows/installer.iss.in "${PROJECT_BINARY_DIR}/freej-installer.iss" @ONLY)
     add_library(freej_filters OBJECT plugger.cpp frei0r.cpp filter.cpp filter_instance.cpp
         parameter.cpp linklist.cpp logging.cpp engine/filter_chain.cpp)
     target_include_directories(freej_filters PUBLIC "${PROJECT_BINARY_DIR}" include)
     target_include_directories(freej_filters BEFORE PUBLIC "${FREEJ_FREI0R_INCLUDE}")
     target_link_libraries(freej_filters PUBLIC freej_dependencies)
     add_executable(freej windows/main.cpp windows/playback.cpp jsparser.cpp context_js.cpp
-        layer_js.cpp filter_js.cpp script_values.cpp show_contract.cpp)
+        layer_js.cpp filter_js.cpp script_values.cpp show_contract.cpp
+        "${CMAKE_CURRENT_BINARY_DIR}/freej-version.rc")
     target_link_libraries(freej PRIVATE freej_movie_decoder freej_mixer freej_media_dependencies freej_filters freej_mozjs)
     if(MINGW)
         target_link_options(freej PRIVATE -municode)

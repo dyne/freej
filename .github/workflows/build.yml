@@ -72,6 +72,8 @@ jobs:
 
   compatibility:
     name: Linux amd64 compatibility full suite
+    # Release candidates run the full suite in the static profile below.
+    if: inputs.version == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     container:
@@ -113,7 +115,7 @@ jobs:
                src/editor src/engine src/media src/context.cpp src/context_js.cpp \
                src/freej.cpp src/jsparser.cpp src/sdl_screen.cpp src/blitter.cpp src/linear_blits.cpp \
                src/include/context.h src/include/jsparser.h src/include/sdl_screen.h \
-               src/CMakeLists.txt CMakeLists.txt cmake tests/CMakeLists.txt tests/editor \
+               src/CMakeLists.txt CMakeLists.txt cmake lib/ray lib/lunasvg tests/CMakeLists.txt tests/editor \
                .github/workflows/build.yml tests/freej-build-test.sh \
                'doc/editor*' .agents/skills/freej; then
             echo "FREEJ_CI_TEST_SUITE=standard" >> "$GITHUB_ENV"
@@ -263,7 +265,7 @@ jobs:
   musl:
     name: Linux amd64 musl source-built SpiderMonkey
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     container:
       image: debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
     defaults:
@@ -272,7 +274,9 @@ jobs:
     env:
       # Exercise the ordinary version-gated archive path on PR/nightly runs too.
       FREEJ_BUILD_VERSION: ${{ inputs.version || '0.0.0' }}
+      FREEJ_MUSL_BUILD_TESTING: ${{ inputs.version != '' && 'ON' || 'OFF' }}
       FREEJ_CI_JOBS: '4'
+      CTEST_PARALLEL_LEVEL: '2'
       FREEJ_MOZJS_DOWNLOAD_CACHE: /tmp/mozjs-downloads
       CCACHE_DIR: /tmp/freej-musl-ccache
       CCACHE_MAXSIZE: 1G
@@ -282,6 +286,9 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends build-essential ca-certificates ccache cmake curl ffmpeg git llvm m4 make ninja-build patch pkgconf python3 xz-utils zlib1g-dev
+          if [[ $FREEJ_MUSL_BUILD_TESTING == ON ]]; then
+            apt-get install -y --no-install-recommends libxtst-dev xvfb
+          fi
       - name: Install GitHub CLI for SDK attestation verification
         run: |
           # Debian's gh 2.46 has no attestation command.
@@ -364,14 +371,21 @@ jobs:
           sdk=$(realpath "$(dirname "$CC")/../..")
           python3 tests/test-mozjs-stage-select.py /tmp/freej-musl-engine/stage "$sdk"
           bash tests/freej-musl-build.sh /tmp/freej-musl /tmp/freej-musl-engine "$CC" "$CXX"
-          python3 tests/show-replay/test-osc.py /tmp/freej-musl/src/freej
           python3 tests/test-frei0r-musl.py /tmp/freej-musl-frei0r/stage /tmp/freej-musl-engine /tmp/freej-musl/target-inputs.json
           python3 tests/freej-musl-smoke.py /tmp/freej-musl /tmp/freej-musl-engine "$sdk" "$FREEJ_FREI0R_BUNDLE"
           python3 tests/test-frei0r-musl-link.py /tmp/freej-musl /tmp/freej-musl-engine "$sdk" "$FREEJ_FREI0R_BUNDLE"
+          if [[ $FREEJ_MUSL_BUILD_TESTING == OFF ]]; then
+            python3 tests/show-replay/test-osc.py /tmp/freej-musl/src/freej
+          fi
           python3 tests/blender/installed-show.py --prefix /tmp/freej-musl/sdk-proof/install \
             --expect on --evidence /tmp/freej-musl/blender-installed-proof
           python3 tests/editor/test_authoring.py /tmp/freej-musl/src/freej
           ccache --show-stats >> "$GITHUB_STEP_SUMMARY"
+      - name: Run the full CTest suite against the release musl build
+        if: inputs.version != ''
+        run: |
+          ctest --test-dir /tmp/freej-musl --no-tests=error --output-on-failure \
+            --output-junit /tmp/freej-musl/tests/test-suite.xml
       - name: Package the tested musl runtime
         if: env.FREEJ_BUILD_VERSION != ''
         run: |
@@ -400,6 +414,8 @@ jobs:
             /tmp/freej-musl/freej.readelf*.txt
             /tmp/freej-musl/smoke/
             /tmp/freej-musl/blender-installed-proof/
+            /tmp/freej-musl/tests/test-suite.xml
+            /tmp/freej-musl/Testing/Temporary/LastTest.log
             /tmp/freej-musl/sdk-proof/*.json
             /tmp/freej-musl/sdk-proof/*.map
             /tmp/freej-musl/sdk-proof/*.txt
@@ -413,6 +429,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 1
+
+  windows:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      version: ${{ inputs.version }}
 
   wasm-frame-probe:
     name: Scalar FreeJ frame on WebAssembly

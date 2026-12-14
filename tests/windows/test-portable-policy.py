@@ -78,6 +78,11 @@ class ArchivePolicy(unittest.TestCase):
         self.assertEqual(archive['with']['if-no-files-found'], 'error')
         self.assertIn('stage-portable-ci.py', package['run'])
         self.assertIn('windows-engine.xml', package['run'])
+        installer = next(step for step in build['steps'] if step.get('id') == 'installer')
+        self.assertLess(build['steps'].index(package), build['steps'].index(installer))
+        self.assertLess(build['steps'].index(installer), build['steps'].index(archive))
+        self.assertIn('-Stage "$build/$name"', installer['run'])
+        self.assertEqual(installer['env']['ARCHIVE'], '${{ steps.package.outputs.archive }}')
 
     def test_runtime_downloads_immutable_ids_without_media_sdk(self):
         workflow = yaml.load((REPO / '.github/workflows/windows-build.yml').read_text(), Loader=yaml.BaseLoader)
@@ -96,13 +101,24 @@ class ArchivePolicy(unittest.TestCase):
         self.assertEqual(smoke['env']['ARCHIVE_SHA256'], '${{ needs.windows-probes.outputs.sha256 }}')
         self.assertIn('verify-portable-inputs.py', smoke['run'])
         self.assertIn('--expected-source-sha $checkedOut', smoke['run'])
+        self.assertIn('test-installer.ps1', smoke['run'])
+        self.assertEqual(smoke['env']['INSTALLER_SHA256'], '${{ needs.windows-probes.outputs.installer_sha256 }}')
+        upload = next(step for step in runtime['steps'] if step.get('with', {}).get('name') == 'release-windows')
+        self.assertLess(runtime['steps'].index(smoke), runtime['steps'].index(upload))
+        self.assertEqual(upload['if'], "inputs.version != ''")
+        self.assertEqual({line.rsplit('/', 1)[-1] for line in upload['with']['path'].splitlines()}, {
+            'freej-${{ inputs.version }}-windows-x86_64-setup.exe',
+            'windows-setup.sha256',
+        })
         native = yaml.load((REPO / '.github/workflows/build.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertTrue(any('test-portable-policy.py' in step.get('run', '') for step in native['jobs']['release-tests']['steps']))
 
     def test_engine_cache_only_reuses_verified_dependency_stages(self):
         workflow = yaml.load((REPO / '.github/workflows/windows-build.yml').read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(workflow['on']['push']['branches'], ['master'])
+        self.assertNotIn('push', workflow['on'])
+        self.assertEqual(workflow['on']['workflow_call']['inputs']['version']['type'], 'string')
         self.assertIn('schedule', workflow['on'])
+        self.assertEqual(workflow['jobs']['windows-probes']['env']['FREEJ_BUILD_VERSION'], '${{ inputs.version }}')
         steps = workflow['jobs']['windows-probes']['steps']
         restore, = [s for s in steps if s.get('uses', '').startswith('actions/cache/restore@')]
         save, = [s for s in steps if s.get('uses', '').startswith('actions/cache/save@')]
