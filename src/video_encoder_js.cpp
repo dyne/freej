@@ -126,6 +126,8 @@ JS(vid_enc_add_audio) {
 }
 
 JS(vid_enc_start_filesave) {
+  if (auto *owner=js_get_owner(cx); owner && owner->show_frame_output)
+    JS_ERROR("native encoder output is unavailable during show evaluation");
   func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
   
   
@@ -170,6 +172,8 @@ JS(vid_enc_stop_filesave) {
 }
 
 JS(start_stream) {
+  if (auto *owner=js_get_owner(cx); owner && owner->show_frame_output)
+    JS_ERROR("native encoder output is unavailable during show evaluation");
   func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
 
   if (!VideoEncoder::output_allowed("streaming")) {

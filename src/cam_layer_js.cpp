@@ -46,6 +46,8 @@ JSPropertySpec cam_layer_properties[] = {
 
 
 JS(cam_layer_constructor) {
+  if (auto *owner=js_get_owner(cx); owner && owner->show_frame_output)
+    JS_ERROR("capture camera footage during rehearsal and add it as a media clip");
   std::string type;
   if (argc && !js_get_string(cx, argv[0], type))
     return false;

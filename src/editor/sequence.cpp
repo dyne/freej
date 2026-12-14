@@ -1,3 +1,4 @@
+#include "show.h"
 #include "render.h"
 #include "mix.h"
 #include "analysis.h"
@@ -94,7 +95,7 @@ void load_mixers(Project &p,std::set<std::string> &ids) {
       if(inputs.size()!=count) bad(f+"/inputs","mixer requires exactly "+std::to_string(count)+" named clip occurrences; no implicit matte");
       for(const auto &input:inputs) {
         const auto name=str(input,f+"/inputs");
-        auto clip=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto &c){return c.id==name && c.kind=="video";});
+        auto clip=std::find_if(p.clips.begin(),p.clips.end(),[&](const auto &c){return c.id==name && c.kind=="video" && !c.is_show();});
         if(clip==p.clips.end()) bad(f+"/inputs","expected a known video clip occurrence ID");
         const auto index=std::size_t(clip-p.clips.begin());
         if(std::find(m.inputs.begin(),m.inputs.end(),index)!=m.inputs.end()) bad(f+"/inputs","input occurrences must be distinct");
@@ -292,11 +293,11 @@ std::int64_t frame_at(const SequenceClip &c,Rational output,const std::vector<Fr
   return (it-1)-frames.begin();
 }
 Json identity(const SequenceClip &c) {
-  return Json::Object{{"clip",c.id},{"asset",c.asset},{"track",c.track},{"kind",c.kind},
+  return Json::Object{{"clip",c.id},{"asset",c.asset},{"track",c.track},{"kind",c.is_show() ? "show" : c.kind},
       {"stream",c.stream},{"path",c.source.path.string()},{"sha256",c.source.digest}};
 }
 Json handles(const SequenceClip &c) {
-  if (c.kind=="video") return Json::Object{{"before",(c.begin-c.video_frames().front().begin).json()},
+  if (c.kind=="video" && !c.is_show()) return Json::Object{{"before",(c.begin-c.video_frames().front().begin).json()},
       {"after",(c.video_frames().back().end-c.end).json()}, {"selected_begin",c.begin.json()},{"selected_end",c.end.json()}};
   return Json::Object{{"selected_begin",c.begin.json()},{"selected_end",c.end.json()},
       {"before",(c.begin-c.available_begin).json()},{"after",(c.available_end-c.end).json()}};
@@ -535,8 +536,10 @@ PackedRgb scale_lanczos(Scaler &scaler,const VideoPicture &pic,const SequenceCli
 class SequenceSource final : public freej_engine::CompositionSource {
 public:
   SequenceSource(const Project &p,const SequenceLayout &layout,bool delivery_color,bool include_audio,bool transparent)
-    :p_(p),layout_(layout),pictures_(p.clips.size()),indices_(p.clips.size(),-1),readers_(p.clips.size()),
+    :p_(p),layout_(layout),pictures_(p.clips.size()),indices_(p.clips.size(),-1),readers_(p.clips.size()),shows_(p.clips.size()),
       mixer_handles_ready_(p.mixers.size()),delivery_color_(delivery_color),transparent_(transparent) {
+    if (!p.allow_scripts && std::any_of(p.clips.begin(),p.clips.end(),[](const auto &clip){return clip.is_show();}))
+      throw Error("authorization_required","/show","use --allow-scripts to evaluate JavaScript in this project");
     if (include_audio && p.audio_channels) mix_.emplace(p);
     initialize_mixers();
   }
@@ -568,6 +571,7 @@ public:
   void reset(const freej_engine::Preparation &control) override {
     control.checkpoint();initialize_mixers();
     for(auto &reader:readers_) reader.reset();
+    for(auto &show:shows_) show.reset();
     std::fill(indices_.begin(),indices_.end(),-1);
     for(auto &pic:pictures_) pic={};
     control.checkpoint();
@@ -633,8 +637,9 @@ private:
       const auto &c=p_.clips[n];
       if (c.kind!="video") return;
       if (!handle && !c.active_at(at)) {
-        if (readers_[n]) {
+        if (readers_[n] || shows_[n]) {
           readers_[n].reset();
+          shows_[n].reset();
           pictures_[n]={};
           indices_[n]=-1;
         }
@@ -651,15 +656,37 @@ private:
         return;
       }
       if (check) check();
-      auto ready=c.preview_video ? c.preview_video->through(c.source_time(at)) : std::unique_lock<std::timed_mutex>();
-      const auto &frames=c.preview_video ? c.preview_video->frames() : c.video_frames();
-      auto index=frame_at(c,at,frames);
-      if (index!=indices_[n]) {
-        if (!readers_[n]) readers_[n]=std::make_unique<PictureReader>(c.source.input_path(),c.stream);
-        pictures_[n]=readers_[n]->read(frames,index,[&]{if(check) check();return false;},delivery_color_);
-        indices_[n]=index;
+      if (c.is_show()) {
+        const auto position=c.source_time(at)*p_.cadence;
+        const auto index=position.num/position.den;
+        if (index!=indices_[n]) {
+          if (!shows_[n] || index<indices_[n])
+            shows_[n]=std::make_unique<TimelineShow>(c.source.path,c.show_width,c.show_height,p_.cadence,c.end);
+          auto frame=shows_[n]->frame(index,check);
+          if (!frame) throw Error("script_error","/show","show did not publish its viewport");
+          auto &picture=pictures_[n];
+          picture.width=c.show_width;
+          picture.height=c.show_height;
+          picture.rgb.resize(frame->pixels.size()*3);
+          auto *rgb=picture.rgb.data();
+          for (auto pixel:frame->pixels) {
+            *rgb++=(pixel>>16)&255;
+            *rgb++=(pixel>>8)&255;
+            *rgb++=pixel&255;
+          }
+          indices_[n]=index;
+        }
+      } else {
+        auto ready=c.preview_video ? c.preview_video->through(c.source_time(at)) : std::unique_lock<std::timed_mutex>();
+        const auto &frames=c.preview_video ? c.preview_video->frames() : c.video_frames();
+        auto index=frame_at(c,at,frames);
+        if (index!=indices_[n]) {
+          if (!readers_[n]) readers_[n]=std::make_unique<PictureReader>(c.source.input_path(),c.stream);
+          pictures_[n]=readers_[n]->read(frames,index,[&]{if(check) check();return false;},delivery_color_);
+          indices_[n]=index;
+        }
+        if (ready.owns_lock()) ready.unlock();
       }
-      if (ready.owns_lock()) ready.unlock();
       const auto &pic=pictures_[n];
       if (c.crop_x+c.crop_width>pic.width || c.crop_y+c.crop_height>pic.height)
         throw Error("media_error","/canvas","source geometry changed");
@@ -779,6 +806,7 @@ private:
   std::vector<VideoPicture> pictures_;
   std::vector<std::int64_t> indices_;
   std::vector<std::unique_ptr<PictureReader>> readers_;
+  std::vector<std::unique_ptr<TimelineShow>> shows_;
   std::vector<bool> mixer_handles_ready_;
   std::vector<std::unique_ptr<FilterInstance>> mixers_;
   std::vector<EffectInstances> clip_effects_;
@@ -855,12 +883,35 @@ Project load_sequence(Json doc,const std::filesystem::path &path,ProjectLoadMode
     if (needed) prepare_audio(channels,p.sample_rate);
   }
   std::map<std::string,MediaInfo> assets;
+  std::map<std::string,std::pair<int,int>> show_rasters;
   std::map<std::string,std::pair<std::string,std::size_t>> tracks;
   const auto &aa=array(d.at("assets"),"/assets",true);
   for (std::size_t n=0;n<aa.size();++n) {
-    auto f="/assets/"+std::to_string(n); fields(aa[n],f,{"id","path"}); auto name=id(aa[n].at("id"),f+"/id");
+    auto f="/assets/"+std::to_string(n); fields(aa[n],f,{"id","path"},{"kind","width","height"}); auto name=id(aa[n].at("id"),f+"/id");
     auto relative=std::filesystem::path(str(aa[n].at("path"),f+"/path"));
     if (relative.is_absolute()) bad(f+"/path","expected project-relative path");
+    if (aa[n].has("kind")) {
+      if (str(aa[n].at("kind"),f+"/kind")!="show") bad(f+"/kind","expected show");
+      if (!aa[n].has("width") || !aa[n].has("height")) bad(f,"a show requires width and height");
+      auto width=num(aa[n].at("width"),f+"/width",1,8192);
+      auto height=num(aa[n].at("height"),f+"/height",1,8192);
+      if (width*height>16777216) bad(f,"show canvas exceeds 16777216 pixels");
+      auto script=p.project_path.parent_path()/relative;
+      if (!std::filesystem::is_regular_file(script)) bad(f+"/path","expected a local JavaScript file");
+      script=std::filesystem::canonical(script);
+      MediaInfo asset;
+      asset.path=script;
+      asset.digest=digest_file(script);
+      // Supply the geometry metadata used by normal video placement. Only
+      // media assets enter the FFmpeg decoder and displayed-frame index.
+      asset.streams.emplace_back(Json::Object{{"type","video"},{"decodable",true},{"width",width},{"height",height},
+          {"rotation_degrees",Json()},{"sample_aspect",Rational(1).json()},
+          {"color",Json::Object{{"transfer","unspecified"}}},{"pixel_format","bgr0"}});
+      assets.emplace(name,std::move(asset));
+      show_rasters.emplace(name,std::pair(int(width),int(height)));
+      continue;
+    }
+    if (aa[n].has("width") || aa[n].has("height")) bad(f,"raster dimensions require a show asset");
     try { assets.emplace(name,inspect(p.project_path.parent_path()/relative,nullptr,verification)); }
     catch (Error &e) {e.field=f+"/path"; throw;}
   }
@@ -881,6 +932,10 @@ Project load_sequence(Json doc,const std::filesystem::path &path,ProjectLoadMode
     if (!assets.count(c.asset)) bad(f+"/asset","unknown asset ID");
     if (!tracks.count(c.track)) bad(f+"/track","unknown track ID");
     c.source=assets.at(c.asset); c.kind=tracks.at(c.track).first;
+    if (auto raster=show_rasters.find(c.asset); raster!=show_rasters.end()) {
+      c.show_width=raster->second.first;
+      c.show_height=raster->second.second;
+    }
     c.stream=num(v.at("stream"),f+"/stream",0,INT_MAX);
     if (std::size_t(c.stream)>=c.source.streams.size() || str(c.source.streams[c.stream].at("type"),f)!=c.kind)
       bad(f+"/stream","stream does not match track kind");
@@ -889,7 +944,7 @@ Project load_sequence(Json doc,const std::filesystem::path &path,ProjectLoadMode
     c.at=time(v.at("at"),f+"/at"); c.fade_in=time(v.at("fade_in"),f+"/fade_in"); c.fade_out=time(v.at("fade_out"),f+"/fade_out");
     if (c.at<Rational() || c.fade_in<Rational() || c.fade_out<Rational()) bad(f,"negative placement or fade");
     const auto &range=v.at("range"); fields(range,f+"/range",{"unit","start","end"}); auto unit=str(range.at("unit"),f+"/range/unit");
-    if (c.kind=="video") {
+    if (c.kind=="video" && !c.is_show()) {
       if (p.watching_inputs) {
         c.frames=p.video_indexes.load(c.source,c.stream,retained_indexes,!progressive);
         if (!c.frames) c.preview_video=p.video_indexes.prepare(c.source,c.stream,retained_indexes);
@@ -900,7 +955,7 @@ Project load_sequence(Json doc,const std::filesystem::path &path,ProjectLoadMode
         c.frames=index->second;
       }
     }
-    if (unit=="frames" && c.kind=="video") {
+    if (unit=="frames" && c.kind=="video" && !c.is_show()) {
       auto begin=num(range.at("start"),f+"/range/start"),end=num(range.at("end"),f+"/range/end");
       if (end<=begin) bad(f+"/range","invalid displayed frame handles");
       auto ready=c.preview_video ? c.preview_video->through_frame(end-1) : std::unique_lock<std::timed_mutex>();
@@ -911,6 +966,10 @@ Project load_sequence(Json doc,const std::filesystem::path &path,ProjectLoadMode
       c.begin=time(range.at("start"),f+"/range/start"); c.end=time(range.at("end"),f+"/range/end");
     } else bad(f+"/range/unit","audio requires time; video accepts frames or time");
     if (!(c.begin<c.end)) bad(f+"/range","expected nonempty half-open range");
+    if (c.is_show()) {
+      if (c.begin<Rational()) bad(f+"/range/start","show time starts at zero");
+      c.available_end=c.end;
+    }
     if (duration(c)<c.fade_in+c.fade_out) bad(f+"/fade_in","transitions exceed available trimmed handles");
     if (c.kind=="audio") {
       if (v.at("transform").has("box")) bad(f+"/transform/box","named box requires a video clip");
@@ -928,7 +987,7 @@ Project load_sequence(Json doc,const std::filesystem::path &path,ProjectLoadMode
       p.audio_channels=channels;
     } else {
       if (c.preview_video) c.preview_video->expect(c.begin,c.end);
-      else if (c.video_frames().empty() || c.begin<c.video_frames().front().begin || c.video_frames().back().end<c.end) bad(f+"/range","video trim exceeds displayed source handles");
+      else if (!c.is_show() && (c.video_frames().empty() || c.begin<c.video_frames().front().begin || c.video_frames().back().end<c.end)) bad(f+"/range","video trim exceeds displayed source handles");
       auto transfer=str(stream.at("color").at("transfer"),f);
       auto pixel=str(stream.at("pixel_format"),f);
       const auto *description=av_pix_fmt_desc_get(av_get_pix_fmt(pixel.c_str()));
@@ -965,7 +1024,7 @@ Project load_sequence(Json doc,const std::filesystem::path &path,ProjectLoadMode
   }
   std::stable_sort(p.clips.begin(),p.clips.end(),[&](const auto &a,const auto &b){return tracks.at(a.track).second<tracks.at(b.track).second;});
   // Keep the legacy metadata anchor for encoder color tags; no implicit audio link.
-  auto video=std::find_if(p.clips.begin(),p.clips.end(),[](const auto &c){return c.kind=="video";});
+  auto video=std::find_if(p.clips.begin(),p.clips.end(),[](const auto &c){return c.kind=="video" && !c.is_show();});
   if (video != p.clips.end()) {
     p.source = video->source;
     p.video_stream = video->stream;
@@ -1011,7 +1070,7 @@ Json sequence_report(const Project &p) {
   Json::Array sources;
   std::set<std::pair<std::string,int>> picture_indexes;
   std::int64_t picture_clip_count=0;
-  for (const auto &clip:p.clips) if (clip.kind=="video") {
+  for (const auto &clip:p.clips) if (clip.kind=="video" && !clip.is_show()) {
     ++picture_clip_count;
     picture_indexes.emplace(clip.asset,clip.stream);
   }
@@ -1061,7 +1120,7 @@ Json sequence_explain(const Project &p,std::int64_t index) {
     if (c.kind=="video" && c.active_at(r.begin)) {
       const auto &placement=layout.placement(c);
       video.emplace_back(Json::Object{{"source",identity(c)},
-        {"frame",c.video_frames()[frame_at(c,r.begin,c.video_frames())].json()},{"source_time",c.source_time(r.begin).json()},
+        {"frame",c.is_show() ? Json() : c.video_frames()[frame_at(c,r.begin,c.video_frames())].json()},{"source_time",c.source_time(r.begin).json()},
         {"destination",destination_report(layout,placement)},
         {"sampling",placement.lanczos.value_or(c.lanczos) ? "lanczos" : "nearest"},
         {"alpha",(weight(c,r.begin)*Rational(std::llround(clip_control(c,"opacity",r.begin,1)*1000000000),1000000000)).json()},

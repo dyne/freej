@@ -52,6 +52,7 @@ Json boundary_index(const Project &p,const std::string &id,const Json &requested
     auto c=std::find_if(p.clips.begin(),p.clips.end(),[&](auto &c){return c.id==id;});
     if(c==p.clips.end()) bad("/clip","unknown stable clip ID");
     source=c->source;begin=c->begin;end=c->end;at=c->at;
+    if(c->is_show()) throw Error("unavailable_capability","/clip","decoded-media boundaries are unavailable for show clips");
     if(c->kind=="video") {video=c->stream;frames=c->video_frames();}
     else {
       audio=c->stream;

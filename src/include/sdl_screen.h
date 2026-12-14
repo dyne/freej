@@ -31,6 +31,7 @@
 class SdlScreen : public ViewPort {
  public:
   SdlScreen();
+  explicit SdlScreen(bool offscreen);
   ~SdlScreen();
 
 
@@ -60,6 +61,7 @@ class SdlScreen : public ViewPort {
   bool _init();
 
   SDL_Window *window;
+  bool offscreen_;
   bool switch_fullscreen;
   FailureEpisode present_failure_, clear_failure_, lock_failure_;
   void viewport_error(FailureEpisode &episode, const char *operation);

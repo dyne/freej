@@ -54,6 +54,8 @@ struct SequenceClip {
   std::map<std::string,Automation> controls;
   std::vector<Effect> effects;
   bool lanczos=false;
+  int show_width=0,show_height=0;
+  bool is_show() const { return show_width>0; }
   const std::vector<FrameStamp> &video_frames() const {
     static const std::vector<FrameStamp> empty;
     return frames ? *frames : empty;
@@ -146,6 +148,7 @@ struct GeometryCueBinding {
 };
 struct Project {
   bool sequence=false;
+  bool allow_scripts=false;
   bool watching_inputs=false;
   VideoIndexes video_indexes;
   std::vector<SequenceLayout> layouts;

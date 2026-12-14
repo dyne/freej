@@ -60,8 +60,10 @@ FrameLease FrameAccess::viewport(const ViewPort &viewport) {
   return viewport.frames_->acquire();
 }
 
-void FrameAccess::capture(ViewPort &viewport) {
-  if (!viewport.encoders.len()) {
+void FrameAccess::capture(ViewPort &viewport) { capture(viewport, false); }
+
+void FrameAccess::capture(ViewPort &viewport, bool force) {
+  if (!force && !viewport.encoders.len()) {
     if (viewport.capture_active_) {
       viewport.frames_->clear();
       viewport.capture_active_ = false;

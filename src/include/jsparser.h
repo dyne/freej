@@ -79,6 +79,7 @@ public:
     bool accepts_beat_callbacks() const;
     std::uint64_t next_beat_binding() { return ++binding_generation_; }
 #endif
+    bool set_show_callback(JS::HandleValue callback);
     std::weak_ptr<void> picture_lifetime() const { return picture_lifetime_; }
 #ifdef WITH_LUNASVG
     JSObject *svg_node_prototype(bool text) const {
@@ -108,6 +109,7 @@ private:
     JsParser  *parser;
     JSContext *cx;
     JS::PersistentRootedObject obj;
+    JS::PersistentRootedValue show_callback_;
 #ifdef WITH_LUNASVG
     JS::PersistentRootedObject svg_node_prototype_;
     JS::PersistentRootedObject svg_text_prototype_;
@@ -160,6 +162,8 @@ class JsParser {
     std::size_t runtime_count() const;
     static size_t physical_context_count();
     void checkpoint();
+    bool has_show_callback();
+    bool dispatch_show_frame();
 #ifdef WITH_AUDIO
     void dispatch_live_beats();
 #endif

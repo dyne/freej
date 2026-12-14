@@ -1,10 +1,26 @@
-# FreeJ saved-edit commands
+# FreeJ edit commands
 
 Use the chosen FreeJ binary directly for one-off edits, exports, and delivery.
 In an extracted release, use its `bin/freej` if FreeJ is absent from PATH.
 Run `freej edit --help` for the installed command syntax and
 `freej edit capabilities` for its available presets, codecs, and effects.
 In the examples below, `freej` means that executable.
+
+## Render a JavaScript show
+
+Run the trusted show from its working directory. Supply the intended raster,
+cadence, output duration, and destination. Query `delivery.show_render` in
+`freej edit capabilities --json` for direct export availability.
+
+```sh
+freej edit render --show show.js --size 1920 1080 --fps 30 --duration 13 -o show.mkv
+freej edit frame --show show.js --size 1920 1080 --fps 30 --frame 60 -o clap.png
+```
+
+Use [the show transport](../guide/editor.md#render-a-javascript-show) for
+frame timing and file-backed audio. To compose the same show with other
+sources, [place it in a sequence](../guide/editor.md#place-a-show-in-a-saved-sequence)
+and pass `--allow-scripts` when you trust the referenced programs.
 
 ## Render a video
 
@@ -89,8 +105,7 @@ JavaScript shows. Each authoring show runs once in the trusted local FreeJ host 
 exports a supported geometry or vector cue. Playback and rendering read
 those cue files as data. Use `freej -j show.js` with
 `include(path)` to combine reusable script modules within one live show.
-Full live shows using cameras, SVG animation, or other operations outside
-the cue formats can be [recorded as media](scripting.md#record-a-live-performance)
+Camera feeds and other live inputs can be [recorded as media](scripting.md#record-a-live-performance)
 on a recording-capable build and added as clips.
 
 Run each authoring show with its own fresh cue filename and keep its exported

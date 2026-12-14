@@ -196,6 +196,128 @@ each denied operation. It does not sandbox arbitrary script filesystem or
 network operations. Use the classic live command for recording a performance.
 The host retains its startup-script quit status of 1.
 
+### Render a JavaScript show
+
+Run this from the show's working directory. FreeJ composites each frame
+on an offscreen SDL surface and sends its pixels to the reference encoder.
+
+```sh
+freej edit render --show title.js --size 1920 1080 --fps 30 \
+  --duration 13 --preset reference -o title.mkv
+freej edit frame --show title.js --size 1920 1080 --fps 30 \
+  --frame 60 -o clap.png
+```
+
+The render has 390 picture intervals at 30 fps. Use `--size 1080 1920`
+for a responsive portrait show. The reference preset writes FFV1 in
+Matroska and includes float32 PCM when the show declares a soundtrack.
+`freej edit capabilities --json` reports availability under
+`delivery.show_render`. MP4 is a separate delivery option for future work.
+
+`show_time()` returns `{frame, num, den, seconds, finished}`. For an output
+rate of 30 fps, successive frames see `0/30`, `1/30`, `2/30`, and so on.
+A legacy drawing loop can draw its frame and call `run(0)` once per tick.
+`finished` becomes true after the last requested frame. A loop that
+continues calling `run()` is stopped at that boundary. FreeJ continues to
+evaluate retained layers if setup returns before the requested duration.
+
+For shows used in live rehearsal, direct export and saved edits, register
+one `on_show_frame` callback. FreeJ invokes it before composing each frame.
+Set the rehearsal FPS before the first frame and read the viewport size
+with `get_width()` and `get_height()`. The CLI sets the cadence and canvas
+for an export. A frame callback should return after drawing.
+
+```javascript
+set_fps(30);
+set_clear_all();
+set_show_soundtrack("music.flac", 0, 10.4, 12.75);
+
+const beats = new BeatSource("music.flac", 0);
+on_show_frame(() => {
+    const time = show_time();
+    const beat = beats.advanceTo({num: time.num, den: time.den});
+    // Use time.seconds and beat.phase to update the existing layers.
+});
+```
+
+The soundtrack starts at the first decoded sample of stream 0. FreeJ sends
+sample intervals to the audio device during rehearsal and to the muxer
+during export. The optional linear fade uses decoded sample time. At
+48 kHz it starts at sample 499200 and reaches silence at sample 612000.
+Files shorter than the picture duration are padded with silence. Asset
+paths inside JavaScript resolve from the working directory.
+
+Convert `Date.now()` choreography to `show_time()` and replace an
+external player with `set_show_soundtrack`. For cameras, captured windows,
+microphones, MIDI and other live inputs, record the inputs or controls
+during rehearsal and use the recorded material for repeatable output.
+Movie, PDF and Blender layers use their live workers in rehearsal. To use
+their pictures in an offline edit, add rendered footage as a media clip.
+Native JavaScript recording and streaming, external process launch and
+window presentation are unavailable during export.
+
+### Place a show in a saved sequence
+
+Declare a JavaScript asset with `kind: show` and its source raster
+`width` and `height`. Place it on a video track with `stream: 0` and a
+time range. The range starts at the show in-point and ends one-past-last.
+The `at` field places that range in the edit. FreeJ evaluates earlier
+show frames from zero when necessary to reach the in-point. Apply the
+same clip transforms and named layout placements as for footage.
+
+```yaml
+assets:
+  - id: titles
+    kind: show
+    path: title.js
+    width: 1920
+    height: 1080
+tracks:
+  - id: picture
+    kind: video
+clips:
+  - id: opening
+    asset: titles
+    track: picture
+    stream: 0
+    at:
+      num: 0
+      den: 1
+    range:
+      unit: time
+      start:
+        num: 0
+        den: 1
+      end:
+        num: 13
+        den: 1
+    fade_in:
+      num: 0
+      den: 1
+    fade_out:
+      num: 0
+      den: 1
+    transform:
+      fit: fit
+      rotation: 0
+      crop: null
+```
+
+Use a normal audio clip for the soundtrack when composing a sequence.
+For a fade from 10.4 to 12.75 seconds, give the clip an out-point of
+`51/4` and a `fade_out` of `47/20`. A script soundtrack declaration
+supplies direct-export and rehearsal audio. The saved sequence mixes
+its explicit audio tracks.
+
+Use `--allow-scripts` on `edit preview`, `edit play`, `edit frame`,
+`edit render` or `edit verify` when you trust the edit and its referenced
+shows.
+
+```sh
+freej edit preview title.yaml --screen --allow-scripts
+freej edit render title.yaml --allow-scripts -o composed.mkv
+```
+
 ### Save a standalone geometry cue
 
 The trusted JavaScript host provides `layer.exportCue(relativePath, JSONtext)`.

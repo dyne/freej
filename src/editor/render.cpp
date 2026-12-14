@@ -330,7 +330,8 @@ std::size_t delivery_pixel(const DeliveryVideo &video,int x,int y) {
   }
 }
 static Json encode_range(const Project &p,const std::filesystem::path &output,std::int64_t first,std::int64_t end,
-                         const std::function<bool()> &cancelled,DeliveryPreset preset,bool bind_identity) {
+                         const std::function<bool()> &cancelled,DeliveryPreset preset,bool bind_identity,
+                         const DeliveryTick &show_tick={},const std::function<void()> &check_show_inputs={}) {
   if (first<0 || end<=first || p.output_count()<end)
     throw Error("invalid_request","/frames","render interval is outside the project");
   const auto initial=p.request(first),last=p.request(end-1);
@@ -500,18 +501,26 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   scheduling.workers=4; scheduling.interrupted=cancelled;
   scheduling.request_at=[&](std::int64_t n,const auto &r) { return p.request(n,r.epoch); };
   cancellation(cancelled);
-  if (p.audio_stream>=0) audio=read_audio(p.source.path,p.audio_stream,p.begin,p.finish);
-  freej_engine::CompositionClock composition({source_with_audio(p,std::make_shared<const AudioData>(std::move(audio)),webm)},
-      {{unsigned(p.width),unsigned(p.height),{0}}},scheduling);
+  std::unique_ptr<freej_engine::CompositionClock> composition;
+  if (!show_tick) {
+    if (p.audio_stream>=0) audio=read_audio(p.source.path,p.audio_stream,p.begin,p.finish);
+    composition=std::make_unique<freej_engine::CompositionClock>(
+        std::vector{source_with_audio(p,std::make_shared<const AudioData>(std::move(audio)),webm)},
+        std::vector<freej_engine::CompositionView>{{unsigned(p.width),unsigned(p.height),{0}}},scheduling);
+  }
   for (std::int64_t n=first;n<end;++n) {
     cancellation(cancelled);
-    freej_engine::CompositionLease completed;
-    try { completed=composition.evaluate(p.request(n)); }
-    catch (const freej_engine::CompositionFailure &failure) {
+    freej_engine::CompositionLease saved_edit;
+    freej_engine::CompletedComposition show;
+    try {
+      if (show_tick) show=show_tick(p.request(n));
+      else saved_edit=composition->evaluate(p.request(n));
+    } catch (const freej_engine::CompositionFailure &failure) {
       throw Error(failure.code==freej_engine::CompositionError::cancelled ? "interrupted" : "output_error","/output",failure.what());
     }
-    const auto &tick=completed->request;
-    const auto &picture=*completed->views.front();
+    const auto &completed=show_tick ? show : *saved_edit;
+    const auto &tick=completed.request;
+    const auto &picture=*completed.views.front();
     cancellation(cancelled);
     checked(av_frame_make_writable(frame.get()),"prepare reference picture");
     auto *pixels=webm ? rgb.get() : frame.get();
@@ -526,7 +535,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     if (pts.den!=1 || duration.den!=1) throw Error("unavailable_capability","/cadence","encoder clock cannot represent this output interval");
     frame->pts=pts.num; frame->duration=duration.num;
     video.write(mux.context,frame.get());
-    emit_audio(*completed);
+    emit_audio(completed);
   }
   video.write(mux.context,nullptr);
   if (sound.context) {
@@ -537,7 +546,8 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   cancellation(cancelled);
   checked(av_write_trailer(mux.context),"drain reference muxer");
   checked(avio_closep(&mux.context->pb),"close reference output");
-  if (bind_identity) {
+  if (check_show_inputs) check_show_inputs();
+  else if (bind_identity) {
     check_delivery_inputs(p);
     if (identity_digest(delivery_identity(p))!=identity_digest(identity))
       throw Error("media_error","/layout","layout inputs changed during delivery; destination preserved");
@@ -552,7 +562,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   }
   cancellation(cancelled);
   Json result=Json::Object{{"ok",true},{"version",p.sequence ? 2 : 1},{"output",final.string()},
-      {"scheduler","timeline"},
+      {"scheduler",show_tick ? "show" : "timeline"},
       {"container",format_name},{"video_codec",webm ? "vp9" : "ffv1"},{"pixel_format",webm ? "yuv420p" : "bgr0"},
       {"audio_codec",has_audio ? Json(webm ? "opus" : "pcm_f32le") : Json()},
       {"frames",end-first},{"samples",has_audio ? Json(last.end_sample-initial.first_sample) : Json(0)},
@@ -560,14 +570,20 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
       {"duration",(last.end-initial.begin).json()},{"timestamp_quantum",Rational(1,1000).json()},
       {"source_sha256",p.source.path.empty() ? Json() : Json(p.source.digest)},{"view",p.picture_view()}};
   if (p.sequence) std::get<Json::Object>(result.value)["sources"]=sequence_report(p).at("resolved").at("sources");
-  if (bind_identity) {
+  if (bind_identity || show_tick) {
     auto &fields=std::get<Json::Object>(result.value);
     fields["preset"]=delivery_name(preset);
-    fields["identity"]=std::move(identity);
+    if (bind_identity) fields["identity"]=std::move(identity);
   }
   cancellation(cancelled);
   pending.publish(cancelled);
   return result;
+}
+
+Json render_show_delivery(const Project &project,const std::filesystem::path &output,
+                          const DeliveryTick &tick,const std::function<void()> &check_inputs,
+                          const std::function<bool()> &cancelled) {
+  return encode_range(project,output,0,project.output_count(),cancelled,DeliveryPreset::reference,false,tick,check_inputs);
 }
 
 Json render(const Project &p,const std::filesystem::path &output,const std::function<bool()> &cancelled) {

@@ -55,6 +55,7 @@
 #include <factory.h>
 
 #include "engine/frame_step.h"
+#include "editor/show.h"
 #include "engine/frame_storage.h"
 #include "media/movie_registration.h"
 #ifdef FREEJ_WITH_BLENDER
@@ -218,7 +219,7 @@ bool Context::add_screen(ViewPort *scr) {
 }
 
 ViewPort *Context::script_screen(const char *type) {
-  if (!type) {
+  if (!type || show_frame_output) {
     if (auto *current = screens.selected())
       return current;
     type = Factory<ViewPort>::default_classtype("Screen");
@@ -331,6 +332,39 @@ void Context::cafudda(double secs) {
     script_thread::on_owner([&] { script_thread::on_host([&] { cafudda(secs); }); });
     return;
   }
+  const bool callback_show=js && js->has_show_callback();
+  if (callback_show) {
+    show_in_callback=true;
+    const bool evaluated=js->dispatch_show_frame();
+    show_in_callback=false;
+    if (!evaluated) throw freej_edit::Error("script_error","/show","show frame callback failed");
+  }
+  auto sample_layers=[&](ViewPort &viewport) {
+    const auto seconds = double(show_frame) * double(show_fps_den) / double(show_fps_num);
+    std::lock_guard<Linklist<Layer>> lock(viewport.layers);
+    for (auto *layer = viewport.layers.begin(); layer; layer = static_cast<Layer *>(layer->next)) {
+      if (!layer->samples_on_show_clock()) {
+        if (show_frame_output && layer->active)
+          throw freej_edit::Error("unavailable_capability","/show",
+              std::string("layer needs its live worker: ")+layer->get_name()+"; use recorded media in the edit");
+        continue;
+      }
+      if (layer->is_running()) layer->stop();
+      layer->sample_show(seconds);
+    }
+  };
+  if (show_frame_output) {
+    auto *viewport = screens.selected();
+    if (!viewport || screens.len() != 1)
+      throw std::runtime_error("export requires one viewport");
+    sample_layers(*viewport);
+    if (clear_all) viewport->clear();
+    viewport->blit_layers();
+    show_frame_output(*viewport);
+    if (js) js->checkpoint();
+    ++show_frame;
+    return;
+  }
   freej_engine::FrameHost host{
     {},
     [](ViewPort &screen) {
@@ -348,7 +382,18 @@ void Context::cafudda(double secs) {
     if (SDL_IsMainThread()) SDL_PumpEvents();
     host.dispatch_input = [this] { handle_controllers(); };
   }
+  if (callback_show)
+    for (auto *viewport=screens.begin();viewport;viewport=static_cast<ViewPort *>(viewport->next))
+      sample_layers(*viewport);
   fps.calc_at(freej_engine::step_frame(*this, host));
+  if (show_soundtrack) {
+    try { show_soundtrack->play_frame(show_frame, show_fps_num, show_fps_den); }
+    catch (const std::exception &failure) {
+      error("Show soundtrack: %s",failure.what());
+      show_soundtrack.reset();
+    }
+  }
+  ++show_frame;
 #ifdef WITH_AUDIO
   PipeWireClient::ReportPlaybackUnderruns();
 #endif

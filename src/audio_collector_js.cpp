@@ -50,6 +50,8 @@ JSFunctionSpec js_audio_jack_methods[] = {
 };
 
 JS(js_audio_jack_constructor) {
+  if (auto *owner=js_get_owner(cx); owner && owner->show_frame_output)
+    JS_ERROR("use a file-backed soundtrack and BeatSource during export");
   func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
 
   std::string port;

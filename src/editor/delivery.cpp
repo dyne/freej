@@ -68,10 +68,12 @@ Json delivery_capabilities() {
           {"video_encoder","ffv1"},{"audio_encoder","pcm_f32le"}}},
       {"webm-sdr",Json::Object{{"available",available(DeliveryPreset::webm_sdr)},{"muxer","webm"},
           {"video_encoder","libvpx-vp9"},{"audio_encoder","libopus"}}},
+      {"show_render",Json::Object{{"available",available(DeliveryPreset::reference)},
+          {"preset","reference"},{"container","matroska"},{"video_encoder","ffv1"},{"audio_encoder","pcm_f32le"}}},
       {"ffmpeg",av_version_info()}};
 }
 int delivery_channels(const Project &project) {
-  if (project.sequence) return project.audio_channels;
+  if (project.sequence || project.audio_channels>0) return project.audio_channels;
   return project.audio_stream>=0 ? integer(project.source.streams[project.audio_stream].at("channels")) : 0;
 }
 DeliveryVideo validate_delivery(const Project &project,DeliveryPreset preset) {
@@ -122,7 +124,7 @@ DeliveryVideo validate_delivery(const Project &project,DeliveryPreset preset) {
       throw Error("unavailable_capability","/canvas","WebM cannot represent this sample aspect ratio on the output raster; use a sequence canvas");
   } else {
     bool first=true;
-    for (const auto &clip:project.clips) if (clip.kind=="video") {
+    for (const auto &clip:project.clips) if (clip.kind=="video" && !clip.is_show()) {
       if (clip.source.streams[clip.stream].at("rotation_degrees").null())
         throw Error("unavailable_capability","/clips/"+clip.id,"invalid source display rotation");
       validate_color(clip.source.streams[clip.stream],video,first,"/clips/"+clip.id+"/stream");

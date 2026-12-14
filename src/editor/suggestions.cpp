@@ -118,7 +118,7 @@ Json suggest_cuts(const Project &p,const std::string &id,const Json &request,con
   }
   auto placement=selected.at+delay,original=placement+selected.end-selected.begin;
   auto low=std::max(Rational(),wanted-tolerance),high=wanted+tolerance;
-  Rational available_end=selected.kind=="video" ? selected.video_frames().back().end:selected.available_end;
+  Rational available_end=selected.kind=="video" && !selected.is_show() ? selected.video_frames().back().end:selected.available_end;
   Rational before,after;
   if(request.has("handles")) {
     auto &handles=request.at("handles");fields(handles,"/request/handles",{"before","after"});

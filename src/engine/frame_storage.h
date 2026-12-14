@@ -49,6 +49,7 @@ struct FrameAccess {
   static FrameLease layer(const Layer &layer);
   static FrameLease viewport(const ViewPort &viewport);
   static void capture(ViewPort &viewport);
+  static void capture(ViewPort &viewport, bool force);
 };
 
 }

@@ -41,12 +41,18 @@
 // our objects are allowed to be created trough the factory engine
 FACTORY_REGISTER_INSTANTIATOR(ViewPort, SdlScreen, Screen, sdl);
 
-SdlScreen::SdlScreen()
-  : ViewPort(), sdl_screen(nullptr), window(nullptr), switch_fullscreen(false) {
+SdlScreen::SdlScreen() : SdlScreen(false) {}
+
+SdlScreen::SdlScreen(bool offscreen)
+  : ViewPort(), sdl_screen(nullptr), window(nullptr), offscreen_(offscreen), switch_fullscreen(false) {
   set_name("SDL");
 }
 
 SdlScreen::~SdlScreen() {
+  if (offscreen_) {
+    SDL_DestroySurface(sdl_screen);
+    return;
+  }
   on_sdl_video_thread([&] {
     SDL_DestroySurface(sdl_screen);
     if (window) {
@@ -57,6 +63,13 @@ SdlScreen::~SdlScreen() {
 }
 
 bool SdlScreen::_init() {
+  if (offscreen_) {
+    sdl_screen = SDL_CreateSurface(geo.w, geo.h, freej_pixel_format());
+    if (!sdl_screen) return false;
+    SDL_SetSurfaceBlendMode(sdl_screen, SDL_BLENDMODE_NONE);
+    clear();
+    return true;
+  }
   bool initialized_window = false;
   on_sdl_video_thread([&] {
     SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
@@ -178,6 +191,7 @@ void SdlScreen::blit(Layer *layer) {
 }
 
 void SdlScreen::resize(int resize_w, int resize_h) {
+  if (offscreen_) return;
   on_sdl_video_thread([&] {
     auto *surface = SDL_CreateSurface(resize_w, resize_h, freej_pixel_format());
     if (!surface || !SDL_SetWindowSize(window, resize_w, resize_h)) {
@@ -201,6 +215,7 @@ void *SdlScreen::coords(int x, int y) {
 }
 
 void SdlScreen::show() {
+  if (offscreen_) return;
   on_sdl_video_thread([&] {
     if (switch_fullscreen) {
       const bool full = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;

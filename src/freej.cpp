@@ -398,6 +398,8 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
     if (!freej_engine::InterruptSignal::requested())
       freej->config_check("keyboard.js");
 
+    freej->show_fps_num=fps;
+    freej->fps.set(fps);
     if (!freej->quit && (rehearsal_script || !javascript.empty())) {
       std::string script=rehearsal_script ? *rehearsal_script : javascript;
       freej->interactive = false;
@@ -413,7 +415,6 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
       freej->interactive = true;
     }
 
-    freej->fps.set(fps);
     freej->start_running = startstate;
     for (auto &path : input_files) {
       if (freej->quit) break;
@@ -430,8 +431,11 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
       }
     }
 
-    while (!freej->quit)
-      freej->cafudda(1.0);
+    try {
+      while (!freej->quit) freej->cafudda(1.0);
+    } catch (const std::exception &failure) {
+      error("Live show: %s",failure.what());
+    }
   }
 
   fflush(stdout);

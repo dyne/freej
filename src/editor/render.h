@@ -27,6 +27,13 @@ std::shared_ptr<freej_engine::CompositionSource> project_source(const Project &p
     std::shared_ptr<const AudioData> audio);
 std::shared_ptr<freej_engine::CompositionSource> delivery_source(const Project &project,bool delivery_color);
 std::size_t delivery_pixel(const DeliveryVideo &video,int x,int y);
+// A live show supplies an already composited native viewport. The muxer takes
+// one completed tick at a time, with the same sample intervals as a saved edit.
+using DeliveryTick = std::function<freej_engine::CompletedComposition(const freej_engine::CompositionRequest &)>;
+Json render_show_delivery(const Project &project,const std::filesystem::path &output,
+                          const DeliveryTick &tick,const std::function<void()> &check_inputs,
+                          const std::function<bool()> &cancelled);
+
 Json render(const Project &project,const std::filesystem::path &output,
             const std::function<bool()> &cancelled={});
 Json render_command(const Project &project,const std::filesystem::path &output);

@@ -21,13 +21,11 @@ capability and ask before changing the delivery format.
 
 ## Render a video
 
-When asked to render, export, or deliver a video file, run the chosen FreeJ
-binary directly. Use an existing YAML or JSON edit, or create one with
-`freej edit create`, `append`, and `patch`. Validate the project, deliver the
-file with `freej edit render PROJECT -o FILE`, then run
-`freej edit verify PROJECT FILE` and report its result and the output path.
-Use the [render workflow and command reference](references/edit-cli.md) for
-presets, layouts, and [cues from multiple shows](references/edit-cli.md#compose-cues-exported-by-javascript).
+Render a single JavaScript show with [`freej edit render --show`](references/edit-cli.md#render-a-javascript-show).
+Use YAML or JSON when composing shows, soundtracks, footage, or layouts.
+For a saved edit, validate the project, deliver the file with
+`freej edit render PROJECT -o FILE`, then run `freej edit verify PROJECT FILE`
+and report its result and the output path. See the [render workflow](references/edit-cli.md#render-a-video).
 
 Reserve Python helpers for requested automation, batch authoring, or importing
 external data. If FreeJ or the requested preset is unavailable, report the exact

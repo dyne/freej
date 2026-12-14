@@ -370,7 +370,9 @@ JS(layer_zoom) {
 JS(layer_start) {
   GET_LAYER(Layer);
   lay->active = true;
-  if(!lay->is_running()) lay->start();
+  auto *owner=js_get_owner(cx);
+  if (owner && !owner->show_frame_output && !lay->is_running() &&
+      (!owner->show_in_callback || !lay->samples_on_show_clock())) lay->start();
 
   return true;
 }

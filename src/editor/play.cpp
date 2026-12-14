@@ -602,6 +602,7 @@ private:
       auto project=std::make_unique<Project>(load_project(p_->project_path,
           devices_.proposal ? ProjectLoadMode::read_only : ProjectLoadMode::regular,
           verification_,&p_->video_indexes,prepare_audio));
+      project->allow_scripts=p_->allow_scripts;
       if (!project->sequence) throw Error("invalid_request","/project","reload requires a version-2 sequence");
       auto selected=project->default_layout;
       const auto &id=p_->layouts[layout_].id;
@@ -985,7 +986,7 @@ int play_command(int argc,char **argv,bool screen_preview,Clock::time_point ente
   std::optional<Rational> start,stop;
   std::optional<std::string> layout_id,note_id,proposal;
   std::optional<std::int64_t> frame_override;
-  bool timings=false,json=false;
+  bool timings=false,json=false,allow_scripts=false;
   for (int i=3;i<argc;++i) {
     std::string arg=argv[i];
     if (arg=="--start" && !start && i+1<argc) start=parse_time(argv[++i]);
@@ -1006,6 +1007,7 @@ int play_command(int argc,char **argv,bool screen_preview,Clock::time_point ente
         throw Error("invalid_request","/frame","expected a nonnegative frame number");
       frame_override=frame;
     }
+    else if (arg=="--allow-scripts" && !allow_scripts) allow_scripts=true;
     else if (arg=="--timings" && !timings) timings=true;
     else if (arg=="--json" && !json) json=true;
     else throw Error("invalid_request","/arguments","unknown, incomplete or repeated play option: "+arg);
@@ -1033,6 +1035,7 @@ int play_command(int argc,char **argv,bool screen_preview,Clock::time_point ente
       }
       return load_project(argv[2],ProjectLoadMode::regular,verification,nullptr,prepare_audio);
     }();
+    p.allow_scripts=allow_scripts;
     auto loaded=Clock::now();
     if (!p.sequence) throw Error("invalid_request","/project","play requires a version-2 sequence");
     auto selected=p.resolve_layout(note_id ? std::nullopt:layout_id);
