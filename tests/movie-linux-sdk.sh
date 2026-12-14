@@ -72,7 +72,7 @@ cd build
     --disable-autodetect --disable-programs --disable-doc --disable-debug --disable-x86asm \
     --disable-encoders --disable-muxers --disable-avdevice --disable-postproc \
     --enable-avfilter --disable-filters --enable-filter=alimiter,aresample \
-    --enable-encoder=ffv1,pcm_f32le --enable-muxer=matroska "${delivery[@]}"
+    --enable-encoder=ffv1,pcm_f32le,flac --enable-muxer=matroska "${delivery[@]}"
 make -j"${FREEJ_CI_JOBS:-4}"
 make install
 if [[ $1 == compatibility ]]; then

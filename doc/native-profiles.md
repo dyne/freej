@@ -265,9 +265,10 @@ The compatibility recipe also builds WebM muxing and links pinned
 libvpx 1.17.0 and libopus 1.6.1 into libavcodec using the
 [WebM SDK lock](../tests/webm-linux-sdk.lock). It stages the six FFmpeg
 runtime libraries beside libfreej along with the source locks and notices
-under `share/doc/freej/movie-runtime/`. The static preset reports reference
-delivery only. Use `freej edit capabilities --json` for the actual editor
-capabilities of a running installation.
+under `share/doc/freej/movie-runtime/`. Preset availability follows the
+encoders in the selected SDK. The static package supports reference
+delivery, and it offers FFV1/FLAC when its SDK includes the FLAC encoder.
+Use `freej edit capabilities --json` to check a running installation.
 The packages install the [interview recipe and fixtures](editor-demo/README.md)
 under `share/doc/freej/editor/demo/`. Compatibility stages the pinned
 Brightness module there. Static uses its built-in Brightness effect.

@@ -199,20 +199,32 @@ The host retains its startup-script quit status of 1.
 ### Render a JavaScript show
 
 Run this from the show's working directory. FreeJ composites each frame
-on an offscreen SDL surface and sends its pixels to the reference encoder.
+on an offscreen SDL surface and sends its pixels to the selected delivery encoder.
 
 ```sh
 freej edit render --show title.js --size 1920 1080 --fps 30 \
-  --duration 13 --preset reference -o title.mkv
+  --duration 13 -o title.mkv
 freej edit frame --show title.js --size 1920 1080 --fps 30 \
   --frame 60 -o clap.png
 ```
 
 The render has 390 picture intervals at 30 fps. Use `--size 1080 1920`
-for a responsive portrait show. The reference preset writes FFV1 in
-Matroska and includes float32 PCM when the show declares a soundtrack.
-`freej edit capabilities --json` reports availability under
-`delivery.show_render`. MP4 is a separate delivery option for future work.
+for a responsive portrait show. Choose the delivery preset for the file you need.
+
+| Preset | Output | Use |
+| --- | --- | --- |
+| `ffv1-flac` | `.mkv`, FFV1 and 24-bit FLAC | Default for shows when available. Exact RGB and compressed audio. |
+| `reference` | `.mkv`, FFV1 and float32 PCM | Preserves the float mix exactly. Default for saved edits and fallback for shows without the FLAC encoder. |
+| `webm-quality` | `.webm`, VP9 and Opus | Higher-quality web delivery with VP9 CRF 14. |
+| `webm-sdr` | `.webm`, VP9 and Opus | Smaller web delivery with VP9 CRF 20. |
+
+Passed to `--preset`, these names select the same codecs for a direct show or
+a saved edit. FLAC preserves the 24-bit samples exactly after rounding the
+mixed float samples. For a float mix that exceeds full scale, reduce the
+mix level or select `reference`. WebM uses even dimensions up to 1920
+per side and 48 kHz mono or stereo when audio is present.
+`freej edit capabilities --json` lists the installed show's presets and
+default under `delivery.show_render`.
 
 `show_time()` returns `{frame, num, den, seconds, finished}`. For an output
 rate of 30 fps, successive frames see `0/30`, `1/30`, `2/30`, and so on.
@@ -829,21 +841,21 @@ The installed `editor/demo` directory contains the River at dawn interview
 recipe, its media and a compact CLI reference. The same files are in
 `doc/editor-demo` in the checkout and `examples/interview` in a static release.
 
-The Linux compatibility package provides `webm-sdr`, an 8-bit VP9 4:2:0 and
-48 kHz Opus preset. Run `freej edit capabilities --json` to see the loaded
-FFmpeg version, encoder names and muxer availability. The packaged static
-profile supports the Matroska FFV1/float32 PCM `reference` preset. A preset
-missing from the loaded runtime returns `unavailable_capability` at
-`/preset` before opening the project. Validate a known preset with
-`freej edit validate PROJECT --preset webm-sdr --json` to check the resolved
-project against its limits.
+The Linux compatibility package provides `webm-sdr` and `webm-quality`
+with 8-bit VP9 4:2:0 video and 48 kHz Opus audio. Availability depends on
+the installed encoders. Run `freej edit capabilities --json` to see the
+loaded FFmpeg version, encoders and muxers. A preset missing from the
+loaded runtime returns `unavailable_capability` at `/preset` before opening
+the project. Use `freej edit validate PROJECT --preset webm-sdr --json`
+or `--preset webm-quality` to check the resolved project against the limits.
 
 WebM accepts even canvas dimensions from 2 to 1920 pixels per side, 1 to 60
 pictures per second and up to 300 seconds. A project with audio requires a
 48 kHz mono or stereo mix. Version 1 audio must already be 48 kHz. Video-only
 projects omit the audio stream. The VP9 encoder uses constant-quality mode
-at CRF 20. The Opus encoder uses 20 ms packets and 96 kb/s for mono or
-160 kb/s for stereo. Rendering stages the file beside its destination and
+at CRF 20 for `webm-sdr` and CRF 14 for `webm-quality`. Both use 20 ms Opus
+packets. Audio rates are 96 kb/s mono or 160 kb/s stereo for `webm-sdr` and
+128 kb/s mono or 192 kb/s stereo for `webm-quality`. Rendering stages the file beside its destination and
 publishes it only after successful drain and input identity checks.
 
 FreeJ converts the selected SDR stream's range and matrix into full-range RGB

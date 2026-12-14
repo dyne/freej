@@ -52,6 +52,7 @@ struct ShowOptions {
   Rational cadence,duration;
   int width=0,height=0;
   std::optional<std::int64_t> frame;
+  DeliveryPreset preset=default_show_delivery();
 };
 
 ShowOptions show_options(int argc,char **argv) {
@@ -76,7 +77,7 @@ ShowOptions show_options(int argc,char **argv) {
     } else if (option=="--fps") options.cadence=show_time_argument(value,"/fps");
     else if (option=="--duration" && !still) options.duration=show_time_argument(value,"/duration");
     else if (option=="--frame" && still) options.frame=unsigned_argument(value,"/frame");
-    else if (option=="--preset" && !still && value=="reference") {}
+    else if (option=="--preset" && !still && !value.empty()) options.preset=delivery_preset(value);
     else invalid("/arguments","unsupported show option or preset");
   }
   if (!options.width || options.output.empty() || options.cadence<Rational(1) || Rational(240)<options.cadence)
@@ -109,7 +110,7 @@ public:
                const std::function<void()> &check_inputs)
     : worker_([this,&options,&project,soundtrack,check_inputs] {
       try {
-        result_=render_show_delivery(project,options.output,
+        result_=render_show_delivery(project,options.output,options.preset,
             [&](const auto &request) {
               freej_engine::CompletedComposition completed;
               completed.request=request;
@@ -316,7 +317,7 @@ freej_engine::FrameLease TimelineShow::frame(std::int64_t index,const std::funct
 
 Json show_command(int argc,char **argv) {
   const auto options=show_options(argc,argv);
-  if (!options.frame) require_delivery(DeliveryPreset::reference);
+  if (!options.frame) require_delivery(options.preset);
   else if (options.output.extension()!=".png" && options.output.extension()!=".rgba")
     invalid("/output","expected a new .png or .rgba file");
   const auto script_digest=digest_file(options.script);

@@ -13,11 +13,12 @@ extern "C" {
 namespace freej_edit {
 namespace {
 bool available(DeliveryPreset preset) {
-  const bool webm=preset==DeliveryPreset::webm_sdr;
+  const bool webm=webm_delivery(preset);
   return avcodec_find_encoder_by_name(webm ? "libvpx-vp9" : "ffv1") &&
-      avcodec_find_encoder_by_name(webm ? "libopus" : "pcm_f32le") &&
+      avcodec_find_encoder_by_name(delivery_audio_encoder(preset)) &&
       avcodec_find_decoder(webm ? AV_CODEC_ID_VP9 : AV_CODEC_ID_FFV1) &&
-      avcodec_find_decoder(webm ? AV_CODEC_ID_OPUS : AV_CODEC_ID_PCM_F32LE) &&
+      avcodec_find_decoder(webm ? AV_CODEC_ID_OPUS :
+          preset==DeliveryPreset::ffv1_flac ? AV_CODEC_ID_FLAC : AV_CODEC_ID_PCM_F32LE) &&
       av_guess_format(webm ? "webm" : "matroska",nullptr,nullptr);
 }
 std::string text(const Json &value) { return std::get<std::string>(value.value); }
@@ -29,20 +30,20 @@ void validate_color(const Json &stream,DeliveryVideo &video,bool first,const std
     throw Error("unavailable_capability",field,"webm-sdr does not support HDR (PQ or HLG)");
   if (transfer==AVCOL_TRC_UNSPECIFIED) transfer=AVCOL_TRC_BT709;
   if (transfer!=AVCOL_TRC_BT709 && transfer!=AVCOL_TRC_SMPTE170M && transfer!=AVCOL_TRC_IEC61966_2_1)
-    throw Error("unavailable_capability",field,"webm-sdr requires BT.709, SMPTE 170M or sRGB transfer");
+    throw Error("unavailable_capability",field,"WebM requires BT.709, SMPTE 170M or sRGB transfer");
   auto primaries=av_color_primaries_from_name(text(color.at("primaries")).c_str());
   if (primaries==AVCOL_PRI_UNSPECIFIED) primaries=AVCOL_PRI_BT709;
   if (primaries!=AVCOL_PRI_BT709 && primaries!=AVCOL_PRI_SMPTE170M && primaries!=AVCOL_PRI_BT470BG)
-    throw Error("unavailable_capability",field,"webm-sdr requires BT.709, SMPTE 170M or BT.470BG primaries");
+    throw Error("unavailable_capability",field,"WebM requires BT.709, SMPTE 170M or BT.470BG primaries");
   const auto *pixels=av_pix_fmt_desc_get(av_get_pix_fmt(text(stream.at("pixel_format")).c_str()));
   if (!pixels || pixels->comp[0].depth>8 || integer(stream.at("width"))>4096 || integer(stream.at("height"))>4096)
-    throw Error("unavailable_capability",field,"webm-sdr requires 8-bit SDR source pictures up to 4096x4096");
+    throw Error("unavailable_capability",field,"WebM requires 8-bit SDR source pictures up to 4096x4096");
   const auto matrix=av_color_space_from_name(text(color.at("space")).c_str());
   if (matrix!=AVCOL_SPC_UNSPECIFIED && matrix!=AVCOL_SPC_RGB && matrix!=AVCOL_SPC_BT709 &&
       matrix!=AVCOL_SPC_BT470BG && matrix!=AVCOL_SPC_SMPTE170M && matrix!=AVCOL_SPC_BT2020_NCL)
     throw Error("unavailable_capability",field,"webm-sdr cannot convert this source color matrix");
   if (!first && (primaries!=video.primaries || transfer!=video.transfer))
-    throw Error("unavailable_capability",field,"webm-sdr requires one common SDR primaries and transfer pair");
+    throw Error("unavailable_capability",field,"WebM requires one common SDR primaries and transfer pair");
   video.primaries=static_cast<AVColorPrimaries>(primaries);
   video.transfer=static_cast<AVColorTransferCharacteristic>(transfer);
 }
@@ -50,27 +51,58 @@ void validate_color(const Json &stream,DeliveryVideo &video,bool first,const std
 
 DeliveryPreset delivery_preset(const std::string &name) {
   if (name.empty() || name=="reference") return DeliveryPreset::reference;
+  if (name=="ffv1-flac") return DeliveryPreset::ffv1_flac;
   if (name=="webm-sdr") return DeliveryPreset::webm_sdr;
+  if (name=="webm-quality") return DeliveryPreset::webm_quality;
   throw Error("unavailable_capability","/preset","unsupported delivery preset: "+name);
 }
 const char *delivery_name(DeliveryPreset preset) {
-  return preset==DeliveryPreset::webm_sdr ? "webm-sdr" : "reference";
+  switch (preset) {
+    case DeliveryPreset::ffv1_flac: return "ffv1-flac";
+    case DeliveryPreset::webm_sdr: return "webm-sdr";
+    case DeliveryPreset::webm_quality: return "webm-quality";
+    default: return "reference";
+  }
+}
+bool webm_delivery(DeliveryPreset preset) {
+  return preset==DeliveryPreset::webm_sdr || preset==DeliveryPreset::webm_quality;
+}
+const char *delivery_audio_encoder(DeliveryPreset preset) {
+  if (webm_delivery(preset)) return "libopus";
+  return preset==DeliveryPreset::ffv1_flac ? "flac" : "pcm_f32le";
+}
+DeliveryPreset default_show_delivery() {
+  return available(DeliveryPreset::ffv1_flac) ? DeliveryPreset::ffv1_flac : DeliveryPreset::reference;
+}
+std::int32_t flac_sample(float sample) {
+  if (!std::isfinite(sample) || std::abs(sample)>1)
+    throw Error("output_error","/audio","24-bit FLAC requires finite samples between -1 and 1; adjust the mix or use the reference preset");
+  return std::min(int(std::round(double(sample)*flac_sample_scale)),flac_sample_scale-1);
 }
 void require_delivery(DeliveryPreset preset) {
   if (!available(preset))
     throw Error("unavailable_capability","/preset",std::string(delivery_name(preset))+
-        (preset==DeliveryPreset::webm_sdr ? " requires the WebM muxer, libvpx-vp9 and libopus encoders, and VP9/Opus decoders"
-                                          : " requires Matroska, FFV1 and float32 PCM"));
+        (webm_delivery(preset) ? " requires the WebM muxer, libvpx-vp9 and libopus encoders, and VP9/Opus decoders"
+         : preset==DeliveryPreset::ffv1_flac ? " requires Matroska and FFV1/FLAC encoders and decoders"
+                                           : " requires Matroska, FFV1 and float32 PCM"));
 }
 Json delivery_capabilities() {
-  return Json::Object{
-      {"reference",Json::Object{{"available",available(DeliveryPreset::reference)},{"muxer","matroska"},
-          {"video_encoder","ffv1"},{"audio_encoder","pcm_f32le"}}},
-      {"webm-sdr",Json::Object{{"available",available(DeliveryPreset::webm_sdr)},{"muxer","webm"},
-          {"video_encoder","libvpx-vp9"},{"audio_encoder","libopus"}}},
-      {"show_render",Json::Object{{"available",available(DeliveryPreset::reference)},
-          {"preset","reference"},{"container","matroska"},{"video_encoder","ffv1"},{"audio_encoder","pcm_f32le"}}},
-      {"ffmpeg",av_version_info()}};
+  Json::Object result{{"ffmpeg",av_version_info()}};
+  Json::Array show_presets;
+  for (auto preset:{DeliveryPreset::reference,DeliveryPreset::ffv1_flac,DeliveryPreset::webm_sdr,DeliveryPreset::webm_quality}) {
+    const bool webm=webm_delivery(preset);
+    const bool supported=available(preset);
+    const auto *name=delivery_name(preset);
+    result[name]=Json::Object{{"available",supported},{"muxer",webm ? "webm" : "matroska"},
+        {"video_encoder",webm ? "libvpx-vp9" : "ffv1"},{"audio_encoder",delivery_audio_encoder(preset)}};
+    if (supported) show_presets.emplace_back(name);
+  }
+  const auto preset=default_show_delivery();
+  const auto *name=delivery_name(preset);
+  result["show_render"]=Json::Object{{"available",!show_presets.empty()},
+      {"preset",available(preset) ? Json(name) : Json()},{"presets",std::move(show_presets)},
+      {"container","matroska"},{"video_encoder","ffv1"},{"audio_encoder",delivery_audio_encoder(preset)}};
+  return result;
 }
 int delivery_channels(const Project &project) {
   if (project.sequence || project.audio_channels>0) return project.audio_channels;
@@ -80,35 +112,35 @@ DeliveryVideo validate_delivery(const Project &project,DeliveryPreset preset) {
   require_delivery(preset);
   DeliveryVideo video;
   video.width=project.width; video.height=project.height;
-  if (preset==DeliveryPreset::reference) return video;
+  if (!webm_delivery(preset)) return video;
   if (video.width<2 || video.height<2 || video.width%2 || video.height%2 || video.width>1920 || video.height>1920)
-    throw Error("unavailable_capability","/canvas","webm-sdr requires even dimensions between 2 and 1920");
+    throw Error("unavailable_capability","/canvas","WebM requires even dimensions between 2 and 1920");
   if (Rational(60)<project.cadence || Rational(1)<Rational(project.cadence.den,project.cadence.num))
-    throw Error("unavailable_capability","/cadence","webm-sdr requires a cadence of 1..60 frames per second");
+    throw Error("unavailable_capability","/cadence","WebM requires a cadence of 1..60 frames per second");
   if (Rational(300)<project.finish-project.begin)
-    throw Error("unavailable_capability","/duration","webm-sdr supports up to 300 seconds");
+    throw Error("unavailable_capability","/duration","WebM supports up to 300 seconds");
   const auto duration_denominator=(project.finish-project.begin).den;
   const auto factor=duration_denominator/std::gcd(duration_denominator,project.cadence.num);
   if (project.cadence.den>std::numeric_limits<int>::max() || project.cadence.num>std::numeric_limits<int>::max()/factor)
-    throw Error("unavailable_capability","/cadence","webm-sdr clock exceeds its supported rational precision");
+    throw Error("unavailable_capability","/cadence","WebM clock exceeds its supported rational precision");
   const auto last=project.request(project.output_count()-1);
   if (last.end-last.begin<Rational(1,1000))
     throw Error("unavailable_capability","/duration","final picture interval is shorter than the WebM timestamp precision");
   const auto channels=delivery_channels(project);
   if (channels>2 || (channels && project.sample_rate!=48000))
-    throw Error("unavailable_capability","/audio","webm-sdr requires 48 kHz mono or stereo when audio is present");
+    throw Error("unavailable_capability","/audio","WebM requires 48 kHz mono or stereo when audio is present");
   if (channels && last.end_sample==0)
-    throw Error("unavailable_capability","/audio","webm-sdr requires a nonempty audio sample interval");
+    throw Error("unavailable_capability","/audio","WebM requires a nonempty audio sample interval");
   if (project.audio_stream>=0 && integer(project.source.streams[project.audio_stream].at("sample_rate"))!=48000)
     throw Error("unavailable_capability","/audio","version 1 webm-sdr extraction requires a 48 kHz source");
-  if (!project.sequence) {
+  if (!project.sequence && project.video_stream>=0) {
     const auto &stream=project.source.streams[project.video_stream];
     if (video.width!=integer(stream.at("width")) || video.height!=integer(stream.at("height")))
       throw Error("unavailable_capability","/canvas","version 1 webm-sdr requires the source raster dimensions before display rotation");
     validate_color(stream,video,true,"/assets/0/path");
     const auto *angle=std::get_if<double>(&stream.at("rotation_degrees").value);
     if (!angle || std::abs(*angle/90-std::round(*angle/90))>1e-6)
-      throw Error("unavailable_capability","/canvas","webm-sdr requires a quarter-turn display rotation");
+      throw Error("unavailable_capability","/canvas","WebM requires a quarter-turn display rotation");
     video.rotation=(int(std::round(*angle))%360+360)%360;
     const auto &aspect=stream.at("sample_aspect");
     const int num=integer(aspect.at("num")),den=integer(aspect.at("den"));

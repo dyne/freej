@@ -30,7 +30,7 @@ std::size_t delivery_pixel(const DeliveryVideo &video,int x,int y);
 // A live show supplies an already composited native viewport. The muxer takes
 // one completed tick at a time, with the same sample intervals as a saved edit.
 using DeliveryTick = std::function<freej_engine::CompletedComposition(const freej_engine::CompositionRequest &)>;
-Json render_show_delivery(const Project &project,const std::filesystem::path &output,
+Json render_show_delivery(const Project &project,const std::filesystem::path &output,DeliveryPreset preset,
                           const DeliveryTick &tick,const std::function<void()> &check_inputs,
                           const std::function<bool()> &cancelled);
 

@@ -35,17 +35,24 @@ def rgb_frames(output):
                "-threads", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-")
 
 
-def assert_pcm(output):
+def decoded_pcm(output):
     pcm = array.array("f", run(ffmpeg, "-v", "error", "-i", output, "-vn", "-f", "f32le", "-"))
     if sys.byteorder != "little":
         pcm.byteswap()
+    return pcm
+
+
+def assert_pcm(output, quantized=False):
+    pcm = decoded_pcm(output)
     assert len(pcm) == 13 * rate, len(pcm)
     assert pcm[rate - 1] == base and pcm[rate] == 0.5
     assert pcm[2 * rate - 1] == base and pcm[2 * rate] == -0.5
     for sample in (499199, 499200, 499201, 555600, 611999, 612000, 612001):
         gain = min(1.0, max(0.0, (612000 - sample) / (612000 - 499200)))
-        assert abs(pcm[sample] - base * gain) < 1e-8, (sample, pcm[sample])
+        tolerance = 2 ** -24 + 1e-8 if quantized else 1e-8
+        assert abs(pcm[sample] - base * gain) < tolerance, (sample, pcm[sample])
     assert not any(pcm[612000:])
+    return pcm
 
 
 with tempfile.TemporaryDirectory(prefix="freej-show-delivery-", dir=Path.cwd()) as temp:
@@ -92,6 +99,41 @@ with tempfile.TemporaryDirectory(prefix="freej-show-delivery-", dir=Path.cwd()) 
         pixels = [decoded[i * frame_size:(i + 1) * frame_size] for i in range(1, 4)]
         assert len(set(pixels)) == 3, "kick, clap and settled pictures must differ"
         assert decoded == expected.read_bytes(), "decoded RGB differs from the live compositor"
+
+    capabilities = edit("capabilities")["delivery"]
+    default = "ffv1-flac" if capabilities["ffv1-flac"]["available"] else "reference"
+    assert capabilities["show_render"]["preset"] == default
+    small = ("render", "--show", fixture, "--size", "320", "180", "--fps", "30",
+             "--duration", "13")
+    for preset in ("webm-quality", "webm-sdr"):
+        if not capabilities[preset]["available"]:
+            continue
+        assert preset in capabilities["show_render"]["presets"]
+        filename = f"{preset}.webm"
+        report = edit(*small, "--preset", preset, "-o", filename)
+        assert (report["preset"], report["container"], report["video_codec"], report["audio_codec"]) == (
+            preset, "webm", "vp9", "opus")
+        streams = json.loads(run(ffprobe, "-v", "error", "-show_streams", "-of", "json", filename))["streams"]
+        assert [stream["codec_name"] for stream in streams] == ["vp9", "opus"]
+        assert report["frames"] == 390 and len(decoded_pcm(filename)) == 13 * rate
+
+    if default == "ffv1-flac":
+        reference = root / "small-reference.mkv"
+        compressed = root / "small-flac.mkv"
+        edit(*small, "--preset", "reference", "-o", reference)
+        report = edit(*small, "-o", compressed)
+        assert (report["preset"], report["video_codec"], report["audio_codec"]) == ("ffv1-flac", "ffv1", "flac")
+        assert compressed.stat().st_size < reference.stat().st_size
+        assert rgb_frames(compressed) == rgb_frames(reference)
+        audio = json.loads(run(ffprobe, "-v", "error", "-select_streams", "a", "-show_streams",
+                               "-of", "json", compressed))["streams"][0]
+        assert audio["codec_name"] == "flac" and audio["bits_per_raw_sample"] == "24"
+        flac = assert_pcm(compressed, quantized=True)
+        floating = assert_pcm(reference)
+        scale = 2 ** 23
+        for stored, sample in zip(flac, floating, strict=True):
+            expected = min(scale - 1, int(sample * scale + (0.5 if sample >= 0 else -0.5))) / scale
+            assert stored == expected, (stored, sample, expected)
 
     legacy = root / "legacy.js"
     legacy.write_text("""
@@ -175,6 +217,19 @@ with tempfile.TemporaryDirectory(prefix="freej-show-delivery-", dir=Path.cwd()) 
     assert edit("render", "sequence.yaml", "--allow-scripts", "-o", "sequence.mkv")["frames"] == 390
     assert_pcm("sequence.mkv")
     assert edit("verify", "sequence.yaml", "sequence.mkv", "--allow-scripts")["ok"]
+    if default == "ffv1-flac":
+        assert edit("render", "sequence.yaml", "--allow-scripts", "--preset", "ffv1-flac",
+                    "-o", "sequence-flac.mkv")["frames"] == 390
+        assert_pcm("sequence-flac.mkv", quantized=True)
+        assert edit("verify", "sequence.yaml", "sequence-flac.mkv", "--allow-scripts")["ok"]
+        project["audio"]["master_gain"] = 16
+        (root / "clipping.yaml").write_text(json.dumps(project))
+        destination = root / "sequence-flac.mkv"
+        published = destination.read_bytes()
+        clipped = edit("render", "clipping.yaml", "--allow-scripts", "--preset", "ffv1-flac",
+                       "-o", destination, ok=False)
+        assert clipped["error"]["field"] == "/audio", clipped
+        assert destination.read_bytes() == published
 
     bad = root / "bad.js"
     bad.write_text('run(0); throw Error("fixture failed after one submitted frame");')

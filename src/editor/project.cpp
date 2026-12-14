@@ -385,7 +385,7 @@ Create and change a project
   Projects and patch files can use YAML (.yaml or .yml) or JSON (.json).
 
 Inspect a project or source
-  freej edit validate PROJECT [--preset reference|webm-sdr] [--json]
+  freej edit validate PROJECT [--preset reference|ffv1-flac|webm-quality|webm-sdr] [--json]
       Prints a short result. Use --json for the full report.
   freej edit probe FILE [--video-stream I --frames START:END] [--json]
   freej edit explain PROJECT --frame N [--layout NAME] [--json]
@@ -408,9 +408,9 @@ Preview an edit
   freej edit frame PROJECT (--time N/D | --frame N) --alpha straight|premultiplied -o FILE [--layout NAME] [--json]
 
 Export and check a delivery
-  freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--preset reference] -o FILE [--json]
+  freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--preset reference|ffv1-flac|webm-quality|webm-sdr] -o FILE [--json]
   freej edit frame --show SHOW.js --size W H --fps FPS --frame N -o FILE [--json]
-  freej edit render PROJECT -o FILE [--layout NAME] [--preset reference|webm-sdr] [--json]
+  freej edit render PROJECT -o FILE [--layout NAME] [--preset reference|ffv1-flac|webm-quality|webm-sdr] [--json]
   freej edit verify PROJECT OUTPUT [--layout NAME] [--target technical|web] [--allow-scripts] [--json]
 
 Audio, captions, layouts and review
@@ -523,7 +523,7 @@ Audio, captions, layouts and review
         if (note_id.empty()) invalid("/id","expected a review note ID");
       }
       else if ((command=="render" || command=="validate") && option=="--preset" && preset_option.empty() && i+1<argc) {
-        preset_option=argv[++i];if (preset_option.empty()) invalid("/preset","expected reference or webm-sdr");
+        preset_option=argv[++i];if (preset_option.empty()) invalid("/preset","expected a delivery preset");
       }
       else if (command=="verify" && option=="--target" && target.empty() && i+1<argc) {
         target=argv[++i];if (target!="technical" && target!="web") invalid("/target","expected technical or web");

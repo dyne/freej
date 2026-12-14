@@ -104,7 +104,8 @@ struct Encoder {
     while ((status=avcodec_receive_packet(context.get(),packet.get()))>=0) {
       // FFV1 can replace a clipped frame duration with nominal cadence.
       // Preserve the evaluator's interval independently of codec defaults.
-      if (!use_codec_timing) {
+      // FLAC emits a final metadata update without an audio payload.
+      if (!use_codec_timing && !(context->codec_id==AV_CODEC_ID_FLAC && packet->size==0)) {
         auto duration=durations.find(packet->pts);
         if (duration==durations.end()) throw Error("output_error","/output","encoder packet has no matching resolved interval");
         packet->duration=duration->second; durations.erase(duration);
@@ -335,10 +336,12 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   if (first<0 || end<=first || p.output_count()<end)
     throw Error("invalid_request","/frames","render interval is outside the project");
   const auto initial=p.request(first),last=p.request(end-1);
-  const bool webm=preset==DeliveryPreset::webm_sdr;
+  const bool webm=webm_delivery(preset);
+  const bool flac=preset==DeliveryPreset::ffv1_flac;
+  const bool quality=preset==DeliveryPreset::webm_quality;
   const auto settings=validate_delivery(p,preset);
   const auto *video_codec=avcodec_find_encoder_by_name(webm ? "libvpx-vp9" : "ffv1");
-  const auto *audio_codec=avcodec_find_encoder_by_name(webm ? "libopus" : "pcm_f32le");
+  const auto *audio_codec=avcodec_find_encoder_by_name(delivery_audio_encoder(preset));
   const char *format_name=webm ? "webm" : "matroska";
   auto final=destination(p,output);
   auto primaries=settings.primaries;
@@ -383,9 +386,10 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   if (!mux.context) throw std::bad_alloc();
   mux.context->flags|=AVFMT_FLAG_BITEXACT;
   Json identity;
+  if (bind_identity || show_tick)
+    checked(av_dict_set(&mux.context->metadata,"FREEJ_DELIVERY_PRESET",delivery_name(preset),0),"tag delivery preset");
   if (bind_identity) {
     identity=delivery_identity(p);
-    checked(av_dict_set(&mux.context->metadata,"FREEJ_DELIVERY_PRESET",delivery_name(preset),0),"tag delivery preset");
     checked(av_dict_set(&mux.context->metadata,"FREEJ_DELIVERY_IDENTITY",identity_digest(identity).c_str(),0),"tag delivery identity");
     checked(av_dict_set(&mux.context->metadata,"FREEJ_DELIVERY_IDENTITY_VERSION","2",0),"tag delivery identity version");
     checked(av_dict_set(&mux.context->metadata,"FREEJ_DELIVERY_VIEW",p.picture_view().dump().c_str(),0),"tag delivery view");
@@ -407,7 +411,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   if (webm) {
     vc->color_primaries=settings.primaries; vc->color_trc=settings.transfer;
     vc->gop_size=120; vc->bit_rate=0;
-    checked(av_opt_set_int(vc->priv_data,"crf",20,0),"set VP9 quality");
+    checked(av_opt_set_int(vc->priv_data,"crf",quality ? 14 : 20,0),"set VP9 quality");
     checked(av_opt_set_int(vc->priv_data,"lag-in-frames",0,0),"disable VP9 lookahead");
     checked(av_opt_set_int(vc->priv_data,"auto-alt-ref",0,0),"disable VP9 alternate references");
     checked(av_opt_set_int(vc->priv_data,"cpu-used",4,0),"set VP9 speed");
@@ -426,8 +430,12 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     auto *ac=sound.context.get();
     ac->time_base={1,p.sample_rate}; ac->sample_rate=p.sample_rate; ac->sample_fmt=AV_SAMPLE_FMT_FLT;
     av_channel_layout_default(&ac->ch_layout,channels);
+    if (flac) {
+      ac->sample_fmt=AV_SAMPLE_FMT_S32;
+      ac->bits_per_raw_sample=flac_sample_bits;
+    }
     if (webm) {
-      ac->bit_rate=channels==1 ? 96000 : 160000;
+      ac->bit_rate=quality ? (channels==1 ? 128000 : 192000) : (channels==1 ? 96000 : 160000);
       checked(av_opt_set(ac->priv_data,"application","audio",0),"set Opus application");
       checked(av_opt_set(ac->priv_data,"frame_duration","20",0),"set Opus packet duration");
       sound.use_codec_timing=true;
@@ -467,13 +475,22 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   std::int64_t next_sample=initial.first_sample;
   std::int64_t written_samples=0;
   std::vector<float> pending_audio;
-  const int packet_samples=webm && has_audio ? sound.context->frame_size : 4096;
+  const bool buffer_audio=webm || flac;
+  const int packet_samples=buffer_audio && has_audio ? sound.context->frame_size : 4096;
+  if (packet_samples<=0) throw Error("unavailable_capability","/audio","delivery encoder has no fixed sample block size");
   auto write_pcm=[&](const float *samples,int count) {
-    pcm->format=AV_SAMPLE_FMT_FLT; pcm->sample_rate=p.sample_rate;
+    pcm->format=sound.context->sample_fmt; pcm->sample_rate=p.sample_rate;
     checked(av_channel_layout_copy(&pcm->ch_layout,&sound.context->ch_layout),"copy channel layout");
     pcm->nb_samples=count;
     checked(av_frame_get_buffer(pcm.get(),0),"allocate PCM");
-    std::copy_n(samples,std::size_t(count)*channels,reinterpret_cast<float *>(pcm->data[0]));
+    const auto sample_count=std::size_t(count)*channels;
+    if (flac) {
+      // FFmpeg takes signed 24-bit values left-aligned in 32-bit words.
+      auto *integer=reinterpret_cast<std::int32_t *>(pcm->data[0]);
+      std::transform(samples,samples+sample_count,integer,[](float sample) {
+        return flac_sample(sample)*(1<<(32-flac_sample_bits));
+      });
+    } else std::copy_n(samples,sample_count,reinterpret_cast<float *>(pcm->data[0]));
     pcm->pts=written_samples; pcm->duration=count;
     sound.write(mux.context,pcm.get());
     written_samples+=count; av_frame_unref(pcm.get());
@@ -487,7 +504,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
       cancellation(cancelled);
       const auto *samples=tick.audio.samples.data()+(next_sample-tick.request.first_sample)*channels;
       const int count=int(std::min<std::int64_t>(packet_samples-pending_audio.size()/channels,target-next_sample));
-      if (webm) {
+      if (buffer_audio) {
         pending_audio.insert(pending_audio.end(),samples,samples+std::size_t(count)*channels);
         if (pending_audio.size()==std::size_t(packet_samples)*channels) {
           write_pcm(pending_audio.data(),packet_samples);
@@ -564,7 +581,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   Json result=Json::Object{{"ok",true},{"version",p.sequence ? 2 : 1},{"output",final.string()},
       {"scheduler",show_tick ? "show" : "timeline"},
       {"container",format_name},{"video_codec",webm ? "vp9" : "ffv1"},{"pixel_format",webm ? "yuv420p" : "bgr0"},
-      {"audio_codec",has_audio ? Json(webm ? "opus" : "pcm_f32le") : Json()},
+      {"audio_codec",has_audio ? Json(webm ? "opus" : delivery_audio_encoder(preset)) : Json()},
       {"frames",end-first},{"samples",has_audio ? Json(last.end_sample-initial.first_sample) : Json(0)},
       {"first_frame",first},{"end_frame",end},{"first_sample",initial.first_sample},{"end_sample",last.end_sample},
       {"duration",(last.end-initial.begin).json()},{"timestamp_quantum",Rational(1,1000).json()},
@@ -580,10 +597,10 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   return result;
 }
 
-Json render_show_delivery(const Project &project,const std::filesystem::path &output,
+Json render_show_delivery(const Project &project,const std::filesystem::path &output,DeliveryPreset preset,
                           const DeliveryTick &tick,const std::function<void()> &check_inputs,
                           const std::function<bool()> &cancelled) {
-  return encode_range(project,output,0,project.output_count(),cancelled,DeliveryPreset::reference,false,tick,check_inputs);
+  return encode_range(project,output,0,project.output_count(),cancelled,preset,false,tick,check_inputs);
 }
 
 Json render(const Project &p,const std::filesystem::path &output,const std::function<bool()> &cancelled) {
