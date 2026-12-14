@@ -780,7 +780,7 @@ endforeach()
 
 # These tests measure wall-clock deadlines or the cadence of real playback.
 foreach(timing_test IN ITEMS windows-show edit-play-audio-output edit-play-audio-transport
-        edit-play-startup edit-play-startup-continuity edit-preparation-deadline)
+        edit-play-startup edit-play-startup-continuity edit-preparation-deadline edit-show-delivery)
     if(TEST ${timing_test})
         set_tests_properties(${timing_test} PROPERTIES RUN_SERIAL TRUE)
     endif()

@@ -18,8 +18,15 @@ if not (ffmpeg and ffprobe):
     print("show delivery parity requires ffmpeg and ffprobe")
     sys.exit(77)
 
+# The system fixture tools use the system FFmpeg libraries. FreeJ and the
+# rehearsal driver still need the compatibility SDK from the test environment.
+media_tools_env = dict(os.environ)
+media_tools_env.pop("LD_LIBRARY_PATH", None)
+
 
 def run(*args, env=None, ok=True):
+    if env is None and args[0] in (ffmpeg, ffprobe):
+        env = media_tools_env
     done = subprocess.run(args, cwd=root, env=env, capture_output=True, timeout=100)
     assert (done.returncode == 0) == ok, (args, done.stdout[-4000:], done.stderr[-4000:])
     return done.stdout
