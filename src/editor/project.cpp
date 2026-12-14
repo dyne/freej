@@ -408,6 +408,8 @@ Preview an edit
   freej edit frame PROJECT (--time N/D | --frame N) --alpha straight|premultiplied -o FILE [--layout NAME] [--json]
 
 Export and check a delivery
+  freej edit render --preset list [--json]
+      Lists presets, installed encoder availability, and the show and project defaults.
   freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--preset reference|ffv1-flac|webm-quality|webm-sdr] -o FILE [--json]
   freej edit frame --show SHOW.js --size W H --fps FPS --frame N -o FILE [--json]
   freej edit render PROJECT -o FILE [--layout NAME] [--preset reference|ffv1-flac|webm-quality|webm-sdr] [--json]
@@ -490,6 +492,16 @@ Audio, captions, layouts and review
         std::vector<char *> pointers;
         for (auto &arg:arguments) pointers.push_back(arg.data());
         return play_command(int(pointers.size()),pointers.data(),true,command_entry);
+      }
+    }
+    if (verb=="render" || verb=="validate") {
+      const int preset_at=verb=="render" && argc>2 && std::string_view(argv[2])=="--show" ? 3 : 2;
+      if (argc>preset_at+1 && std::string_view(argv[preset_at])=="--preset" &&
+          std::string_view(argv[preset_at+1])=="list") {
+        if (argc!=preset_at+2 && !(argc==preset_at+3 && std::string_view(argv[argc-1])=="--json"))
+          invalid("/arguments","expected --preset list [--json]");
+        std::cout<<editor_report_text(delivery_preset_list(),json_requested);
+        return 0;
       }
     }
     if (argc>=3 && (verb=="render" || verb=="frame") && std::string_view(argv[2])=="--show") {
@@ -579,6 +591,10 @@ Audio, captions, layouts and review
         first=argument(value.substr(0,colon),"/frames/start");
         end=argument(value.substr(colon+1),"/frames/end");
       } else invalid("/arguments","unknown or repeated option: "+option);
+    }
+    if (preset_option=="list") {
+      std::cout<<editor_report_text(delivery_preset_list(),json);
+      return 0;
     }
     if (scheduler=="live") throw Error("unavailable_capability","/scheduler","exact preview/render requires timeline scheduler; live output is unavailable");
     if(context_given && around.empty()) invalid("/around","context frames require --around CLIP_ID");

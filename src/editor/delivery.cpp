@@ -104,6 +104,15 @@ Json delivery_capabilities() {
       {"container","matroska"},{"video_encoder","ffv1"},{"audio_encoder",delivery_audio_encoder(preset)}};
   return result;
 }
+Json delivery_preset_list() {
+  auto presets=std::get<Json::Object>(delivery_capabilities().value);
+  const auto show=presets.at("show_render").at("preset");
+  const auto project=available(DeliveryPreset::reference) ? Json(delivery_name(DeliveryPreset::reference)) : Json();
+  presets.erase("show_render");
+  presets.erase("ffmpeg");
+  return Json::Object{{"ok",true},{"defaults",Json::Object{{"show",show},{"project",project}}},
+      {"presets",std::move(presets)}};
+}
 int delivery_channels(const Project &project) {
   if (project.sequence || project.audio_channels>0) return project.audio_channels;
   return project.audio_stream>=0 ? integer(project.source.streams[project.audio_stream].at("channels")) : 0;

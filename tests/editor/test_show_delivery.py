@@ -101,6 +101,17 @@ with tempfile.TemporaryDirectory(prefix="freej-show-delivery-", dir=Path.cwd()) 
         assert decoded == expected.read_bytes(), "decoded RGB differs from the live compositor"
 
     capabilities = edit("capabilities")["delivery"]
+    listed = edit("render", "--preset", "list")
+    assert listed["ok"] and listed["defaults"] == {
+        "show": capabilities["show_render"]["preset"], "project": "reference",
+    }
+    names = {"reference", "ffv1-flac", "webm-quality", "webm-sdr"}
+    assert listed["presets"] == {name: capabilities[name] for name in names}
+    assert edit("render", "--show", "missing.js", "--preset", "list") == listed
+    assert edit("render", "--show", "--preset", "list") == listed
+    assert edit("validate", "missing.yaml", "--preset", "list") == listed
+    assert edit("validate", "--preset", "list") == listed
+    assert b"presets:" in run(freej, "edit", "render", "--preset", "list", env=headless)
     default = "ffv1-flac" if capabilities["ffv1-flac"]["available"] else "reference"
     assert capabilities["show_render"]["preset"] == default
     small = ("render", "--show", fixture, "--size", "320", "180", "--fps", "30",

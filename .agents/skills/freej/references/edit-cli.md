@@ -9,8 +9,8 @@ In the examples below, `freej` means that executable.
 ## Render a JavaScript show
 
 Run the trusted show from its working directory. Supply the intended raster,
-cadence, output duration, and destination. Query `delivery.show_render` in
-`freej edit capabilities --json` for direct export availability.
+cadence, output duration, and destination. Run `freej edit render --preset list`
+to see the available presets and the default for direct renders.
 
 ```sh
 freej edit render --show show.js --size 1920 1080 --fps 30 --duration 13 -o show.mkv

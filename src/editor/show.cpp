@@ -53,13 +53,14 @@ struct ShowOptions {
   int width=0,height=0;
   std::optional<std::int64_t> frame;
   DeliveryPreset preset=default_show_delivery();
+  bool list_presets=false;
 };
 
 ShowOptions show_options(int argc,char **argv) {
-  if (argc<4 || std::string_view(argv[3]).starts_with("-") || !std::filesystem::is_regular_file(argv[3]))
+  if (argc<4 || std::string_view(argv[3]).starts_with("-"))
     invalid("/show","expected a trusted local JavaScript file");
   ShowOptions options;
-  options.script=std::filesystem::canonical(argv[3]);
+  options.script=argv[3];
   const bool still=std::string_view(argv[1])=="frame";
   std::set<std::string_view> seen;
   for (int i=4;i<argc;++i) {
@@ -77,9 +78,16 @@ ShowOptions show_options(int argc,char **argv) {
     } else if (option=="--fps") options.cadence=show_time_argument(value,"/fps");
     else if (option=="--duration" && !still) options.duration=show_time_argument(value,"/duration");
     else if (option=="--frame" && still) options.frame=unsigned_argument(value,"/frame");
-    else if (option=="--preset" && !still && !value.empty()) options.preset=delivery_preset(value);
+    else if (option=="--preset" && !still && !value.empty()) {
+      if (value=="list") options.list_presets=true;
+      else options.preset=delivery_preset(value);
+    }
     else invalid("/arguments","unsupported show option or preset");
   }
+  if (options.list_presets) return options;
+  if (!std::filesystem::is_regular_file(options.script))
+    invalid("/show","expected a trusted local JavaScript file");
+  options.script=std::filesystem::canonical(options.script);
   if (!options.width || options.output.empty() || options.cadence<Rational(1) || Rational(240)<options.cadence)
     invalid("/arguments","show output requires --size W H, --fps (1..240) and -o FILE");
   if (still) {
@@ -317,6 +325,7 @@ freej_engine::FrameLease TimelineShow::frame(std::int64_t index,const std::funct
 
 Json show_command(int argc,char **argv) {
   const auto options=show_options(argc,argv);
+  if (options.list_presets) return delivery_preset_list();
   if (!options.frame) require_delivery(options.preset);
   else if (options.output.extension()!=".png" && options.output.extension()!=".rgba")
     invalid("/output","expected a new .png or .rgba file");

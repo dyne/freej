@@ -26,6 +26,7 @@ DeliveryPreset default_show_delivery();
 std::int32_t flac_sample(float sample);
 void require_delivery(DeliveryPreset preset);
 Json delivery_capabilities();
+Json delivery_preset_list();
 int delivery_channels(const Project &project);
 DeliveryVideo validate_delivery(const Project &project,DeliveryPreset preset);
 Json delivery_identity(const Project &project);
