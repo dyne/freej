@@ -18,10 +18,18 @@ configure_file("${CMAKE_CURRENT_LIST_DIR}/WindowsPortableInstall.cmake.in"
 install(SCRIPT "${PROJECT_BINARY_DIR}/WindowsPortableInstall.cmake")
 
 set(FREEJ_WINDOWS_ARCHIVE_NAME "freej-${PROJECT_VERSION}-windows-x86_64")
-add_custom_target(windows-portable-zip
+set(freej_windows_stage "${PROJECT_BINARY_DIR}/${FREEJ_WINDOWS_ARCHIVE_NAME}")
+add_custom_target(windows-portable-stage
     COMMAND "${CMAKE_COMMAND}" --install "${PROJECT_BINARY_DIR}"
-        --prefix "${PROJECT_BINARY_DIR}/${FREEJ_WINDOWS_ARCHIVE_NAME}"
-    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/windows/portable-package.py"
-        archive --stage "${PROJECT_BINARY_DIR}/${FREEJ_WINDOWS_ARCHIVE_NAME}"
-        --output "${PROJECT_BINARY_DIR}/${FREEJ_WINDOWS_ARCHIVE_NAME}.zip"
+        --config "$<CONFIG>" --prefix "${freej_windows_stage}"
     DEPENDS freej USES_TERMINAL VERBATIM)
+add_custom_target(windows-portable-zip
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/windows/portable-package.py"
+        archive --stage "${freej_windows_stage}"
+        --output "${PROJECT_BINARY_DIR}/${FREEJ_WINDOWS_ARCHIVE_NAME}.zip"
+    DEPENDS windows-portable-stage USES_TERMINAL VERBATIM)
+add_custom_target(win-installer
+    COMMAND pwsh -NoProfile -File "${PROJECT_SOURCE_DIR}/tests/windows/build-installer.ps1"
+        -Script "${PROJECT_BINARY_DIR}/freej-installer.iss"
+        -Stage "${freej_windows_stage}" -Output "${PROJECT_BINARY_DIR}"
+    DEPENDS windows-portable-stage USES_TERMINAL VERBATIM)

@@ -1,0 +1,4 @@
+#pragma once
+
+#cmakedefine RAY_ENABLE_REF_IMPL
+#cmakedefine RAY_ENABLE_SIMD_IMPL

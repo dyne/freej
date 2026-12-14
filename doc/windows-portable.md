@@ -1,6 +1,8 @@
 # FreeJ for Windows x86-64
 
-Extract the entire versioned ZIP. Keep `bin/freej.exe` beside its DLLs.
+Run the versioned Inno Setup installer from the release. Setup installs
+`bin/freej.exe` beside its DLLs for the current Windows user. The release
+Setup is unsigned. The portable ZIP is available as a CI artifact.
 Windows 10/11 x64 supplies the Windows APIs and Universal CRT. No compiler,
 Python, FFmpeg executable or plugin directory is needed to play local inputs.
 `manifest.json` records every packaged file's SHA256; `provenance/runtime.json`
@@ -60,9 +62,9 @@ runtime package includes its supplied license texts when the SDK provides them;
 license identifiers and official source recipes. Exact source archive URLs and
 SHA256 are retained in the engine locks/provenance; patches are included.
 MSYS2 source recipes are linked by exact package identity in `runtime.json`.
-Keep these notices and provenance with redistributed copies. This tested ZIP
-is a runtime artifact; publication and corresponding-source release obligations
-are handled by the project's release process.
+Keep these notices and provenance with redistributed copies. The ZIP and Setup
+carry the same runtime files. Publication and corresponding-source release
+obligations are handled by the project's release process.
 
 Maintainer build/stage commands (native UCRT64 development environment):
 
@@ -71,10 +73,14 @@ cmake --build build-win --parallel 4
 ctest --test-dir build-win --output-on-failure --no-tests=error
 cmake --install build-win --prefix stage-win
 cmake --build build-win --target windows-portable-zip
+cmake --build build-win --target win-installer
 ```
 
-The archive target stages the same `freej` target into
-`build-win/freej-VERSION-windows-x86_64` and creates its ZIP and `.zip.sha256`.
+Both packaging targets stage the same `freej` target into
+`build-win/freej-VERSION-windows-x86_64`. The archive target creates a ZIP
+and its `.zip.sha256`. The installer target uses Inno Setup 6.4.3 to create
+`freej-VERSION-windows-x86_64-setup.exe`. Set `ISCC` to the full compiler
+path if it is installed outside the default location.
 Use a fresh stage after dependency changes: staging rejects stale DLLs.
 
 ## Verify the hosted archive on a physical desktop
@@ -84,9 +90,13 @@ packaging. It verifies an exact cache match for the locked SpiderMonkey and
 frei0r stages or builds them from source. Successful runs on `master` can seed
 the stage cache. Nightly and manual runs rebuild both stages from source.
 A fresh runner downloads the exact artifact IDs and tests the extracted
-executable with a Windows-only PATH. Linux checks this workflow policy and
-runs its full compatibility suite on pushes, release builds, and nightly runs.
-Routine pull requests defer the two CTest cases labeled `nightly`.
+executable with a Windows-only PATH. It also checks the Setup digest,
+installs into a path with spaces and Unicode, compares installed payload hashes
+with the tested ZIP, exercises playback, and uninstalls. The release workflow
+publishes that exact Setup file with its checksum. On Linux, PRs
+and nightly runs cover shared-library compatibility. Release candidates run
+the full CTest suite against the static musl executable in the release archive.
+Routine pull requests defer the two compatibility CTest cases labeled `nightly`.
 The workflows produce test artifacts for verification.
 
 The producer summary records the versioned ZIP SHA256, GitHub artifact ID, outer

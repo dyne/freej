@@ -46,6 +46,9 @@ def main():
     driver = Path(sys.argv[2]).resolve()
     ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
     assert ffmpeg and ffprobe, "independent test-only ffmpeg/ffprobe are required"
+    # The musl release SDK enables libswscale CPU acceleration. Keep the
+    # independent system oracle on the same conversion path for exact RGB.
+    video_cpu_flags = [] if sys.argv[3:] == ['musl'] else ["-cpuflags", "0"]
     print(run([ffmpeg, "-version"]).stdout.decode().splitlines()[0])
     with workspace(build) as scratch:
         root = Path(scratch)
@@ -109,7 +112,7 @@ def main():
             return movie
 
         def oracle(movie):
-            decoded = run([ffmpeg, "-v", "error", "-cpuflags", "0", "-noautorotate", "-i", movie, "-map", "0:v:0", "-an",
+            decoded = run([ffmpeg, "-v", "error", *video_cpu_flags, "-noautorotate", "-i", movie, "-map", "0:v:0", "-an",
                            "-sws_flags", "bicubic+bitexact", "-pix_fmt", "rgb24", "-fps_mode", "passthrough",
                            "-f", "rawvideo", "-"]).stdout
             assert len(decoded) % (16 * 16 * 3) == 0

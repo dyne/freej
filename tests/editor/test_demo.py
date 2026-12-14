@@ -176,17 +176,19 @@ def main():
         (evidence/"independent-decoded-identities.json").write_text(json.dumps(comparisons,indent=2)+"\n")
         passed("independent-decoded-reference-and-preview-parity","both revisions and all four A/V windows")
 
+        webm = cold_report["runtime"]["delivery"]["webm-sdr"]["available"]
+        expected_codecs = ("vp9", "opus") if webm else ("ffv1", "pcm_f32le")
         for delivery in cold_report["deliveries"]:
             artifact=cold/delivery["delivery"]
             streams=json.loads(run([ffprobe,"-v","error","-show_entries","stream=codec_name,width,height,sample_rate,channels",
                                     "-of","json",artifact]).stdout)["streams"]
             assert artifact.is_file() and delivery["sha256"]==hashlib.sha256(artifact.read_bytes()).hexdigest()
-            assert tuple(st["codec_name"] for st in streams)==(("vp9","opus") if profile=="compatibility" else ("ffv1","pcm_f32le"))
+            assert tuple(st["codec_name"] for st in streams) == expected_codecs
             assert (streams[0]["width"],streams[0]["height"])==(640,360)
             assert delivery["qa"]["video"]["decoded_frames"]==225 and delivery["qa"]["audio"]["decoded_samples"]==432000
             assert delivery["qa"]["audio"]["stream"]["channels"]==2
             assert delivery["qa"]["ok"]
-            if profile=="compatibility":
+            if webm:
                 independent=run([ffmpeg,"-v","info","-nostdin","-i",artifact,"-vn","-af","ebur128=peak=true","-f","null","-"]).stderr.decode()
                 integrated=float(re.findall(r"^\s*I:\s*([\-\d.]+) LUFS",independent,re.M)[-1])
                 peak=float(re.findall(r"^\s*Peak:\s*([\-\d.]+) dBFS",independent,re.M)[-1])

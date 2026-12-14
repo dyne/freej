@@ -6,4 +6,5 @@ lib/btrack/*.h -text whitespace=-blank-at-eol,-space-before-tab
 lib/btrack/LICENSE.txt -text
 VERSION export-subst
 
-external/Ray/integration.patch whitespace=-blank-at-eol,-space-before-tab
+lib/ray/** -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+lib/lunasvg/** -text whitespace=-blank-at-eol,-space-before-tab

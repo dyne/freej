@@ -1,22 +1,5 @@
 function(freej_add_lunasvg)
-    set(version 3.5.0)
-    set(revision 83c58df8103dc7dca423dfd824992af94d49bed6)
-    set(expected_sha256 37f051e6f95ca53d4d17aebb548eaea14536de87edaf105073260d5e5f6ffd1a)
-    set(vendor_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../lib/lunasvg")
-    set(archive "${vendor_dir}/lunasvg-${version}.tar.gz")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${archive}")
-    file(SHA256 "${archive}" actual_sha256)
-    if(NOT actual_sha256 STREQUAL expected_sha256)
-        message(FATAL_ERROR "LunaSVG ${version} source checksum mismatch: ${archive}")
-    endif()
-
-    set(extracted "${CMAKE_CURRENT_BINARY_DIR}/lunasvg-source/${expected_sha256}")
-    if(NOT EXISTS "${extracted}/complete")
-        file(MAKE_DIRECTORY "${extracted}")
-        file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${extracted}")
-        file(TOUCH "${extracted}/complete")
-    endif()
-    set(source "${extracted}/lunasvg-${revision}")
+    set(source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../lib/lunasvg")
 
     # Keep upstream options scoped here so FreeJ and other dependencies
     # retain their own linkage and configuration.
@@ -35,7 +18,7 @@ function(freej_add_lunasvg)
         COMPONENT lunasvg-notices)
     install(FILES "${source}/plutovg/LICENSE" DESTINATION "${notice_dir}" RENAME PlutoVG-LICENSE
         COMPONENT lunasvg-notices)
-    install(FILES "${source}/plutovg/source/FTL.TXT" "${vendor_dir}/NOTICE"
+    install(FILES "${source}/plutovg/source/FTL.TXT" "${source}/NOTICE"
         DESTINATION "${notice_dir}" COMPONENT lunasvg-notices)
     if(FREEJ_STRICT_STATIC)
         install(TARGETS lunasvg plutovg ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}/freej-sdk")

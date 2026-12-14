@@ -283,21 +283,28 @@ class VersionWorkflow(unittest.TestCase):
         self.assertEqual(build["needs"], "version")
         self.assertEqual(build["uses"], "./.github/workflows/build.yml")
         self.assertEqual(build["with"], {"version": "${{ needs.version.outputs.nextStrict }}"})
+        bump = "contains(fromJSON('[\"patch\",\"minor\",\"major\"]'), needs.version.outputs.bump)"
+        master_push = "github.event_name == 'push' && github.ref == 'refs/heads/master'"
+        self.assertEqual(build["if"], master_push + " && " + bump)
+        self.assertEqual(workflow["jobs"]["windows"], {
+            "if": master_push + " && !" + bump,
+            "needs": "version",
+            "uses": "./.github/workflows/windows-build.yml",
+            "with": {"version": ""},
+        })
         publish = workflow["jobs"]["publish"]
         self.assertEqual(set(publish["needs"]), {"version", "build"})
         self.assertNotIn("if", publish)
-        self.assertEqual(build["if"], "github.event_name == 'push' && github.ref == 'refs/heads/master'"
-                         " && contains(fromJSON('[\"patch\",\"minor\",\"major\"]'), needs.version.outputs.bump)")
         self.assertEqual(publish["permissions"], {"contents": "write"})
         self.assertEqual(native["on"]["push"], {"tags-ignore": ["mozjs-sdk-*"]})
         # A docs-only PR must also skip the release build when it lands on master.
         ignored = native["on"]["pull_request"]["paths-ignore"]
         self.assertIn("website/**", ignored)
         self.assertEqual(workflow["on"]["push"]["paths-ignore"], ignored)
-        self.assertEqual(set(native["jobs"]), {"release-tests", "compatibility", "musl", "wasm-frame-probe"})
+        self.assertEqual(set(native["jobs"]), {"release-tests", "compatibility", "musl", "windows", "wasm-frame-probe"})
         compatibility = native["jobs"]["compatibility"]
         self.assertNotIn("needs", compatibility)
-        self.assertNotIn("if", compatibility)
+        self.assertEqual(compatibility["if"], "inputs.version == ''")
         self.assertEqual(compatibility["env"]["FREEJ_CI_TEST_SUITE"], "full")
         self.assertEqual(compatibility["env"]["CTEST_PARALLEL_LEVEL"], "2")
         self.assertIn("schedule", native["on"])
@@ -321,13 +328,28 @@ class VersionWorkflow(unittest.TestCase):
         self.assertEqual(bootstrap['if'], "steps.engine.outputs.bootstrap == 'true'")
         self.assertIn('tests/mozjs_sdk.py unpack', bootstrap['run'])
         self.assertEqual(musl["env"]["FREEJ_BUILD_VERSION"], "${{ inputs.version || '0.0.0' }}")
+        self.assertEqual(musl["env"]["FREEJ_MUSL_BUILD_TESTING"], "${{ inputs.version != '' && 'ON' || 'OFF' }}")
+        full_suite, = [step for step in musl["steps"] if 'ctest --test-dir /tmp/freej-musl' in step.get("run", "")]
+        self.assertEqual(full_suite["if"], "inputs.version != ''")
+        self.assertIn("--no-tests=error", full_suite["run"])
         package, = [step for step in musl["steps"] if step.get("name") == "Package the tested musl runtime"]
         self.assertEqual(package["if"], "env.FREEJ_BUILD_VERSION != ''")
+        self.assertIn('cmp /tmp/freej-musl/src/freej "$stage/bin/freej"', package["run"])
         self.assertIn('tests/test-static-runtime.py', package["run"])
         upload, = [step for step in musl["steps"] if step.get("with", {}).get("name") == "release-musl"]
         self.assertEqual(upload["if"], "inputs.version != ''")
-        download, = [step for step in publish["steps"] if step.get("uses", "").startswith("actions/download-artifact@")]
-        self.assertEqual(download["with"], {"name": "release-musl", "path": "${{ runner.temp }}/packages"})
+        self.assertLess(musl["steps"].index(full_suite), musl["steps"].index(package))
+        self.assertLess(musl["steps"].index(package), musl["steps"].index(upload))
+        self.assertEqual(native["jobs"]["windows"], {
+            "if": master_push,
+            "uses": "./.github/workflows/windows-build.yml",
+            "with": {"version": "${{ inputs.version }}"},
+        })
+        downloads = [step["with"] for step in publish["steps"] if step.get("uses", "").startswith("actions/download-artifact@")]
+        self.assertEqual(downloads, [
+            {"name": asset, "path": "${{ runner.temp }}/packages"}
+            for asset in ["release-musl", "release-windows"]
+        ])
 
         producer = load_yaml(SOURCE / '.github/workflows/mozjs-sdk.yml')
         self.assertEqual(set(producer['on']), {'schedule', 'workflow_dispatch'})

@@ -22,6 +22,8 @@ Pinned reference (2026-12-05): direct SDL_ttf 3.2.2 rendering of
 produces the 600×112 binary PGM (including `P5\n600 112\n255\n` header)
 SHA-256 `352a5b99ecc57702c73278ad65adb36a3c2d660e10eb52674f7132b4b94876cb`.
 The independent `text-oracle.cpp` calls SDL_ttf directly and links no FreeJ
-helpers. Compatibility and static pinned SDKs were checked separately against
-this reference. `test_text.py` compares normal renderer exports to that alpha
-reference with independent color, placement, rotation, scaling and timing math.
+helpers. The pinned musl SDK's font libraries produce SHA-256
+`0640f88cfa823d6fc4784dd85a2e87f31816b76fb0220546f8552fb958444d30`
+for the same direct-SDL probe. `test_text.py` checks the SDK-specific hash and
+compares normal renderer exports to the resulting alpha reference with
+independent color, placement, rotation, scaling and timing math.
