@@ -71,7 +71,7 @@ def verify_stages(mozjs, frei0r, cache):
 
 
 def cache_values(path):
-    return {m[1]: m[2] for m in re.finditer(r'^([A-Za-z_][A-Za-z0-9_]*):[^=\r\n]*=([^\r\n]*)$', path.read_text(), re.M)}
+    return {m[1]: m[2] for m in re.finditer(r'^([A-Za-z_][A-Za-z0-9_]*):[^=\r\n]*=([^\r\n]*)$', path.read_text(encoding='utf-8'), re.M)}
 
 
 def main():
