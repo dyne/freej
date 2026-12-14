@@ -1,4 +1,4 @@
-"""Verify the exact extracted ZIP with Windows-only PATH and separate media cwd."""
+"""Exercise extracted and installed Windows payloads with a system-only PATH."""
 import argparse
 import base64
 import hashlib
@@ -8,6 +8,10 @@ from pathlib import Path
 import subprocess
 import sys
 import zipfile
+
+
+PLAYBACK_MARKER = b'normal eof; primary sound drained'
+MEDIA = ('base é.mkv', 'second 日本.mkv', 'overlay é.png')
 
 
 def sha(path):
@@ -22,6 +26,33 @@ def prepare(root):
         assert hashlib.sha256(data).hexdigest() == item['sha256']
         (root / item['name']).write_bytes(data)
     (root / 'fixtures.json').write_text(json.dumps({item['name']: item['sha256'] for item in fixtures['fixtures']}, indent=2), encoding='utf-8')
+
+
+def runtime_env(work):
+    env = {k:v for k,v in os.environ.items() if not k.startswith(('FREEJ_', 'FREI0R_', 'SDL_'))}
+    env.update(PATH=os.environ['SystemRoot'] + '/System32;' + os.environ['SystemRoot'],
+               SDL_VIDEO_DRIVER='dummy', SDL_AUDIO_DRIVER='dummy',
+               FREI0R_PATH='', FREEJ_PLUGIN_PATH='', HOME=str(work / 'empty home'))
+    Path(env['HOME']).mkdir()
+    return env
+
+
+def run_freej(executable, args, fixtures, env, log, code=0, marker=None):
+    result = subprocess.run([str(executable), *args], cwd=fixtures, env=env, capture_output=True, timeout=25)
+    output = result.stdout + result.stderr
+    log.write_bytes(output)
+    assert result.returncode == code, (log.name, result.returncode, output)
+    assert marker is None or marker in output.lower(), (log.name, output)
+    return result.returncode
+
+
+def smoke_installed(a):
+    work = a.logs.resolve()
+    env = runtime_env(work)
+    executable, fixtures = a.freej.resolve(), a.fixtures.resolve()
+    run_freej(executable, ['-h'], fixtures, env, work / 'help.log', marker=b'usage')
+    run_freej(executable, MEDIA, fixtures, env, work / 'playback.log', marker=PLAYBACK_MARKER)
+    print('Installed FreeJ help and playback passed.')
 
 
 def smoke(a):
@@ -54,29 +85,22 @@ def smoke(a):
         assert manifest['files'] == actual, 'Extracted tree differs from package manifest'
         report['manifest_sha256'] = sha(package / 'manifest.json')
         executable = package / manifest['executable']
-        env = {k:v for k,v in os.environ.items() if not k.startswith(('FREEJ_', 'FREI0R_', 'SDL_'))}
-        env.update(PATH=os.environ['SystemRoot'] + '/System32;' + os.environ['SystemRoot'],
-                   SDL_VIDEO_DRIVER='dummy', SDL_AUDIO_DRIVER='dummy',
-                   FREI0R_PATH='', FREEJ_PLUGIN_PATH='', HOME=str(work / 'empty home'))
-        Path(env['HOME']).mkdir()
+        env = runtime_env(work)
         fixtures = a.fixtures.resolve()
         expected = json.loads((fixtures / 'fixtures.json').read_text(encoding='utf-8'))
         assert expected == {item['name']: item['sha256'] for item in json.loads(Path(__file__).with_name('show-fixtures.json').read_text(encoding='utf-8'))['fixtures']}
         for name, digest in expected.items():
             assert sha(fixtures / name) == digest
         report.update(path=env['PATH'], fixture_cwd=str(fixtures), executable=str(executable), fixtures=expected)
-        def run(name, args, code=0, marker=None, timeout=25):
-            result = subprocess.run([str(executable), *args], cwd=fixtures, env=env, capture_output=True, timeout=timeout)
-            (work / (name + '.log')).write_bytes(result.stdout + result.stderr)
-            assert result.returncode == code, (name, result.returncode, result.stderr)
-            assert marker is None or marker in (result.stdout + result.stderr).lower(), (name, result.stderr)
-            report['cases'].append(dict(case=name, exit=result.returncode))
+        def run(name, args, code=0, marker=None):
+            exit_code = run_freej(executable, args, fixtures, env, work / (name + '.log'), code, marker)
+            report['cases'].append(dict(case=name, exit=exit_code))
             save()
         run('help', ['-h'], marker=b'usage')
-        base, second, overlay = 'base é.mkv', 'second 日本.mkv', 'overlay é.png'
+        base, second, overlay = MEDIA
         for name, args in [('base', [base]), ('two-movies', [base, second]),
                            ('base-png', [base, overlay]), ('two-movies-png', [base, second, overlay])]:
-            run(name, args, marker=b'normal eof; primary sound drained')
+            run(name, args, marker=PLAYBACK_MARKER)
         run('missing-file', ['missing movie.mkv'], 1, b'missing movie.mkv')
         run('unsupported-option', ['--unsupported-option'], 1)
         run('missing-script', ['-j', 'missing-show.js'], 1, b'missing-show.js')
@@ -114,8 +138,17 @@ def main():
     test.add_argument('--artifact-id')
     test.add_argument('--artifact-digest', help='GitHub outer artifact digest, distinct from the inner ZIP SHA256')
     test.add_argument('--artifact-url')
+    installed = commands.add_parser('test-installed')
+    installed.add_argument('--freej', type=Path, required=True)
+    installed.add_argument('--fixtures', type=Path, required=True)
+    installed.add_argument('--logs', type=Path, required=True)
     args = parser.parse_args()
-    prepare(args.output) if args.command == 'prepare-fixtures' else smoke(args)
+    if args.command == 'prepare-fixtures':
+        prepare(args.output)
+    elif args.command == 'test':
+        smoke(args)
+    else:
+        smoke_installed(args)
 
 
 if __name__ == '__main__':

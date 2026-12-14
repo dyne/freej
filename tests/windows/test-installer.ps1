@@ -52,27 +52,8 @@ try {
     if ((Get-FileHash -LiteralPath $binary).Hash -ne $deliveryInfo.executable_sha256) {
         throw 'Setup installed a different executable from the full Windows CTest suite.'
     }
-    $originalPath = $env:PATH
-    try {
-        $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
-        $env:SDL_VIDEO_DRIVER = 'dummy'
-        $env:SDL_AUDIO_DRIVER = 'dummy'
-        Push-Location -LiteralPath $fixturesPath
-        try {
-            & $binary -h *> "$logs/help.log"
-            if (-not (Select-String -Quiet -Pattern 'usage' -LiteralPath "$logs/help.log")) {
-                throw 'Expected the installed FreeJ executable to print usage.'
-            }
-            & $binary 'base é.mkv' 'second 日本.mkv' 'overlay é.png' *> "$logs/playback.log"
-            if (-not (Select-String -Quiet -SimpleMatch 'normal eof; primary sound drained' -LiteralPath "$logs/playback.log")) {
-                throw 'Installed FreeJ did not finish playback and drain the primary audio.'
-            }
-        } finally {
-            Pop-Location
-        }
-    } finally {
-        $env:PATH = $originalPath
-    }
+    python (Join-Path $PSScriptRoot 'portable-smoke.py') test-installed `
+        --freej $binary --fixtures $fixturesPath --logs $logs
 } finally {
     Invoke-SetupProcess $uninstaller[0].FullName "$silent /LOG=`"$logs/uninstall.log`""
 }
