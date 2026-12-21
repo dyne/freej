@@ -49,7 +49,7 @@ Maintainer: Dyne.org Foundation <info@dyne.org>
 Section: video
 Priority: optional
 Depends: ffmpeg, ${dependencies#shlibs:Depends=}
-Recommends: frei0r-plugins, libgl1-mesa-dri, libvulkan1, mesa-vulkan-drivers
+Recommends: frei0r-plugins, libgl1, libegl1, libgl1-mesa-dri, libvulkan1, mesa-vulkan-drivers
 Description: FreeJ video mixer and live visual performance tool
  FreeJ combines video, images and effects and runs JavaScript shows.
 EOF
