@@ -301,7 +301,13 @@ class VersionWorkflow(unittest.TestCase):
         ignored = native["on"]["pull_request"]["paths-ignore"]
         self.assertIn("website/**", ignored)
         self.assertEqual(workflow["on"]["push"]["paths-ignore"], ignored)
-        self.assertEqual(set(native["jobs"]), {"release-tests", "compatibility", "musl", "windows", "wasm-frame-probe"})
+        self.assertEqual(set(native["jobs"]), {
+            "release-tests", "compatibility", "musl", "windows", "wasm-frame-probe", "ubuntu-dynamic",
+        })
+        self.assertEqual(native["jobs"]["ubuntu-dynamic"], {
+            "uses": "./.github/workflows/ubuntu-dynamic.yml",
+            "with": {"version": "${{ inputs.version || '' }}"},
+        })
         compatibility = native["jobs"]["compatibility"]
         self.assertNotIn("needs", compatibility)
         self.assertEqual(compatibility["if"], "inputs.version == ''")
@@ -346,10 +352,15 @@ class VersionWorkflow(unittest.TestCase):
             "with": {"version": "${{ inputs.version }}"},
         })
         downloads = [step["with"] for step in publish["steps"] if step.get("uses", "").startswith("actions/download-artifact@")]
-        self.assertEqual(downloads, [
+        self.assertEqual(downloads[:2], [
             {"name": asset, "path": "${{ runner.temp }}/packages"}
             for asset in ["release-musl", "release-windows"]
         ])
+        self.assertEqual(downloads[2:], [{
+            "pattern": "release-ubuntu-dynamic-*",
+            "merge-multiple": "true",
+            "path": "${{ runner.temp }}/packages",
+        }])
 
         producer = load_yaml(SOURCE / '.github/workflows/mozjs-sdk.yml')
         self.assertEqual(set(producer['on']), {'schedule', 'workflow_dispatch'})
