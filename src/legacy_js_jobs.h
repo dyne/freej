@@ -3,6 +3,9 @@
 #include <js/CallAndConstruct.h>
 #include <js/GlobalObject.h>
 #include <js/Promise.h>
+#include <js-config.h>
+#include <algorithm>
+#include <chrono>
 #include <list>
 #include <mutex>
 
@@ -10,6 +13,17 @@
 // the embedding. Keep them rooted until the owning script thread runs them.
 class LegacyJsJobs final : public JS::JobQueue {
   using Jobs = std::list<JS::PersistentRootedObject>;
+  using Clock = std::chrono::steady_clock;
+#if MOZJS_MAJOR_VERSION >= 140
+  using DispatchTask = js::UniquePtr<JS::Dispatchable>;
+#else
+  using DispatchTask = JS::Dispatchable *;
+#endif
+
+  struct ScheduledDispatch {
+    DispatchTask task;
+    Clock::time_point ready;
+  };
 
   class Saved final : public SavedJobQueue {
   public:
@@ -25,32 +39,41 @@ public:
   void install(JSContext *cx) {
     JS_SetContextPrivate(cx, this);
     JS::SetJobQueue(cx, this);
+#if MOZJS_MAJOR_VERSION >= 140
+    JS::InitDispatchsToEventLoop(cx, dispatch, delayed_dispatch, this);
+#else
     JS::InitDispatchToEventLoop(cx, dispatch, this);
+#endif
   }
 
   void shutdown(JSContext *cx) {
-    std::list<JS::Dispatchable *> pending;
+    std::list<ScheduledDispatch> pending;
     {
       std::lock_guard lock(mutex_);
       closing_ = true;
       pending.splice(pending.end(), dispatches_);
     }
-    for (auto *task : pending)
-      task->run(cx, JS::Dispatchable::ShuttingDown);
+    for (auto &entry : pending)
+      run_task(cx, std::move(entry.task), JS::Dispatchable::ShuttingDown);
     JS::ShutdownAsyncTasks(cx);
     jobs_.clear();
   }
 
   void run_dispatch(JSContext *cx) {
-    JS::Dispatchable *task;
+    DispatchTask task;
     {
       std::lock_guard lock(mutex_);
       if (dispatches_.empty())
         return;
-      task = dispatches_.front();
-      dispatches_.pop_front();
+      const auto now = Clock::now();
+      auto ready = std::find_if(dispatches_.begin(), dispatches_.end(),
+                                [now](const auto &entry) { return entry.ready <= now; });
+      if (ready == dispatches_.end())
+        return;
+      task = std::move(ready->task);
+      dispatches_.erase(ready);
     }
-    task->run(cx, JS::Dispatchable::NotShuttingDown);
+    run_task(cx, std::move(task), JS::Dispatchable::NotShuttingDown);
   }
 
   bool dequeue(JS::MutableHandleObject job) {
@@ -67,9 +90,20 @@ public:
   }
 
 private:
+#if MOZJS_MAJOR_VERSION >= 140
+  bool getHostDefinedData(JSContext *, JS::MutableHandleObject data) const override {
+    data.set(nullptr);
+    return true;
+  }
+
+#else
   JSObject *getIncumbentGlobal(JSContext *cx) override {
     return JS::CurrentGlobalOrNull(cx);
   }
+#endif
+#if MOZJS_MAJOR_VERSION >= 128
+  bool isDrainingStopped() const override { return false; }
+#endif
 
   bool enqueuePromiseJob(JSContext *cx, JS::HandleObject, JS::HandleObject job,
                          JS::HandleObject, JS::HandleObject) override {
@@ -101,22 +135,47 @@ private:
     return queue;
   }
 
-  static bool dispatch(void *closure, JS::Dispatchable *task) {
-    auto &queue = *static_cast<LegacyJsJobs *>(closure);
-    std::lock_guard lock(queue.mutex_);
-    if (queue.closing_)
-      return false;
-    try {
-      queue.dispatches_.push_back(task);
-      return true;
-    } catch (const std::bad_alloc &) {
-      queue.closing_ = true;
-      return false;
+  bool enqueue_dispatch(DispatchTask &task, Clock::time_point ready) {
+    std::lock_guard lock(mutex_);
+    if (!closing_) {
+      try {
+        dispatches_.emplace_back(std::move(task), ready);
+        return true;
+      } catch (const std::bad_alloc &) {
+        closing_ = true;
+      }
     }
+    return false;
   }
+
+#if MOZJS_MAJOR_VERSION >= 140
+  static bool delayed_dispatch(void *closure, DispatchTask &&task, uint32_t delay) {
+    auto &queue = *static_cast<LegacyJsJobs *>(closure);
+    if (queue.enqueue_dispatch(task, Clock::now() + std::chrono::milliseconds(delay)))
+      return true;
+    JS::Dispatchable::ReleaseFailedTask(std::move(task));
+    return false;
+  }
+
+  static bool dispatch(void *closure, DispatchTask &&task) {
+    return delayed_dispatch(closure, std::move(task), 0);
+  }
+
+  static void run_task(JSContext *cx, DispatchTask &&task, JS::Dispatchable::MaybeShuttingDown state) {
+    JS::Dispatchable::Run(cx, std::move(task), state);
+  }
+#else
+  static bool dispatch(void *closure, DispatchTask task) {
+    return static_cast<LegacyJsJobs *>(closure)->enqueue_dispatch(task, {});
+  }
+
+  static void run_task(JSContext *cx, DispatchTask task, JS::Dispatchable::MaybeShuttingDown state) {
+    task->run(cx, state);
+  }
+#endif
 
   Jobs jobs_;
   std::mutex mutex_;
-  std::list<JS::Dispatchable *> dispatches_;
+  std::list<ScheduledDispatch> dispatches_;
   bool closing_ = false;
 };
