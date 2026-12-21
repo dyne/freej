@@ -164,7 +164,7 @@ and SDL3_ttf from pkg-config. The required versions are 3.4.20, 3.4.8 and
 because Ubuntu 24.04 lacks SDL3 at these versions.
 
 The Ubuntu SDL archives retain runtime loading for Wayland, KMS/DRM,
-PipeWire, OpenGL and the Vulkan loader. FreeJ's `-g` option selects its
+PipeWire, OpenGL and the Vulkan loader. FreeJ's `-S sdlgl` option selects its
 experimental OpenGL viewport. FreeJ's mixer still composites on the CPU.
 The installed-package test verifies SDL can load Vulkan at runtime.
 
