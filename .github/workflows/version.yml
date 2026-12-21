@@ -115,6 +115,11 @@ jobs:
         with:
           name: release-windows
           path: ${{ runner.temp }}/packages
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: release-ubuntu-dynamic-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/packages
       - name: Publish the verified Linux and Windows packages and release notes
         env:
           GH_TOKEN: ${{ github.token }}

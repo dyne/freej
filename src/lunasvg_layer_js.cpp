@@ -222,6 +222,17 @@ bool svg_attribute_value(JSContext *cx, JS::HandleValue value, std::string &text
 
 enum class Attribute { Has, Get, Supports, Set };
 
+bool is_plain_object([[maybe_unused]] JSContext *cx, JSObject *object) {
+#ifdef FREEJ_USE_SYSTEM_MOZJS
+    // Older SpiderMonkey releases expose the Object class via its prototype.
+    JS::RootedObject prototype(cx);
+    return JS_GetClassPrototype(cx, JSProto_Object, &prototype) && prototype &&
+           JS::GetClass(object) == JS::GetClass(prototype);
+#else
+    return JS::IsPlainObject(object);
+#endif
+}
+
 template<Attribute operation>
 bool node_attribute(JSContext *cx, const JS::CallArgs &args) {
     if (args.length() < (operation == Attribute::Set ? 2u : 1u))
@@ -261,7 +272,7 @@ bool node_attribute(JSContext *cx, const JS::CallArgs &args) {
 }
 
 bool node_attributes(JSContext *cx, const JS::CallArgs &args) {
-    if (!args.length() || !args[0].isObject() || !JS::IsPlainObject(&args[0].toObject()))
+    if (!args.length() || !args[0].isObject() || !is_plain_object(cx, &args[0].toObject()))
         JS_ERROR("expected a plain SVG attribute map");
     JS::RootedObject map(cx, &args[0].toObject());
     JS::RootedIdVector keys(cx);
@@ -358,7 +369,7 @@ bool return_matrix(JSContext *cx, JS::MutableHandleValue value, const Document::
 }
 
 bool read_matrix(JSContext *cx, JS::HandleValue value, Document::Matrix &matrix) {
-    if (!value.isObject() || !JS::IsPlainObject(&value.toObject()))
+    if (!value.isObject() || !is_plain_object(cx, &value.toObject()))
         JS_ERROR("expected an SVG matrix object");
     JS::RootedObject object(cx, &value.toObject());
     JS::RootedValue coefficient(cx);

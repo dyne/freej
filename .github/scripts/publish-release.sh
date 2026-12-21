@@ -26,6 +26,14 @@ fi
 linux_asset=freej-linux-amd64-static.tar.gz
 windows_setup="freej-$version-windows-x86_64-setup.exe"
 assets=("$linux_asset" "$windows_setup")
+for arch in amd64 arm64; do
+    asset="freej-ubuntu-24.04-$arch-dynamic.deb"
+    [[ $(dpkg-deb -f "$packages/$asset" Package) == freej ]]
+    [[ $(dpkg-deb -f "$packages/$asset" Architecture) == "$arch" ]]
+    [[ $(dpkg-deb -f "$packages/$asset" Version) == "$version" ]]
+    (cd "$packages" && sha256sum -- "$asset" | cmp - "$asset.sha256")
+    assets+=("$asset")
+done
 static_version=$(tar -xOzf "$packages/$linux_asset" freej/VERSION)
 [[ $static_version == "$version" ]]
 (
@@ -55,6 +63,7 @@ notes=$(mktemp)
     printf '\n</details>\n\n## Downloads\n\n'
     echo "The Linux amd64 static musl package uses built-in frei0r effects and extracts into freej/, with the release version in freej/VERSION."
     echo "BlenderLayer uses the Ray CPU renderer in this package. The Blender playback example is in freej/examples/javascript/blender-playback/."
+    echo "Ubuntu 24.04 amd64 and arm64 users can install the matching dynamic .deb with sudo apt install ./freej-ubuntu-24.04-ARCH-dynamic.deb. It uses Ubuntu's shared libraries and includes SDL3 with runtime driver loading."
     echo "On Windows x64, run the Inno Setup installer. It includes bin/freej.exe, its DLLs, and the documentation."
     echo "The Windows installer is unsigned."
     echo "GitHub provides the source archives. SHA256SUMS contains the checksums for the Linux and Windows downloads."

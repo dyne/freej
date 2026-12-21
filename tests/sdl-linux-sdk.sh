@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 2 || ! $1 =~ ^(compatibility|static)$ || ($1 == static && $# != 4) || ($1 == compatibility && $# != 2) ]]; then
-    echo 'Usage: sdl-linux-sdk.sh compatibility WORK | static WORK ARCHIVE_USR EXTENSIONS_USR' >&2
+if [[ $# -lt 2 || ! $1 =~ ^(compatibility|ubuntu|static)$ || ($1 == static && $# != 4) || ($1 != static && $# != 2) ]]; then
+    echo 'Usage: sdl-linux-sdk.sh {compatibility|ubuntu} WORK | static WORK ARCHIVE_USR EXTENSIONS_USR' >&2
     exit 2
 fi
 profile=$1
@@ -53,6 +53,22 @@ else
     preset+=("-DCMAKE_PREFIX_PATH=$prefix")
 fi
 
+image_flags=()
+harfbuzz=OFF
+if [[ $profile == ubuntu ]]; then
+    # Archive SDL itself while keeping its runtime platform drivers available.
+    shared=OFF
+    static=ON
+    image_flags=(-DSDLIMAGE_BACKEND_STB=OFF)
+    harfbuzz=ON
+    video=(-DSDL_WAYLAND=ON -DSDL_KMSDRM=ON -DSDL_VULKAN=ON -DSDL_OPENGL=ON
+           -DSDL_OPENGLES=ON -DSDL_LIBUDEV=ON -DSDL_DBUS=ON -DSDL_DEPS_SHARED=ON)
+else
+    video=(-DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF -DSDL_VULKAN=OFF
+           "-DSDL_OPENGL=$shared" "-DSDL_OPENGLES=$shared" -DSDL_DBUS=OFF -DSDL_LIBUDEV=OFF
+           -DSDL_IBUS=OFF -DSDL_HIDAPI=OFF -DSDL_X11_XTEST=OFF -DSDL_FRIBIDI=OFF -DSDL_LIBTHAI=OFF)
+fi
+
 flags=(-DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$prefix" -DCMAKE_INSTALL_LIBDIR=lib
        "-DBUILD_SHARED_LIBS=$shared" -DCMAKE_POSITION_INDEPENDENT_CODE=ON "${preset[@]}")
 if command -v ccache >/dev/null; then
@@ -61,14 +77,12 @@ fi
 
 cmake -S "${sources[0]}" -B "$work/core" "${flags[@]}" "-DSDL_STATIC=$static" "-DSDL_SHARED=$shared" \
     -DSDL_TESTS=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_X11=ON "-DSDL_X11_SHARED=$x11_shared" \
-    -DSDL_WAYLAND=OFF -DSDL_DUMMYVIDEO=ON -DSDL_AUDIO=ON -DSDL_ALSA=ON -DSDL_KMSDRM=OFF -DSDL_VULKAN=OFF \
-    "-DSDL_OPENGL=$shared" "-DSDL_OPENGLES=$shared" -DSDL_DBUS=OFF -DSDL_IBUS=OFF -DSDL_LIBUDEV=OFF \
-    -DSDL_HIDAPI=OFF -DSDL_X11_XTEST=OFF -DSDL_FRIBIDI=OFF -DSDL_LIBTHAI=OFF
+    -DSDL_DUMMYVIDEO=ON -DSDL_AUDIO=ON -DSDL_ALSA=ON "${video[@]}"
 cmake --build "$work/core" --parallel "$jobs"
 cmake --install "$work/core"
 
 cmake -S "${sources[1]}" -B "$work/image" "${flags[@]}" -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=OFF \
-    -DSDLIMAGE_VENDORED=OFF -DSDLIMAGE_STRICT=ON \
+    -DSDLIMAGE_VENDORED=OFF -DSDLIMAGE_STRICT=ON "${image_flags[@]}" \
     -DSDLIMAGE_DEPS_SHARED=OFF -DSDLIMAGE_AVIF=OFF -DSDLIMAGE_JXL=OFF \
     -DSDLIMAGE_PNG=ON -DSDLIMAGE_PNG_LIBPNG=ON -DSDLIMAGE_JPG=ON -DSDLIMAGE_TIF=ON \
     -DSDLIMAGE_WEBP=ON -DSDLIMAGE_TESTS=OFF -DSDLIMAGE_SAMPLES=OFF
@@ -76,6 +90,6 @@ cmake --build "$work/image" --parallel "$jobs"
 cmake --install "$work/image"
 
 cmake -S "${sources[2]}" -B "$work/ttf" "${flags[@]}" -DSDLTTF_VENDORED=OFF \
-    -DSDLTTF_HARFBUZZ=OFF -DSDLTTF_SAMPLES=OFF
+    "-DSDLTTF_HARFBUZZ=$harfbuzz" -DSDLTTF_SAMPLES=OFF
 cmake --build "$work/ttf" --parallel "$jobs"
 cmake --install "$work/ttf"

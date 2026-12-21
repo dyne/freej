@@ -36,7 +36,6 @@
 #include <js/Initialization.h>
 #include <js/Interrupt.h>
 #include <js/SourceText.h>
-#include <js/friend/MicroTask.h>
 #include <mozilla/ScopeExit.h>
 
 
@@ -57,6 +56,13 @@
 
 #include <impl_layers.h>
 #include <linklist.h>
+
+#if defined(FREEJ_USE_SYSTEM_MOZJS) && !__has_include(<js/friend/MicroTask.h>)
+#define FREEJ_LEGACY_JS_JOBS
+#include "legacy_js_jobs.h"
+#else
+#include <js/friend/MicroTask.h>
+#endif
 
 #ifdef WITH_PDF
 #include "pdf_layer_js.h"
@@ -79,17 +85,39 @@ thread_local std::weak_ptr<JSContext> thread_context;
 std::shared_ptr<JSContext> acquire_context() {
   if (auto existing = thread_context.lock())
     return existing;
-  if (!JS_IsInitialized() || strcmp(JS_GetImplementationVersion(), "JavaScript-C" FREEJ_MOZJS_VERSION) != 0)
+  if (!JS_IsInitialized())
     return {};
+#ifndef FREEJ_USE_SYSTEM_MOZJS
+  if (strcmp(JS_GetImplementationVersion(), "JavaScript-C" FREEJ_MOZJS_VERSION) != 0)
+    return {};
+#endif
+#ifdef FREEJ_LEGACY_JS_JOBS
+  auto jobs = std::make_unique<LegacyJsJobs>();
+  auto *job_queue = jobs.get();
+#endif
   JSContext *cx = JS_NewContext(32 * 1024 * 1024);
   if (!cx)
     return {};
   ++physical_contexts;
-  std::shared_ptr<JSContext> result(cx, [](JSContext *context) {
+  std::shared_ptr<JSContext> result(cx, [
+#ifdef FREEJ_LEGACY_JS_JOBS
+    jobs = std::move(jobs)
+#endif
+  ](JSContext *context) {
+#ifdef FREEJ_LEGACY_JS_JOBS
+    if (JS_GetContextPrivate(context))
+      jobs->shutdown(context);
+#endif
     JS_DestroyContext(context);
     --physical_contexts;
   });
-  if (!js::UseInternalJobQueues(cx) || !JS::InitSelfHostedCode(cx) ||
+#ifdef FREEJ_LEGACY_JS_JOBS
+  job_queue->install(cx);
+#else
+  if (!js::UseInternalJobQueues(cx))
+    return {};
+#endif
+  if (!JS::InitSelfHostedCode(cx) ||
       !JS_AddInterruptCallback(cx, js_static_branch_callback))
     return {};
   thread_context = result;
@@ -1024,18 +1052,32 @@ void JsParser::checkpoint() {
   JSContext *cx = physical_.get();
   if (JS::GetCurrentRealmOrNull(cx))
     return;
+#ifdef FREEJ_LEGACY_JS_JOBS
+  auto &jobs = *static_cast<LegacyJsJobs *>(JS_GetContextPrivate(cx));
+#endif
   constexpr unsigned jobs_per_turn = 2;
   for (unsigned i = 0; i < jobs_per_turn; ++i) {
+#ifdef FREEJ_LEGACY_JS_JOBS
+    jobs.run_dispatch(cx);
+    JS::RootedObject job(cx);
+    if (!jobs.dequeue(&job)) break;
+    JS::RootedObject global(cx, JS::GetNonCCWObjectGlobal(job));
+#else
     JS::Rooted<mozilla::Maybe<JS::MicroTask>> job(cx, JS::DequeueNextRegularMicroTask(cx));
     if (job.isNothing()) break;
     if (!job->isJS()) continue;
     JS::RootedObject global(cx, job->asJS().executionGlobal());
+#endif
     if (!global) continue;
     auto *execution = static_cast<JsExecutionContext *>(JS::GetRealmPrivate(JS::GetObjectRealmOrNull(global)));
     if (!execution || execution->retiring_) continue;
     {
       JsRealmScope realm(*execution);
+#ifdef FREEJ_LEGACY_JS_JOBS
+      if (!LegacyJsJobs::run(cx, job))
+#else
       if (!JS::RunJSMicroTask(cx, job))
+#endif
         js_report_exception(cx);
     }
     execution->parser->settle_script_changes();

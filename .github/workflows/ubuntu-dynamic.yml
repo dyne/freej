@@ -1,0 +1,137 @@
+name: Ubuntu 24.04 dynamic packages
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Ubuntu 24.04 dynamic (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      FREEJ_BUILD_VERSION: ${{ inputs.version || '0.0.0' }}
+      FREEJ_CI_JOBS: '4'
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Install Ubuntu development packages
+        run: |
+          test "$(dpkg --print-architecture)" = "$ARCH"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake curl dpkg-dev ffmpeg ninja-build pkg-config python3 \
+            libmozjs-115-dev libavcodec-dev libavformat-dev libavutil-dev \
+            libavfilter-dev libswscale-dev libswresample-dev libpipewire-0.3-dev \
+            libogg-dev libvorbis-dev libtheora-dev libfftw3-dev libsamplerate0-dev \
+            liblo-dev libshout-dev libcairo2-dev libfreetype-dev libfontconfig-dev \
+            libasound2-dev libx11-dev libxss-dev libxext-dev libxrender-dev libxrandr-dev \
+            libxcursor-dev libxi-dev libxinerama-dev libxfixes-dev libxtst-dev libxkbcommon-dev \
+            libgl-dev libegl-dev libgles-dev libglu1-mesa-dev libwayland-dev wayland-protocols \
+            libdrm-dev libgbm-dev libudev-dev libpulse-dev libvulkan-dev libdbus-1-dev \
+            libibus-1.0-dev libfribidi-dev libthai-dev libpng-dev libjpeg-dev libtiff-dev \
+            libwebp-dev libharfbuzz-dev libpoppler-cpp-dev frei0r-plugins
+      - name: Build SDL archives with runtime driver loading
+        run: |
+          tests/sdl-linux-sdk.sh ubuntu "$RUNNER_TEMP/sdl"
+          config="$RUNNER_TEMP/sdl/core/include-config-release/build_config/SDL_build_config.h"
+          for backend in VIDEO_DRIVER_X11 VIDEO_DRIVER_WAYLAND VIDEO_DRIVER_KMSDRM VIDEO_OPENGL VIDEO_VULKAN AUDIO_DRIVER_PIPEWIRE; do
+            grep -Fx "#define SDL_${backend} 1" "$config"
+          done
+          grep -E '^#define SDL_VIDEO_DRIVER_KMSDRM_DYNAMIC "libdrm\.so\.' "$config"
+          grep -E '^#define SDL_VIDEO_DRIVER_WAYLAND_DYNAMIC "libwayland-client\.so\.' "$config"
+      - name: Build and test FreeJ against the Ubuntu libraries
+        run: |
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/sdl/sdk/lib/pkgconfig"
+          build="$RUNNER_TEMP/build"
+          cmake -S . -B "$build" -G Ninja \
+            "-DFREEJ_BUILD_VERSION=$FREEJ_BUILD_VERSION" \
+            -DFREEJ_USE_SYSTEM_MOZJS=ON -DFREEJ_SYSTEM_MOZJS_PACKAGE=mozjs-115 \
+            -DFREEJ_USE_SYSTEM_FFMPEG=ON -DFREEJ_FREI0R_BACKEND=DIRECTORY \
+            -DFREEJ_WITH_OPENGL=ON -DFREEJ_WITH_PDF=ON -DFREEJ_SDL3_LINKAGE=STATIC \
+            "-DCMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl/sdk" \
+            -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib/freej
+          cmake --build "$build" --parallel "$FREEJ_CI_JOBS" \
+            --target freej freej-script-test movie-replay-test
+          ctest --test-dir "$build" --output-on-failure --no-tests=error \
+            -R '^(freej-script-(scheduling|show-unload|show-reload|running-stop)|svg-js-(lifetime|animation)|movie-replay-test|windows-show)$'
+      - name: Package the runtime
+        run: |
+          bash .github/scripts/package-ubuntu-dynamic.sh "$FREEJ_BUILD_VERSION" \
+            "$RUNNER_TEMP/build" "$RUNNER_TEMP/sdl/sdk" "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: candidate-ubuntu-dynamic-${{ matrix.arch }}
+          path: ${{ runner.temp }}/freej-ubuntu-24.04-${{ matrix.arch }}-dynamic.deb
+          if-no-files-found: error
+          overwrite: true
+
+  installed:
+    name: Install and test Ubuntu 24.04 dynamic (${{ matrix.arch }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: candidate-ubuntu-dynamic-${{ matrix.arch }}
+          path: ${{ runner.temp }}/package
+      - name: Install with APT and run the installed show
+        run: |
+          cd "$RUNNER_TEMP/package"
+          asset="freej-ubuntu-24.04-$ARCH-dynamic.deb"
+          test "$(dpkg-deb -f "$asset" Architecture)" = "$(dpkg --print-architecture)"
+          apt-get update
+          apt-get install -y --no-install-recommends "./$asset" python3 frei0r-plugins \
+            xvfb xauth libvulkan1 mesa-vulkan-drivers
+          ldd /usr/bin/freej | tee installed-ldd.txt
+          if grep -E 'not found|libSDL3.*\.so' installed-ldd.txt; then exit 1; fi
+          for library in mozjs-115 avcodec avformat avfilter fftw3 pipewire-0.3 OpenGL; do
+            grep -E "lib${library}\.so[^ ]* => /(usr/)?lib/[^ ]+-linux-gnu/" installed-ldd.txt
+          done
+          python3 "$GITHUB_WORKSPACE/tests/windows/show.py" --freej /usr/bin/freej \
+            --platform linux --backend DIRECTORY --ffmpeg /usr/bin/ffmpeg \
+            --scratch "$RUNNER_TEMP/installed-show"
+          xvfb-run -a env SDL_VIDEO_DRIVER=x11 python3 "$GITHUB_WORKSPACE/tests/ubuntu-vulkan.py"
+          sha256sum -- "$asset" > "$asset.sha256"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: release-ubuntu-dynamic-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/package/freej-ubuntu-24.04-${{ matrix.arch }}-dynamic.deb
+            ${{ runner.temp }}/package/freej-ubuntu-24.04-${{ matrix.arch }}-dynamic.deb.sha256
+          if-no-files-found: error
+          overwrite: true

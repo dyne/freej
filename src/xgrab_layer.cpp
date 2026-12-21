@@ -25,10 +25,9 @@
 #ifdef WITH_XGRAB
 #include <stdlib.h>
 #include <jutils.h>
-#include <xgrab_layer.h>
-
 #include <callbacks_js.h>
 #include <jsparser_data.h>
+#include <xgrab_layer.h>
 #include <sdl_screen.h>
 #include <SDL3/SDL.h>
 #include "SDL_rotozoom.h"

@@ -86,6 +86,14 @@ JSObject *js_new_wrapper(JSContext *cx, const JSClass *clasp) {
 
 #include "script_values.h"
 
+template <typename Filename>
+static const char *report_filename(const Filename &filename) {
+    if constexpr (requires { filename.c_str(); })
+        return filename.c_str();
+    else
+        return filename;
+}
+
 void js_report_exception(JSContext *cx) {
     if (!JS_IsExceptionPending(cx))
         return;
@@ -96,7 +104,7 @@ void js_report_exception(JSContext *cx) {
     {
         const auto *error = report.report();
         if (error->filename)
-            ::error("script error in %s:%u", error->filename.c_str(), error->lineno);
+            ::error("script error in %s:%u", report_filename(error->filename), error->lineno);
         JS::PrintError(stderr, report, false);
     }
     JS_ClearPendingException(cx);

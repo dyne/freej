@@ -306,8 +306,9 @@ case "$1 $2" in
     'api --method') echo 'Changes by @contributor in #42' ;;
     'release create') test ! -f "$FIXTURE/draft"; touch "$FIXTURE/draft" ;;
     'release upload')
-        [[ $# == 9 && $4 == freej-linux-amd64-static.tar.gz && $5 == freej-2.0.1-windows-x86_64-setup.exe &&
-           $6 == SHA256SUMS && $7 == --clobber && $8 == --repo && $9 == "$GITHUB_REPOSITORY" ]] || exit 1
+        [[ $# == 11 && $4 == freej-linux-amd64-static.tar.gz && $5 == freej-2.0.1-windows-x86_64-setup.exe &&
+           $6 == freej-ubuntu-24.04-amd64-dynamic.deb && $7 == freej-ubuntu-24.04-arm64-dynamic.deb &&
+           $8 == SHA256SUMS && $9 == --clobber && ${10} == --repo && ${11} == "$GITHUB_REPOSITORY" ]] || exit 1
         sha256sum -c SHA256SUMS
         test ! -f "$FIXTURE/fail-upload"
         ;;
@@ -319,6 +320,25 @@ chmod +x bin/gh
 windows_setup=freej-2.0.1-windows-x86_64-setup.exe
 printf 'tested Windows Setup\n' > "packages/$windows_setup"
 (cd packages && sha256sum -- "$windows_setup" > windows-setup.sha256)
+mkdir -p fixture-deb/DEBIAN
+for arch in amd64 arm64; do
+    asset="freej-ubuntu-24.04-$arch-dynamic.deb"
+    printf 'Package: freej\nVersion: 2.0.1\nArchitecture: %s\nMaintainer: Test <test@example.org>\nDescription: fixture\n' \
+        "$arch" > fixture-deb/DEBIAN/control
+    dpkg-deb --root-owner-group --build fixture-deb "packages/$asset"
+    (cd packages && sha256sum -- "$asset" > "$asset.sha256")
+done
+asset=freej-ubuntu-24.04-arm64-dynamic.deb
+mv "packages/$asset" arm64.correct
+cp packages/freej-ubuntu-24.04-amd64-dynamic.deb "packages/$asset"
+if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
+test ! -f draft
+mv arm64.correct "packages/$asset"
+mv "packages/$asset.sha256" arm64.sha256.correct
+echo 'mismatched tested Ubuntu asset' > "packages/$asset.sha256"
+if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
+test ! -f draft
+mv arm64.sha256.correct "packages/$asset.sha256"
 mv "$archive" correct-static.tar.gz
 printf '2.0.2\n' > extracted/freej/VERSION
 tar -C extracted -czf "$archive" freej
@@ -343,9 +363,11 @@ grep -Fq 'fix: preserve frames' notes
 grep -Fq 'Changes by @contributor in #42' notes
 grep -Fq 'static musl package' notes
 grep -Fq 'GitHub provides the source archives' notes
-test "$(wc -l < packages/SHA256SUMS)" -eq 2
+test "$(wc -l < packages/SHA256SUMS)" -eq 4
 grep -Fq '  freej-linux-amd64-static.tar.gz' packages/SHA256SUMS
 grep -Fq "  $windows_setup" packages/SHA256SUMS
+grep -Fq '  freej-ubuntu-24.04-amd64-dynamic.deb' packages/SHA256SUMS
+grep -Fq '  freej-ubuntu-24.04-arm64-dynamic.deb' packages/SHA256SUMS
 git tag v2.0.1 HEAD^
 if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
-echo 'Passed archive layout, Windows asset integrity, release version, notes, draft recovery, and conflicting tag checks.'
+echo 'Passed archive layout, Windows and Ubuntu asset integrity, release version, notes, draft recovery, and conflicting tag checks.'
