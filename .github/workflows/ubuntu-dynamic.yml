@@ -108,19 +108,19 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: candidate-ubuntu-dynamic-${{ matrix.arch }}
-          path: ${{ runner.temp }}/package
+          path: ubuntu-package
       - name: Install with APT and run the installed show
+        working-directory: ubuntu-package
         run: |
-          cd "$RUNNER_TEMP/package"
           asset="freej-ubuntu-24.04-$ARCH-dynamic.deb"
           test "$(dpkg-deb -f "$asset" Architecture)" = "$(dpkg --print-architecture)"
           apt-get update
           apt-get install -y --no-install-recommends "./$asset" python3 frei0r-plugins \
             xvfb xauth libvulkan1 mesa-vulkan-drivers
-          ldd /usr/bin/freej | tee installed-ldd.txt
-          if grep -E 'not found|libSDL3.*\.so' installed-ldd.txt; then exit 1; fi
+          ldd /usr/bin/freej | tee "$RUNNER_TEMP/installed-ldd.txt"
+          if grep -E 'not found|libSDL3.*\.so' "$RUNNER_TEMP/installed-ldd.txt"; then exit 1; fi
           for library in mozjs-115 avcodec avformat avfilter fftw3 pipewire-0.3 OpenGL; do
-            grep -E "lib${library}\.so[^ ]* => /(usr/)?lib/[^ ]+-linux-gnu/" installed-ldd.txt
+            grep -E "lib${library}\.so[^ ]* => /(usr/)?lib/[^ ]+-linux-gnu/" "$RUNNER_TEMP/installed-ldd.txt"
           done
           python3 "$GITHUB_WORKSPACE/tests/windows/show.py" --freej /usr/bin/freej \
             --platform linux --backend DIRECTORY --ffmpeg /usr/bin/ffmpeg \
@@ -130,8 +130,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: release-ubuntu-dynamic-${{ matrix.arch }}
-          path: |
-            ${{ runner.temp }}/package/freej-ubuntu-24.04-${{ matrix.arch }}-dynamic.deb
-            ${{ runner.temp }}/package/freej-ubuntu-24.04-${{ matrix.arch }}-dynamic.deb.sha256
+          # Upload the package and its post-test checksum in a flat artifact.
+          path: ubuntu-package/
           if-no-files-found: error
           overwrite: true
