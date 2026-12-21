@@ -36,7 +36,7 @@ jobs:
           test "$(dpkg --print-architecture)" = "$ARCH"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake curl dpkg-dev ffmpeg ninja-build pkg-config python3 \
+            build-essential cmake curl dpkg-dev ffmpeg libhtml-template-perl ninja-build pkg-config python3 \
             libmozjs-115-dev libavcodec-dev libavformat-dev libavutil-dev \
             libavfilter-dev libswscale-dev libswresample-dev libpipewire-0.3-dev \
             libogg-dev libvorbis-dev libtheora-dev libfftw3-dev libsamplerate0-dev \
@@ -68,7 +68,7 @@ jobs:
             "-DCMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl/sdk" \
             -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib/freej
           cmake --build "$build" --parallel "$FREEJ_CI_JOBS" \
-            --target freej freej-script-test movie-replay-test
+            --target freej freej-jsdoc freej-script-test movie-replay-test
           ctest --test-dir "$build" --output-on-failure --no-tests=error \
             -R '^(freej-script-(scheduling|show-unload|show-reload|running-stop)|svg-js-(lifetime|animation)|movie-replay-test|windows-show)$'
       - name: Package the runtime
