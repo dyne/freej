@@ -35,6 +35,7 @@
 #define WITH_FFMPEG 1
 #define WITH_JAVASCRIPT 1
 #define FREEJ_MOZJS_VERSION "@FREEJ_MOZJS_VERSION@"
+#cmakedefine FREEJ_USE_SYSTEM_MOZJS
 #cmakedefine WITH_OGGTHEORA 1
 
 #cmakedefine WITH_AALIB 1

@@ -111,6 +111,63 @@ Configure prints the enabled selections and exports them through the installed
 These are build selections. The historical movie factory and other runtime
 limitations are recorded in the [capability ledger](capabilities.md).
 
+## System SpiderMonkey and Ubuntu 24.04
+
+Install your distribution's SpiderMonkey development package and configure
+the compatibility build in a fresh directory.
+
+```bash
+cmake -S . -B build-system -G Ninja -DFREEJ_USE_SYSTEM_MOZJS=ON
+cmake --build build-system --parallel
+```
+
+`FREEJ_USE_SYSTEM_MOZJS` defaults to `OFF`, which selects the pinned
+SpiderMonkey build. With the option enabled, FreeJ looks for the versioned
+`mozjs-140`, `mozjs-128`, and `mozjs-115` pkg-config modules in that order.
+Set `-DFREEJ_SYSTEM_MOZJS_PACKAGE=mozjs-115` to select Ubuntu 24.04's
+`libmozjs-115-dev` explicitly. The installed FreeJ SDK uses the selected
+development package for JavaScript headers and linking.
+
+The Ubuntu 24.04 amd64 and arm64 release packages link against Ubuntu's
+SpiderMonkey, FFmpeg, FFTW, PipeWire, OpenGL and other system libraries. They
+use the directory backend for frei0r plugins. Install the package for your
+architecture with APT so it can resolve the runtime dependencies.
+
+```bash
+sudo apt install "./freej-ubuntu-24.04-$(dpkg --print-architecture)-dynamic.deb"
+```
+
+For a source build on Ubuntu 24.04, install the development packages listed
+in [the Ubuntu workflow](../.github/workflows/ubuntu-dynamic.yml). Build the
+pinned SDL3 fallback and point CMake at its pkg-config files and CMake
+packages.
+
+```bash
+work=$(mktemp -d)
+tests/sdl-linux-sdk.sh ubuntu "$work/sdl"
+PKG_CONFIG_PATH="$work/sdl/sdk/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+  cmake -S . -B build-ubuntu -G Ninja \
+    -DFREEJ_USE_SYSTEM_MOZJS=ON -DFREEJ_SYSTEM_MOZJS_PACKAGE=mozjs-115 \
+    -DFREEJ_USE_SYSTEM_FFMPEG=ON -DFREEJ_SDL3_LINKAGE=STATIC \
+    -DCMAKE_PREFIX_PATH="$work/sdl/sdk" -DFREEJ_WITH_OPENGL=ON
+cmake --build build-ubuntu --parallel
+```
+
+`FREEJ_USE_SYSTEM_FFMPEG=ON` accepts the FFmpeg 6.1 development libraries
+provided by Ubuntu 24.04. It defaults to `OFF` for builds targeting the pinned
+FFmpeg SDK.
+
+`FREEJ_SDL3_LINKAGE=SHARED` selects compatible shared SDL3, SDL3_image
+and SDL3_ttf from pkg-config. The required versions are 3.4.20, 3.4.8 and
+3.2.2, respectively. `AUTO` keeps the standard pkg-config selection.
+`STATIC` uses installed SDL archive targets, as the Ubuntu release does
+because Ubuntu 24.04 lacks SDL3 at these versions.
+
+The Ubuntu SDL archives retain runtime loading for Wayland, KMS/DRM,
+PipeWire, OpenGL and the Vulkan loader. FreeJ's `-g` option selects its
+experimental OpenGL viewport. FreeJ's mixer still composites on the CPU.
+The installed-package test verifies SDL can load Vulkan at runtime.
+
 ## Build for this Debian machine
 
 Use the compatibility profile with Debian's glibc and shared libraries.

@@ -44,6 +44,11 @@ permissions:
   attestations: read
 
 jobs:
+  ubuntu-dynamic:
+    uses: ./.github/workflows/ubuntu-dynamic.yml
+    with:
+      version: ${{ inputs.version || '' }}
+
   release-tests:
     name: Release policy and publication tests
     runs-on: ubuntu-24.04

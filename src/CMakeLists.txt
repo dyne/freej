@@ -197,7 +197,9 @@ if(FREEJ_STRICT_STATIC)
             ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}/freej-sdk")
     endif()
 else()
-    install(FILES "$<TARGET_FILE:freej_mozjs>" DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    if(NOT FREEJ_USE_SYSTEM_MOZJS)
+        install(FILES "$<TARGET_FILE:freej_mozjs>" DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    endif()
     set_target_properties(libfreej PROPERTIES INSTALL_RPATH "$ORIGIN")
     target_link_libraries(freej PRIVATE libfreej)
     if(APPLE)
@@ -238,6 +240,10 @@ if(FREEJ_FREI0R_BUNDLED)
     endif()
 endif()
 install(FILES ${engine_headers} "${PROJECT_BINARY_DIR}/config.h" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/freej")
+
+if(FREEJ_USE_SYSTEM_MOZJS)
+    return() # The development package supplies the headers and engine notices.
+endif()
 
 # Mozilla's exported include tree contains links into its source and object
 # directories. Install the file bytes at their public include paths.
