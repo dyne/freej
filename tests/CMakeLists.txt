@@ -3,6 +3,47 @@ add_executable(gpu-policy-driver gpu/policy.cpp "${PROJECT_SOURCE_DIR}/src/gpu/d
 target_include_directories(gpu-policy-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME gpu-policy COMMAND gpu-policy-driver)
 if(FREEJ_GPU_VULKAN_RESOLVED)
+    add_executable(gpu-placement-driver gpu/placement.cpp
+        "${PROJECT_SOURCE_DIR}/src/gpu/placement.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/snapshot.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
+    target_include_directories(gpu-placement-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(gpu-placement-driver PRIVATE libfreej freej_gpu)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)
+        target_link_libraries(gpu-placement-driver PRIVATE "-Wl,--push-state,--no-as-needed"
+            "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+    endif()
+    add_test(NAME gpu-placement COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/placement.py"
+        "$<TARGET_FILE:gpu-placement-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-placement")
+    set_tests_properties(gpu-placement PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+    add_executable(gpu-blend-driver gpu/blend.cpp
+        "${PROJECT_SOURCE_DIR}/src/gpu/placement.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/snapshot.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
+    target_compile_definitions(gpu-blend-driver PRIVATE FREEJ_GPU_TESTING)
+    target_include_directories(gpu-blend-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(gpu-blend-driver PRIVATE libfreej freej_gpu)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)
+        target_link_libraries(gpu-blend-driver PRIVATE "-Wl,--push-state,--no-as-needed"
+            "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+    endif()
+    add_test(NAME gpu-blend-core COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/blend.py"
+        "$<TARGET_FILE:gpu-blend-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-blend-core")
+    set_tests_properties(gpu-blend-core PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77)
+    add_executable(gpu-history-driver gpu/history.cpp "${PROJECT_SOURCE_DIR}/src/gpu/history.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/placement.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/snapshot.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
+    target_compile_definitions(gpu-history-driver PRIVATE FREEJ_GPU_TESTING)
+    target_include_directories(gpu-history-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(gpu-history-driver PRIVATE libfreej freej_gpu)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)
+        target_link_libraries(gpu-history-driver PRIVATE "-Wl,--push-state,--no-as-needed"
+            "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+    endif()
+    add_test(NAME gpu-history COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/history.py"
+        "$<TARGET_FILE:gpu-history-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-history")
+    set_tests_properties(gpu-history PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
     set(gpu_cli_compiled vulkan)
 else()
     set(gpu_cli_compiled none)

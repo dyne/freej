@@ -1,5 +1,121 @@
 # Native device lifetime
 
+## Offscreen placement primitive
+
+`plan_placement` consumes frozen values before GPU admission. It reproduces
+live SDL_gfx nearest zoom/rotation as an integer inverse map on a bounding
+textured quad, followed by viewport scissor. It allocates no rotated CPU raster.
+Rotation uses zoom_x on both axes, including when zoom_y differs. Transformed
+dimensions are centered using C++ integer division before clipping; layout fit
+is applied afterward using the existing pure fit helper. The previous `hidden`
+crop flag is recomputed, allowing an offscreen layer to reappear.
+
+SDL copy preserves hidden RGB and ignores source alpha, including zero-filled
+rotated corners which copy as opaque black. ALPHA ignores the input alpha and
+uses the live parameter's first float bytes. SRCALPHA uses each pixel's alpha.
+The final layout opacity fades the completed operator result, including alpha,
+with the portable mixer's exact integer formula. Empty source/layout and wholly
+offscreen coverage issue no draw. Output
+extents must be positive. Nonfinite transforms, unsafe fixed-point ranges,
+zoom magnitude outside [0.25,16], source/output sizes above 8192, antialiased
+transforms and layout resizes select CPU with explicit reasons before mutation.
+Exact fitted layout extents, including contain letterboxing, remain eligible.
+Filtered layout uses SDL's distinct linear raster operation and stays on CPU.
+No CPU blit, golden pixel, live route or default policy changes.
+
+`PlacementRenderer` borrows the device inside an admitted native operation.
+It records actual sampled draws to L5 resource-pool targets, with no blending
+or sRGB conversion. A procedural quad needs no vertex/staging allocations;
+all pixel payloads remain in the pool ledger. Shader/pipeline/sampler wrappers are released before
+the operation ends; SDL defers resources still referenced by submitted work.
+Targets, sources, downloads and fences retain the L5 pool lifetime. The caller
+must preplan the whole frame; this primitive clears the target and supplies no
+history/presentation policy. Test readbacks are explicit validation consumers.
+
+## Qualified blend arithmetic and scratch
+
+Before blend admission, a small synthetic SDL surface probe recognizes the
+current library's actual arithmetic across narrow/odd widths and alpha edges.
+Known scalar and SSE2 variants use exact floor division by 255. Scalar constant
+alpha 128 averages RGB. The pinned SDL SSE2 path overwrites only blue in each
+row's remaining 1–3 pixels, preserving destination red/green/alpha there; the
+shader reproduces this behavior relative to clipped width. Unknown variants
+preselect CPU. Qualification uses CPU surfaces, never a GPU or a user's frame.
+The pinned implementation is
+[SDL 3.4.20 SDL_blit_A.c](https://github.com/libsdl-org/SDL/blob/release-3.4.20/src/video/SDL_blit_A.c)
+and its [integer blend macros](https://github.com/libsdl-org/SDL/blob/release-3.4.20/src/video/SDL_blit.h).
+Each process retains its observed profile; CPU-feature overrides need a fresh
+process, as with SDL's own feature discovery.
+
+The historical ALPHA implementation reads a float from double parameter storage.
+Frozen values are decoded through memcpy with the same bytes; nonfinite or
+out-of-range float-to-byte conversions preselect CPU rather than invoke an
+undefined conversion. Normal Parameter::set remains unchanged, including
+values whose effective float differs from the intended UI value.
+
+Composite admission requests one optional scratch texture per pool slot. Its
+full RGBA8 payload is estimated before allocation, charged while idle or busy,
+and retired with the slot's fence and consumer. Each operator copies its prior
+canvas to the other texture, then samples that prior canvas while writing the
+other. Final scratch content is copied to the admitted output when necessary.
+Only synchronous encoding callbacks borrow scratch; no handle escapes or
+read/write feedback is allowed. No CPU readback is needed for composition.
+
+## Logical canvas and no-clear history
+
+`HistoryCanvas` is a private native-owner state machine. Its DeviceOwner must
+outlive it; one live canvas owns each output ID. `begin` freezes a pending
+request and preplans every draw before reserving resources. `submit` encodes
+and publishes the new token, extent, timestamp and Picture state only after
+successful submission. `abort` discards only pending work. A dispatcher failure
+retains the reservation for a later submit/abort, without rerunning a source.
+`close` is idempotent and generation-bound. A reused output ID may remain
+temporarily detached until its old fences settle; admission never waits for it.
+
+The committed canvas is distinct from the pending target and from all swapchain
+images. No-clear initializes the pending target with a raw GPU copy of the
+committed texture, including hidden RGB and alpha. Clear, first use and accepted
+resize start transparent. Empty no-clear stacks retain content. Picture copies
+the complete raw canvas after ordinary layers. Picture departure, including
+provider expiry, starts transparent before those layers, matching ViewPort's
+existing CPU path. Pending Picture/resize changes cannot alter committed state.
+
+Pool dependency pins retain a previous target until the consuming frame fence
+completes, even after its original consumer releases it. Poll completes pins
+before recycling slots. Two slots remain the bound; a busy dependency can yield
+`queue-full`, with no GPU wait in ordinary begin/submit. All target, scratch,
+upload and readback payloads remain in the shared device ledger.
+
+Unsupported frames select CPU before drawing. `cpu_base` provides the prior
+canvas once per revision, or a transparent base when clear/resize/Picture
+departure discards history. Explicit CPU materialization may wait without a
+list/layer/JS/audio/surface lock held. Under pressure it settles the retained
+frame and exchanges its now-unused scratch allocation for an equally sized
+download buffer; it never exceeds the byte bound. A retained CPU snapshot is
+at most 64 MiB with checked dimensions. `commit_cpu` accepts an owned complete
+CPU result. The next GPU frame uploads that snapshot and continues no-clear.
+Validation uses explicit `capture`; display-only submissions queue no download.
+Returned leases retain the caller's CanvasInput timestamp.
+
+A cancelled command before actual submission is recoverable and leaves the
+committed frame untouched. A null submitted fence still abandons the device,
+as in L5. `lost(epoch)` rejects stale/duplicate notifications. A current CPU
+snapshot restores history on a replacement device; otherwise it emits exactly
+one operator warning for the missing committed content and marks a transparent reset. Only a
+successful GPU/CPU commit consumes the reset, so aborted recovery cannot hide
+or repeat it. Repeated device losses before any recovery commit keep that same
+warning/reset. Stale committed epochs reject even clear/resize reservations
+until loss is delivered, so late notifications cannot discard a newer pending
+slot. No source callback is stored or replayed. The warning sink is
+required and runs on the native owner. Tests inject logical owner loss on a
+healthy software device; physical GPU/device-loss recovery is not qualified.
+
+History costs record actual upload/download bytes, queued full-canvas copy
+bytes, successful GPU/CPU commits, aborts, warnings/resets, CPU submission-record
+time and explicit materialization time (including its fence wait). They are
+overlapping host measurements rather than GPU execution timings. No live
+rendering/default policy is enabled by this primitive.
+
 `DeviceOwner` is private executable code. Construct, explicitly start/retry,
 retire and destroy it on the native SDL thread captured at executable startup.
 It owns its loader reference, properties, balanced SDL video reference, device,

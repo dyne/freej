@@ -25,7 +25,9 @@ std::span<const ShaderAsset> shader_assets() noexcept {
     static const ShaderAsset assets[] = {
         {"quad.vert", info(embedded::shader_0, sizeof(embedded::shader_0), SDL_GPU_SHADERSTAGE_VERTEX, 0)},
         {"texture.frag", info(embedded::shader_1, sizeof(embedded::shader_1), SDL_GPU_SHADERSTAGE_FRAGMENT, 1)},
-        {"solid.frag", info(embedded::shader_2, sizeof(embedded::shader_2), SDL_GPU_SHADERSTAGE_FRAGMENT, 0)}
+        {"solid.frag", info(embedded::shader_2, sizeof(embedded::shader_2), SDL_GPU_SHADERSTAGE_FRAGMENT, 0)},
+        {"placement.frag", info(embedded::shader_3, sizeof(embedded::shader_3), SDL_GPU_SHADERSTAGE_FRAGMENT, 2)},
+        {"placement.vert", info(embedded::shader_4, sizeof(embedded::shader_4), SDL_GPU_SHADERSTAGE_VERTEX, 0)}
     };
     return assets;
 }

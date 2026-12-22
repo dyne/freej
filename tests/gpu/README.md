@@ -186,3 +186,55 @@ percentiles, and rejects corrupt counts, categories, fields and pacing values.
 The same verifier can inspect retained 1080p/4K JSON. High-resolution runs stay
 outside CTest/PR checks; preserve their commands, environment and input/output
 hashes with timing JSON. `latest.json` identifies each tiny run's owned directory.
+
+`gpu-placement` uses frozen immutable sources, actual textured Vulkan draws
+and L5 resource-pool targets. Twenty captures compare byte-for-byte to live
+`SdlScreen::blit`: 18 textured draws and two clear-only empty/offscreen frames.
+Fixtures cover odd sizes, labeled transparent corners, one-pixel borders,
+negative/partial/offscreen placement, reappearance with a stale hidden flag,
+integer/fractional/reversed nearest zoom, 90/37 degree rotation, anisotropic
+zoom ignored during rotation, layout after transform and exact contain fit.
+Four actual CPU captures qualify explicit preselection for resized contain,
+resized cover and antialiased zoom/rotation. A valid SDL transform baseline and
+eight input controls verify exact reasons, including supported-empty zero source
+and rejected zero output, without driver mutation. Shifted sampling must break both plain and rotated
+captures. Each run retains paired raw CPU/GPU bytes, hashes, mismatch counts,
+maximum differences and first x/y/channel in its private output directory.
+Forced `FREEJ_GPU_TEST_ICD` makes device absence a failure; optional device
+absence otherwise skips. Software Vulkan establishes pixel behavior only.
+
+`gpu-blend-core` compares actual Vulkan output to each intermediate and final
+live SdlScreen frame in two/eight-layer stacks. Normal and SDL CPU-feature-mask
+`-all` processes cover copy, ALPHA, SRCALPHA; alpha 0/1/127/128/254/255; source
+widths 1/3/4/5/8/9/17 with left/right clipping; layer opacity 0/1/127/254/255;
+transparent saturated RGB and half-transparent destinations. ALPHA boundary
+fixtures include visible native `0x00ff0000` pixels. Opacity-127 cases use padded
+CPU target rows and verify their sentinel bytes. First copy layers exercise the
+default operation without selecting a mode. ALPHA boundary
+parameters pass through ordinary Parameter::set and preserve its existing
+double-storage/float-read behavior. Packed CPU and GPU streams retain exact
+per-prefix offsets, lengths, hashes, mismatches and first x/y/channel.
+Separate wrong-alpha, wrong-fade and (when applicable) wrong-tail controls must
+discriminate. Scratch controls verify budget rejection without allocations,
+allocation rollback, fenced reuse, detach accounting and complete teardown.
+
+`gpu-history` replays display-only and explicit-validation modes. Twenty-six
+paired sequence frames compare against live CPU SdlScreen blits: moving partial
+layers, alternating clear/empty stacks, raw Picture override/expiry, aborted
+departure and resize, two recoverable failed submissions and the next success,
+whole-frame CPU fallback and GPU return, valid-snapshot device recovery and one
+warned reset without a snapshot. A held real fence prevents prior-target reuse.
+Twenty-eight source productions occur once; fresh CPU viewport attachment on
+resize restores the already frozen lease without calling the producer again.
+Output/CPU fallback leases preserve input timestamps. Regular display replay
+has zero downloads; explicit transition/readback costs and timing are separate.
+
+Eight additional controls cover invalid/overflowing extents, worker rejection,
+idempotent close with ID reuse, stale-epoch close, dispatch retry, pin cleanup
+reordered loss/retry with clear/resize and repeated missing-content loss,
+and a real 16-byte-payload budget with successful dependent CPU readback.
+The forced-clear mutation must break no-clear frames. Packed captures retain
+per-frame offsets, hashes and first mismatch coordinates. Test-only fence
+settling provides deterministic pacing without sleeps or downloads; production
+admission remains nonblocking. Each mode records its driver, elapsed time,
+transfer/commit counters, warning/reset count and exact run command/environment.

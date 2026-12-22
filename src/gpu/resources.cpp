@@ -12,11 +12,14 @@ struct ResourcePool::Slot {
   enum State { idle,recording,submitted } state=idle;
   std::uint64_t serial=0;
   unsigned width=0,height=0;
-  SDL_GPUTexture *target=nullptr;
+  SDL_GPUTexture *target=nullptr,*scratch=nullptr;
   SDL_GPUTransferBuffer *download=nullptr;
   SDL_GPUCommandBuffer *command=nullptr;
   SDL_GPUFence *fence=nullptr;
   bool completed=false,released=false,cancel_requested=false;
+  bool download_queued=false;
+  unsigned pins=0;
+  FrameToken parent;
   std::vector<UploadResult> sources;
 };
 struct ResourcePool::Output { std::array<Slot,2> slots; bool detached=false; };
@@ -40,37 +43,54 @@ const ResourceStats &ResourcePool::stats() const {
   return stats_;
 }
 void ResourcePool::reset(Slot &slot) {
+  unpin_parent(slot);
   if (slot.command) { SDL_CancelGPUCommandBuffer(slot.command); slot.command=nullptr; ++stats_.cancelled; }
   if (slot.fence) { SDL_ReleaseGPUFence(device_,slot.fence);slot.fence=nullptr;++stats_.fence_releases; }
   const auto bytes=std::uint64_t(slot.width)*slot.height*4;
   if (slot.download) { SDL_ReleaseGPUTransferBuffer(device_,slot.download);slot.download=nullptr;released(stats_,bytes); }
   if (slot.target) { SDL_ReleaseGPUTexture(device_,slot.target);slot.target=nullptr;released(stats_,bytes); }
+  if (slot.scratch) { SDL_ReleaseGPUTexture(device_,slot.scratch);slot.scratch=nullptr;released(stats_,bytes); }
   if (slot.state!=Slot::idle) --stats_.inflight;
   slot=Slot{};
 }
 ResourcePool::Slot *ResourcePool::find(FrameToken token) {
   if (!DeviceOwner::is_native_thread() || lost_ || !alive_() || token.epoch!=epoch_ || !token.serial) return nullptr;
+  return locate(token);
+}
+ResourcePool::Slot *ResourcePool::locate(FrameToken token) {
+  if(token.epoch!=epoch_ || !token.serial)return nullptr;
   auto it=outputs_.find(token.output); if (it==outputs_.end()) return nullptr;
   for (auto &slot:it->second->slots) if (slot.serial==token.serial && slot.state!=Slot::idle) return &slot;
   return nullptr;
 }
+void ResourcePool::unpin_parent(Slot &slot) {
+  if(auto *parent=locate(slot.parent)) {
+    if(!parent->pins)std::terminate();
+    --parent->pins;
+  }
+  slot.parent={};
+}
 void ResourcePool::poll() {
   if (!DeviceOwner::is_native_thread() || lost_ || encoding_ || !alive_()) return;
   uploads_.poll();
+  // Complete dependencies before considering any slot for recycling, including
+  // parents earlier in slot/map order than their consuming child.
+  for(auto &[id,output]:outputs_)for(auto &slot:output->slots) {
+    if(slot.fence && !slot.completed) {
+      const bool signalled=SDL_QueryGPUFence(device_,slot.fence);++stats_.completion_queries;
+#ifdef FREEJ_GPU_TESTING
+      if(signalled && hold_)++stats_.held_signals;
+      if(signalled && !hold_)slot.completed=true;
+#else
+      if(signalled)slot.completed=true;
+#endif
+    }
+    if(slot.completed)unpin_parent(slot);
+  }
   for (auto it=outputs_.begin();it!=outputs_.end();) {
     bool busy=false;
     for (auto &slot:it->second->slots) {
-      if (slot.fence && !slot.completed) {
-        const bool signalled=SDL_QueryGPUFence(device_,slot.fence);
-        ++stats_.completion_queries;
-#ifdef FREEJ_GPU_TESTING
-        if (signalled && hold_) ++stats_.held_signals;
-        if (signalled && !hold_) slot.completed=true;
-#else
-        if (signalled) slot.completed=true;
-#endif
-      }
-      if (slot.state==Slot::submitted && slot.completed && slot.released) {
+      if (slot.state==Slot::submitted && slot.completed && slot.released && !slot.pins) {
         SDL_ReleaseGPUFence(device_,slot.fence);slot.fence=nullptr;++stats_.fence_releases;
         slot.sources.clear();slot.state=Slot::idle;slot.serial=0;--stats_.inflight;
       }
@@ -89,7 +109,7 @@ bool ResourcePool::allowed_allocation() {
 #endif
   return true;
 }
-FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned height,bool download,const std::vector<FrozenDraw> &sources) {
+FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned height,bool download,const std::vector<FrozenDraw> &sources,bool scratch) {
   if (!DeviceOwner::is_native_thread() || lost_ || !alive_()) return {{},"owner-unavailable"};
   if (encoding_) return {{},"encode-reentry"};
   if (sources.size()>256) return {{},"draw-limit"};
@@ -122,7 +142,7 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
   if (std::string(estimate.reason)=="source-limit") { uploads_.evict_idle(sources);estimate=uploads_.estimate(sources); }
   if (std::string(estimate.reason)!="none") return {{},estimate.reason};
   const auto bytes=std::uint64_t(width)*height*4;
-  const auto output_bytes=(slot->target ? 0:bytes)+(download && !slot->download ? bytes:0);
+  const auto output_bytes=(slot->target ? 0:bytes)+(download && !slot->download ? bytes:0)+(scratch && !slot->scratch ? bytes:0);
   if (estimate.bytes>std::numeric_limits<std::uint64_t>::max()-output_bytes) return {{},"size-overflow"};
   if (!fits(stats_,estimate.bytes+output_bytes)) {
     uploads_.evict_idle(sources);
@@ -153,14 +173,24 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
     if (!slot->download) { reset(*slot);return {{},"download-allocation"}; }
     allocated(stats_,bytes);
   }
+  if (scratch && !slot->scratch) {
+    SDL_GPUTextureCreateInfo info{};info.type=SDL_GPU_TEXTURETYPE_2D;info.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.width=width;info.height=height;info.layer_count_or_depth=1;info.num_levels=1;
+    if(allowed_allocation())slot->scratch=SDL_CreateGPUTexture(device_,&info);
+    if(!slot->scratch){reset(*slot);return {{},"scratch-allocation"};}
+    allocated(stats_,bytes);
+  }
   slot->sources=std::move(images);slot->state=Slot::recording;
   slot->released=slot->completed=slot->cancel_requested=false;slot->serial=++serial_;
+  slot->download_queued=false;
   ++stats_.inflight;if (stats_.inflight>stats_.peak_inflight) stats_.peak_inflight=stats_.inflight;
   rollback.active=false;return {{epoch_,output,slot->serial},"none"};
 }
 bool ResourcePool::cancel(FrameToken token) {
   auto *slot=find(token);if (!slot || slot->state!=Slot::recording) return false;
   if (encoding_ && slot->command) { slot->cancel_requested=true;return true; }
+  unpin_parent(*slot);
   slot->sources.clear();slot->serial=0;slot->state=Slot::idle;--stats_.inflight;++stats_.cancelled;
   return true;
 }
@@ -183,16 +213,42 @@ bool ResourcePool::submit(FrameToken token,const Encode &encode) {
     const SDL_GPUTextureRegion region{slot->target,0,0,0,0,0,slot->width,slot->height,1};
     const SDL_GPUTextureTransferInfo destination{slot->download,0,slot->width,slot->height};
     SDL_DownloadFromGPUTexture(copy,&region,&destination);SDL_EndGPUCopyPass(copy);
+    slot->download_queued=true;
   }
   auto *command=slot->command;slot->command=nullptr;
 #ifdef FREEJ_GPU_TESTING
+  if(abort_submits_) {
+    --abort_submits_;SDL_CancelGPUCommandBuffer(command);++stats_.cancelled;reset(*slot);return false;
+  }
   if (fail_submit_) {
     SDL_CancelGPUCommandBuffer(command);++stats_.cancelled;abandon();lost_callback_();return false;
   }
 #endif
   slot->fence=SDL_SubmitGPUCommandBufferAndAcquireFence(command);
   if (!slot->fence) { abandon();lost_callback_();return false; }
+  if(slot->download_queued){++stats_.downloads;stats_.download_bytes+=std::uint64_t(slot->width)*slot->height*4;}
   ++stats_.fences;++stats_.submitted;slot->state=Slot::submitted;return true;
+}
+bool ResourcePool::submit_composite(FrameToken token,const CompositeEncode &encode) {
+  auto *slot=find(token);
+  if(!slot || !slot->scratch)return false;
+  return submit(token,[&](auto *command,auto *target,const auto &sources) {
+    encode(command,target,slot->scratch,sources);
+  });
+}
+bool ResourcePool::submit_history(FrameToken token,FrameToken previous,const HistoryEncode &encode) {
+  if(!DeviceOwner::is_native_thread() || encoding_)return false;
+  auto *slot=find(token);if(!slot || !slot->scratch || slot->state!=Slot::recording)return false;
+  Slot *parent=nullptr;
+  if(previous) {
+    parent=find(previous);
+    if(!parent || parent==slot || parent->state!=Slot::submitted || parent->released ||
+       parent->width!=slot->width || parent->height!=slot->height)return false;
+    ++parent->pins;slot->parent=previous;
+  }
+  return submit(token,[&](auto *command,auto *target,const auto &sources) {
+    encode(command,target,slot->scratch,parent?parent->target:nullptr,sources);
+  });
 }
 bool ResourcePool::release(FrameToken token) {
   if (!DeviceOwner::is_native_thread() || encoding_) return false;
@@ -202,12 +258,56 @@ bool ResourcePool::release(FrameToken token) {
 bool ResourcePool::read(FrameToken token,std::vector<unsigned char> &bytes) {
   if (!DeviceOwner::is_native_thread() || encoding_) return false;
   poll();auto *slot=find(token);
-  if (!slot || !slot->completed || slot->released || !slot->download) return false;
+  if (!slot || !slot->completed || slot->released || !slot->download || !slot->download_queued) return false;
   const auto count=std::size_t(slot->width)*slot->height*4;
   bytes.resize(count);
   const auto *mapped=SDL_MapGPUTransferBuffer(device_,slot->download,false);
   if (!mapped) return false;
   std::memcpy(bytes.data(),mapped,count);SDL_UnmapGPUTransferBuffer(device_,slot->download);return true;
+}
+bool ResourcePool::materialize(FrameToken token,std::vector<unsigned char> &bytes) {
+  if(!DeviceOwner::is_native_thread() || encoding_)return false;
+  auto *slot=find(token);if(!slot || slot->state!=Slot::submitted || slot->released)return false;
+  const auto count=std::uint64_t(slot->width)*slot->height*4;
+  if(!slot->download_queued) {
+    if(!slot->download) {
+      if(!fits(stats_,count)) {
+        // Explicit CPU transition may wait. After completion the retained
+        // target still matters, but its scratch is no longer an input to any
+        // command. Reclaim it before allocating a
+        // readback, so a full history pool cannot strand dependent CPU work.
+        if(!SDL_WaitForGPUFences(device_,true,&slot->fence,1)){abandon();lost_callback_();return false;}
+#ifdef FREEJ_GPU_TESTING
+        if(hold_)return false;
+#endif
+        slot->completed=true;poll();
+        if(!fits(stats_,count) && slot->scratch) {
+          SDL_ReleaseGPUTexture(device_,slot->scratch);slot->scratch=nullptr;released(stats_,count);
+        }
+        if(!fits(stats_,count))return false;
+      }
+      const SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,Uint32(count),0};
+      if(allowed_allocation())slot->download=SDL_CreateGPUTransferBuffer(device_,&info);
+      if(!slot->download)return false;
+      allocated(stats_,count);
+    }
+    auto *command=SDL_AcquireGPUCommandBuffer(device_);if(!command)return false;
+    auto *copy=SDL_BeginGPUCopyPass(command);
+    if(!copy){SDL_CancelGPUCommandBuffer(command);++stats_.cancelled;return false;}
+    const SDL_GPUTextureRegion from{slot->target,0,0,0,0,0,slot->width,slot->height,1};
+    const SDL_GPUTextureTransferInfo to{slot->download,0,slot->width,slot->height};
+    SDL_DownloadFromGPUTexture(copy,&from,&to);SDL_EndGPUCopyPass(copy);
+    auto *fence=SDL_SubmitGPUCommandBufferAndAcquireFence(command);
+    if(!fence){abandon();lost_callback_();return false;}
+    if(slot->fence){SDL_ReleaseGPUFence(device_,slot->fence);++stats_.fence_releases;}
+    slot->fence=fence;slot->completed=false;slot->download_queued=true;
+    ++stats_.fences;++stats_.downloads;stats_.download_bytes+=count;
+  }
+  if(!SDL_WaitForGPUFences(device_,true,&slot->fence,1)){abandon();lost_callback_();return false;}
+#ifdef FREEJ_GPU_TESTING
+  if(hold_)return false;
+#endif
+  slot->completed=true;poll();return read(token,bytes);
 }
 void ResourcePool::detach(std::uint64_t output) {
   if (!DeviceOwner::is_native_thread() || lost_ || !alive_()) return;

@@ -85,7 +85,7 @@ function(freej_add_gpu_backend consumer)
     endif()
     set(shader_output "${CMAKE_CURRENT_BINARY_DIR}/gpu/embedded.h")
     set(shader_inputs "${FREEJ_GPU_SHADER_DIRECTORY}/manifest.json")
-    foreach(name IN ITEMS quad.vert texture.frag solid.frag)
+    foreach(name IN ITEMS quad.vert texture.frag solid.frag placement.frag placement.vert)
         list(APPEND shader_inputs "${FREEJ_GPU_SHADER_DIRECTORY}/${name}"
             "${FREEJ_GPU_SHADER_DIRECTORY}/${name}.spv")
     endforeach()
