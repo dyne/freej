@@ -23,6 +23,10 @@
 #include "editor/project.h"
 #include "engine/playback.h"
 #include "engine/interrupt_signal.h"
+#include "gpu/device_policy.h"
+#if FREEJ_GPU_CLI_VULKAN
+#include "gpu/device_probe.h"
+#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -67,6 +71,8 @@ static const char *help =
 " .         freej edit --help   headless local editing commands\n"
 " .\n"
 " .   -h   print this help\n"
+" .   --gpu auto|off|vulkan   GPU selection (default off; live GPU unavailable)\n"
+" .   --gpu-info   diagnose selection and exit without opening a show\n"
 " .   --scheduler live|timeline   startup policy (default live)\n"
 " .       timeline accepts one local movie; select live next launch to roll back\n"
 " .   -v   version information\n"
@@ -85,7 +91,9 @@ static const char *help =
 " .\n";
 
 static const char *short_options = "-hvD:gas:S:nj:p:cgf:F";
-static const option long_options[]={{"scheduler",required_argument,nullptr,1000},{nullptr,0,nullptr,0}};
+static const option long_options[]={{"scheduler",required_argument,nullptr,1000},
+  {"gpu",required_argument,nullptr,1001},{"gpu-info",no_argument,nullptr,1002},
+  {nullptr,0,nullptr,0}};
 freej_engine::SchedulerMode scheduler=freej_engine::SchedulerMode::live;
 bool scheduler_selected=false,size_selected=false;
 std::vector<std::string> input_files;
@@ -112,6 +120,68 @@ bool gtkgui = false;
 int audiomode = 0;
 bool fullscreen = false;
 bool opengl = false;
+
+// Parse on a private argv before Context construction or legacy -j file checks.
+// getopt consumes option arguments and respects --, so filenames cannot become
+// GPU options. Leave the legacy parser and its behavior alone when absent.
+static std::optional<int> gpu_startup(int argc, char **argv) {
+  using namespace freej_gpu;
+  std::vector<char *> arguments(argv, argv + argc);
+  arguments.push_back(nullptr);
+  Mode mode = Mode::off;
+  bool selected=false, info=false, seen=false, compatible=true, help_requested=false, version_requested=false, scheduler_seen=false;
+  std::string screen_type="sdl", startup_scheduler="live", invalid;
+  const int saved_opterr=opterr;
+  opterr=0; optind=0;
+  for (;;) {
+    const int before=optind ? optind : 1;
+    const int code=getopt_long(argc,arguments.data(),short_options,long_options,nullptr);
+    if (code == -1) break;
+    const std::string token=arguments[before];
+    if (code == 1001 || code == 1002) {
+      seen=true;
+      if ((code == 1001 && token != "--gpu" && !token.starts_with("--gpu=")) ||
+          (code == 1002 && token != "--gpu-info")) {
+        invalid="GPU options require their full names"; continue;
+      }
+      if (code == 1002) { info=true; continue; }
+      if (selected) { invalid="--gpu may be selected only once"; continue; }
+      selected=true;
+      try { mode=parse_mode(optarg); }
+      catch (const std::exception &failure) { invalid=failure.what(); }
+    } else if (code == '?') {
+      if (token.starts_with("--gp")) seen=true;
+      invalid="invalid option or missing argument";
+    } else if (code == 'S') screen_type=optarg;
+    else if (code == 1000) {
+      startup_scheduler=optarg;
+      if (scheduler_seen || (startup_scheduler != "live" && startup_scheduler != "timeline"))
+        invalid="scheduler requires one live or timeline selection";
+      scheduler_seen=true;
+    }
+    else if (code == 'g') compatible=false;
+    else if (code == 'h') help_requested=true;
+    else if (code == 'v') version_requested=true;
+  }
+  optind=0; opterr=saved_opterr;
+  if (!seen) return std::nullopt;
+  if (!invalid.empty()) {
+    fprintf(stderr,"GPU startup: %s\n",invalid.c_str()); return 2;
+  }
+  if (help_requested) { fprintf(stdout,"%s",help); return 0; }
+  if (version_requested) { fprintf(stdout,"%s %s\n",PACKAGE,VERSION); return 0; }
+  if (info && !selected) mode=Mode::automatic;
+  compatible=compatible && screen_type == "sdl" && startup_scheduler == "live";
+  constexpr bool compiled=FREEJ_GPU_CLI_VULKAN;
+  Observation observation;
+#if FREEJ_GPU_CLI_VULKAN
+  if (mode != Mode::off && compatible) observation=probe(mode).observation;
+#endif
+  const auto decision=select(mode,compiled,compatible,info,observation);
+  fprintf(stderr,"%s\n",describe(mode,compiled,observation,decision).c_str());
+  if (info || decision.status) return decision.status;
+  return std::nullopt;
+}
 
 static bool is_script_path(const char *path) {
   const char *extension = strrchr(path, '.');
@@ -142,6 +212,8 @@ void cmdline(int argc, char **argv) {
 //    res = getopt_long (argc, argv, short_options); TODO getopt_long
     res = getopt_long(argc, argv, short_options,long_options,nullptr);
     switch(res) {
+    case 1001: case 1002: // Already validated before runtime setup.
+      break;
     case 1000:
       if (scheduler_selected) throw freej_edit::Error("invalid_request","/scheduler","scheduler may be selected only once at startup");
       scheduler=freej_engine::parse_scheduler(optarg); scheduler_selected=true;
@@ -320,6 +392,7 @@ static std::jthread watch_live_interrupt(Context &context) {
 }
 
 static int live_main(int argc,char **argv,const std::string *rehearsal_script=nullptr) {
+  if (const auto status=gpu_startup(argc,argv)) return *status;
   std::optional<freej_engine::InterruptSignal> interrupt;
   std::vector<std::unique_ptr<Layer>> command_line_layers;
   std::unique_ptr<Context> context;

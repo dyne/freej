@@ -1,4 +1,41 @@
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_executable(gpu-policy-driver gpu/policy.cpp "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
+target_include_directories(gpu-policy-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME gpu-policy COMMAND gpu-policy-driver)
+if(FREEJ_GPU_VULKAN_RESOLVED)
+    set(gpu_cli_compiled vulkan)
+else()
+    set(gpu_cli_compiled none)
+endif()
+add_test(NAME gpu-policy-cli COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpu/policy-cli.py" "$<TARGET_FILE:freej>" "${gpu_cli_compiled}")
+add_test(NAME gpu-policy-startup COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpu/policy-startup.py" "$<TARGET_FILE:freej>")
+set_tests_properties(gpu-policy gpu-policy-cli gpu-policy-startup PROPERTIES TIMEOUT 30)
+add_test(NAME gpu-probe COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/probe.py"
+    "$<TARGET_FILE:freej>" "${gpu_cli_compiled}")
+set_tests_properties(gpu-probe PROPERTIES TIMEOUT 60)
+if(FREEJ_GPU_VULKAN_RESOLVED)
+    add_executable(gpu-offscreen-driver gpu/offscreen.cpp "${PROJECT_SOURCE_DIR}/src/gpu/device_probe.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
+    target_compile_definitions(gpu-offscreen-driver PRIVATE FREEJ_GPU_TESTING)
+    target_include_directories(gpu-offscreen-driver PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/include")
+    target_link_libraries(gpu-offscreen-driver PRIVATE freej_gpu PkgConfig::SDL)
+    add_test(NAME gpu-offscreen COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/offscreen.py"
+        "$<TARGET_FILE:gpu-offscreen-driver>" "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-offscreen")
+    set_tests_properties(gpu-offscreen PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    add_executable(gpu-lifetime-driver gpu/lifetime.cpp "${PROJECT_SOURCE_DIR}/src/gpu/device_probe.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
+    target_compile_definitions(gpu-lifetime-driver PRIVATE FREEJ_GPU_TESTING)
+    target_include_directories(gpu-lifetime-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(gpu-lifetime-driver PRIVATE libfreej freej_gpu)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)
+        target_link_libraries(gpu-lifetime-driver PRIVATE "-Wl,--push-state,--no-as-needed"
+            "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+    endif()
+    add_test(NAME gpu-lifetime COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/lifetime.py" "$<TARGET_FILE:gpu-lifetime-driver>")
+    set_tests_properties(gpu-lifetime PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+endif()
 add_test(NAME gpu-configure COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpu/configure.py")
 set_tests_properties(gpu-configure PROPERTIES TIMEOUT 120)

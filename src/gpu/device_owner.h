@@ -1,0 +1,62 @@
+#pragma once
+#include "device_policy.h"
+#include <SDL3/SDL.h>
+#include <atomic>
+#include <cstdint>
+#include <functional>
+
+namespace freej_gpu {
+enum class DeviceState { uninitialized, ready, retiring, failed };
+
+// Private executable-side owner. Construct/destroy on the native SDL thread.
+// All resource work stays on that thread; request_stop never waits or calls SDL.
+// Callers must release engine/JS/list/surface locks before synchronous dispatch.
+class DeviceOwner final {
+public:
+    DeviceOwner();
+    ~DeviceOwner();
+    DeviceOwner(const DeviceOwner&)=delete;
+    DeviceOwner& operator=(const DeviceOwner&)=delete;
+    DeviceOwner(DeviceOwner&&)=delete;
+    DeviceOwner& operator=(DeviceOwner&&)=delete;
+
+    Observation start(Mode mode); // Explicit retry boundary, on native owner.
+    bool operate(std::uint64_t generation, const std::function<void(SDL_GPUDevice*)>& work);
+    bool claim_window(std::uint64_t generation,int width,int height);
+    bool request_stop(std::uint64_t generation) noexcept;
+    bool retire(); // Native-only; workers publish a generation-bound stop.
+    void fail(); // Called by an active native operation; cleanup is deferred.
+    DeviceState state() const noexcept {
+        const auto value=state_.load();
+        return value==DeviceState::ready && stopping() ? DeviceState::retiring : value;
+    }
+    std::uint64_t generation() const noexcept { return generation_.load(); }
+    bool stopping() const noexcept {
+        const auto current=generation_.load();
+        return current && requested_stop_.load()>=current;
+    }
+    const char *failure_stage() const noexcept { return failure_stage_; } // Native-only.
+    static bool is_native_thread() noexcept;
+    static bool dispatch(const std::function<void()>& work);
+#ifdef FREEJ_GPU_TESTING
+    void fail_window_claim_for_test() { fail_claim_=true; }
+    static void cancel_dispatch_for_test(bool value);
+#endif
+private:
+    void close_native() noexcept;
+    std::atomic<DeviceState> state_{DeviceState::uninitialized};
+    std::atomic<std::uint64_t> generation_{0};
+    std::atomic<std::uint64_t> requested_stop_{0};
+    // The following fields are accessed only on the captured native thread.
+    SDL_PropertiesID props_=0;
+    SDL_SharedObject *loader_=nullptr;
+    SDL_GPUDevice *device_=nullptr;
+    SDL_Window *window_=nullptr;
+    bool video_=false, claimed_=false, failed_=false;
+    unsigned active_=0;
+    const char *failure_stage_="none";
+#ifdef FREEJ_GPU_TESTING
+    bool fail_claim_=false;
+#endif
+};
+}
