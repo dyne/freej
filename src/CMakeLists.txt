@@ -201,7 +201,7 @@ endif()
 target_compile_definitions(freej PRIVATE FREEJ_GPU_CLI_VULKAN=$<BOOL:${FREEJ_GPU_VULKAN_RESOLVED}>)
 if(FREEJ_GPU_VULKAN_RESOLVED)
     target_sources(freej PRIVATE gpu/device_probe.cpp gpu/device_owner.cpp gpu/resources.cpp gpu/upload.cpp
-        gpu/live.cpp gpu/replay.cpp gpu/history.cpp gpu/placement.cpp gpu/snapshot.cpp gpu/transition_gpu.cpp gpu/color_gpu.cpp gpu/spatial_gpu.cpp gpu/fusion_gpu.cpp gpu/picture_graph.cpp picture_graph.cpp)
+        gpu/live.cpp gpu/replay.cpp gpu/history.cpp gpu/placement.cpp gpu/snapshot.cpp gpu/transition_gpu.cpp gpu/color_gpu.cpp gpu/spatial_gpu.cpp gpu/fusion_gpu.cpp gpu/editor_preview.cpp gpu/picture_graph.cpp picture_graph.cpp)
     target_compile_definitions(freej PRIVATE FREEJ_NATIVE_GPU_EFFECTS=$<BOOL:${FREEJ_GPU_EFFECTS_RESOLVED}>)
     target_include_directories(freej PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(freej PRIVATE freej_gpu PkgConfig::SDL)

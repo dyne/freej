@@ -55,6 +55,7 @@ void DeviceOwner::close_native() noexcept {
     color_renderer_.reset();
     spatial_renderer_.reset();
     fusion_renderer_.reset();
+    editor_renderer_.reset();
     for(auto *window:borrowed_windows_)SDL_ReleaseWindowFromGPUDevice(device_,window);
     borrowed_windows_.clear();
     if (claimed_) { SDL_ReleaseWindowFromGPUDevice(device_,window_); claimed_=false; }

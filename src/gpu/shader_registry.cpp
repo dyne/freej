@@ -33,7 +33,8 @@ std::span<const ShaderAsset> shader_assets() noexcept {
         {"color.frag", info(embedded::shader_7, sizeof(embedded::shader_7), SDL_GPU_SHADERSTAGE_FRAGMENT, 1)},
         {"generate.frag", info(embedded::shader_8, sizeof(embedded::shader_8), SDL_GPU_SHADERSTAGE_FRAGMENT, 0)},
         {"blur.frag", info(embedded::shader_9, sizeof(embedded::shader_9), SDL_GPU_SHADERSTAGE_FRAGMENT, 1)},
-        {"fusion.frag", info(embedded::shader_10, sizeof(embedded::shader_10), SDL_GPU_SHADERSTAGE_FRAGMENT, 1)}
+        {"fusion.frag", info(embedded::shader_10, sizeof(embedded::shader_10), SDL_GPU_SHADERSTAGE_FRAGMENT, 1)},
+        {"editor.frag", info(embedded::shader_11, sizeof(embedded::shader_11), SDL_GPU_SHADERSTAGE_FRAGMENT, 3)}
     };
     return assets;
 }

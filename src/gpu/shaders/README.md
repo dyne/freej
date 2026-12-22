@@ -20,6 +20,25 @@ are needed by an installed executable.
 | generate.frag | RGBA output at 0 | set 3 binding 0 Generate | 0 samplers, 1 uniform buffer |
 | blur.frag | RGBA output at 0 | set 2 binding 0 source sampler2D; set 3 binding 0 Blur | 1 sampler, 1 uniform buffer |
 | fusion.frag | RGBA output at 0 | set 2 binding 0 source sampler2D; set 3 binding 0 Fusion | 1 sampler, 1 uniform buffer |
+| editor.frag | RGBA output at 0 | set 2 bindings 0 source, 1 previous and 2 coordinate-map sampler2D; set 3 binding 0 Editor | 3 samplers, 1 uniform buffer |
+
+Editor reuses placement.vert and a 32-byte std140 block: uvec4 numerator-low,
+numerator-high, denominator-low, denominator-high; then uvec4 exchange-axes,
+normalize-hidden-RGB and two reserved zeros. Only the final published-view pass
+sets normalization; raw source passes leave it disabled. Coordinate-map row 0 encodes the x-dependent source axis,
+row 1 the y-dependent axis, as low byte R/high byte G/validity B. Invalid rows
+leave previous bytes intact. Host-resolved separable maps preserve the CPU's
+nearest sampling ties without requiring shader float64. Source RGB is decoded
+RGB24 uploaded at its original dimensions, with opaque source alpha.
+
+Straight-alpha blending uses three uint limbs, retaining the CPU's positive
+intermediates for any nonnegative int64 rational numerator/denominator. Explicit
+carry, multiplication, half rounding and eight-step bounded quotient selection
+reproduce the reference __int128 operation without an int64 shader feature.
+The no-destination-alpha branch preserves source RGB when the rounded alpha is
+zero. Each full-coverage pass reads the previous image and writes its distinct
+target/scratch partner; parity chooses the initial clear image so the last pass
+lands in the retained target. There is no fixed-function alpha blend.
 
 Fusion uses a 272-byte std140 block: ivec4(count,zero,zero,zero) followed by
 eight 32-byte color-operation records, identical to Color's mode/amount/key

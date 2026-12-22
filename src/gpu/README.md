@@ -634,3 +634,47 @@ retirement tests cover held completion and download consumers, shared sources,
 reentrant cancellation, allocation failure, loss/retry and repeated detach.
 The 512-frame changing-image case checks allocation plateau; the 10,000-frame
 Mesa case checks changing generations, resize and detach with exact pixels.
+
+The private editor offscreen path accepts immutable prepared sequence draws.
+It preflights the complete timeline before preparing a request: ordinary RGB
+video, nearest sampling and rational clip fades/opacity are supported; title,
+artwork, show, plugin, complex mixer, Lanczos and delivery-color requests retain
+the complete CPU source chain. Offline rendering keeps using CPU preparation.
+Decoded images upload at source dimensions. Two separable coordinate rows per
+draw preserve the CPU's double-precision sampling and distinct inverted edge
+ties with O(canvas width + height) host work, rather than a painted CPU canvas.
+The shader reads those rows, the source texture and the previous target; exact
+integer straight-alpha arithmetic preserves hidden RGB even when alpha rounds
+to zero. Opaque-black and transparent clears are separate contracts. A later
+composition consumer still applies its own established alpha normalization.
+
+The renderer pipeline is cached per device generation. ResourcePool charges
+source/map uploads, target, scratch and explicit readback to its existing
+64-MiB ledger. Policy preflight bounds simultaneous contributions, not the
+number of sequential clips, and inactive source caches are released. Prepared
+results own source and map leases, so that release cannot invalidate an earlier
+result. Display-only execution allocates no readback. This offscreen boundary
+does not itself change CompositionClock publication or enable a player backend.
+
+`sequence_preview_clock` is the opt-in editor handoff. Its preparation callback
+runs inside CompositionClock's existing resolve/reset/cancellation/watchdog and
+audio admission. CPU fallback has a real `views` image; deferred completion has
+an explicit `prepared_views` image description and no placeholder FrameLease.
+The clock seals the payload and every extractable source/coordinate lease with
+its request admission, then removes the mutation callback. Even an empty gap
+payload carries that admission. Copies therefore remain subject to the same
+consumer bound. Eligible deferred clocks admit at most two retained requests.
+Default clocks, offline rendering and the current player keep their CPU path.
+
+`EditorPreviewSession` consumes those completions on the native owner. Call
+`expect(request)` before preparation, `poll()` before clock evaluate/retry,
+then `submit` and `observe`/`present`. Poll queries fences without waiting and
+releases completed GPU admissions. Final consumers recheck the complete
+revision/epoch/time/sample identity and the session episode; seek/reload uses
+the controller's existing epoch/revision changes. Old device generations reject
+submission before allocating or recording work. Stop invalidates immediately
+without waiting on a fence. ResourcePool retains the request admission until
+both consumer release and GPU completion, including delayed presentation reads.
+The final editor pass normalizes hidden RGB exactly like the existing single
+source `compose_software` view; raw offscreen source rendering keeps hidden RGB.
+Window ownership, controls and player selection are separate presentation work.

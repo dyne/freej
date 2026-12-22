@@ -43,6 +43,18 @@ struct Preparation {
   void checkpoint() const;
 };
 struct PreparedAudio { int channels=0; std::vector<float> samples; };
+struct PreparedRetention {std::size_t links=0;bool exclusive=false;};
+// Explicit deferred pixels, never a placeholder FrameLease. The clock seals
+// every extractable image lease with its admission before publication.
+struct PreparedPicture {
+  CompositionRequest request;
+  FrameLayout layout{};
+  const char *kind="none";
+  std::shared_ptr<const void> payload;
+  std::function<void(const std::function<FrameLease(FrameLease)>&)> bind_admission;
+  std::function<PreparedRetention()> retention;
+};
+using PreparedPictureLease=std::shared_ptr<const PreparedPicture>;
 enum class MissingPicture { error, transparent, hold };
 
 class CompositionSource {
@@ -73,6 +85,7 @@ struct Contribution {
   FrameLease picture;
   CompositionRequest request;
   PreparedAudio audio;
+  PreparedPictureLease deferred;
 };
 struct CompletedComposition {
   CompositionRequest request;
@@ -80,6 +93,7 @@ struct CompletedComposition {
   std::vector<Contribution> contributions;
   std::vector<FrameLease> views;
   PreparedAudio audio;
+  std::vector<PreparedPictureLease> prepared_views;
 };
 using CompositionLease = std::shared_ptr<const CompletedComposition>;
 
@@ -92,6 +106,8 @@ struct CompositionOptions {
   std::function<CompositionRequest(std::int64_t,const CompositionRequest &)> request_at;
   // Interactive screen preparation only. Other consumers retain a fixed budget.
   bool stall_watchdog=false;
+  // Opt-in single-source offscreen preparation. Default consumers keep pixels.
+  std::function<std::shared_ptr<PreparedPicture>(std::size_t,const CompositionRequest&,const SourceSnapshot&,const Preparation&)> prepare_picture;
 };
 
 // Resolve every control before preparing anything,

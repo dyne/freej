@@ -22,6 +22,7 @@ struct ResourcePool::Slot {
   unsigned pins=0;
   std::vector<FrameToken> parents;
   std::vector<UploadResult> sources;
+  std::shared_ptr<const void> admission;
 };
 struct ResourcePool::Output { std::vector<Slot> slots;bool detached=false;explicit Output(unsigned count=2):slots(count){} };
 struct ResourcePool::Presentation {
@@ -124,7 +125,7 @@ void ResourcePool::poll() {
     for (auto &slot:it->second->slots) {
       if (slot.state==Slot::submitted && slot.completed && slot.released && !slot.pins) {
         SDL_ReleaseGPUFence(device_,slot.fence);slot.fence=nullptr;++stats_.fence_releases;
-        slot.sources.clear();slot.state=Slot::idle;slot.serial=0;--stats_.inflight;
+        slot.sources.clear();slot.admission.reset();slot.state=Slot::idle;slot.serial=0;--stats_.inflight;
       }
       if (slot.state!=Slot::idle) busy=true;
     }
@@ -235,7 +236,7 @@ bool ResourcePool::cancel(FrameToken token) {
   auto *slot=find(token);if (!slot || slot->state!=Slot::recording) return false;
   if (encoding_ && slot->command) { slot->cancel_requested=true;return true; }
   unpin_parent(*slot);
-  slot->sources.clear();slot->serial=0;slot->state=Slot::idle;--stats_.inflight;++stats_.cancelled;
+  slot->sources.clear();slot->admission.reset();slot->serial=0;slot->state=Slot::idle;--stats_.inflight;++stats_.cancelled;
   return true;
 }
 bool ResourcePool::submit(FrameToken token,const Encode &encode) {
@@ -340,6 +341,10 @@ bool ResourcePool::release(FrameToken token) {
   if (!DeviceOwner::is_native_thread() || encoding_) return false;
   auto *slot=find(token);if (!slot || slot->state!=Slot::submitted) return false;
   slot->released=true;poll();return true;
+}
+bool ResourcePool::retain_admission(FrameToken token,std::shared_ptr<const void> admission) {
+  auto *slot=find(token);if(!slot || slot->state!=Slot::recording || slot->admission || !admission)return false;
+  slot->admission=std::move(admission);return true;
 }
 ResourcePool::Present ResourcePool::present(FrameToken token,SDL_Window *window) {
   if(!DeviceOwner::is_native_thread() || encoding_)return Present::failed;
