@@ -1,4 +1,5 @@
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+option(FREEJ_INSTALLED_GPU_PROBE "Build the test-only installed Linux GPU probe" OFF)
 add_executable(gpu-policy-driver gpu/policy.cpp "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
 target_include_directories(gpu-policy-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME gpu-policy COMMAND gpu-policy-driver)
@@ -6,6 +7,21 @@ if(FREEJ_GPU_VULKAN_RESOLVED)
     if(UNIX AND NOT APPLE)
         find_package(X11 QUIET)
         if(X11_FOUND)
+        if(FREEJ_INSTALLED_GPU_PROBE AND NOT FREEJ_STRICT_STATIC)
+        add_library(ubuntu-vulkan-observe MODULE ubuntu-vulkan-observe.cpp)
+        target_include_directories(ubuntu-vulkan-observe PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/include" "${PROJECT_BINARY_DIR}")
+        target_include_directories(ubuntu-vulkan-observe SYSTEM PRIVATE
+            "$<TARGET_PROPERTY:freej_dependencies,INTERFACE_INCLUDE_DIRECTORIES>")
+        target_compile_options(ubuntu-vulkan-observe PRIVATE
+            "$<TARGET_PROPERTY:freej_dependencies,INTERFACE_COMPILE_OPTIONS>")
+        target_compile_definitions(ubuntu-vulkan-observe PRIVATE
+            "$<TARGET_PROPERTY:freej_dependencies,INTERFACE_COMPILE_DEFINITIONS>")
+        target_link_libraries(ubuntu-vulkan-observe PRIVATE ${CMAKE_DL_LIBS} X11::X11)
+        add_test(NAME gpu-ubuntu-smoke COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/ubuntu-vulkan.py"
+            --freej "$<TARGET_FILE:freej>" --observer "$<TARGET_FILE:ubuntu-vulkan-observe>"
+            --scratch "${CMAKE_CURRENT_BINARY_DIR}/gpu-ubuntu-smoke")
+        set_tests_properties(gpu-ubuntu-smoke PROPERTIES TIMEOUT 65 SKIP_RETURN_CODE 77)
+        endif()
         add_executable(gpu-present-window-manager gpu/window_manager.cpp)
         target_link_libraries(gpu-present-window-manager PRIVATE X11::X11)
         add_executable(gpu-present-driver gpu/present.cpp
