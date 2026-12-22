@@ -498,6 +498,45 @@ function(freej_engine_test target source)
 endfunction()
 
 freej_engine_test(frame-step-test show-replay/frame-step-test.cpp)
+add_executable(gpu-reference-driver gpu/reference.cpp)
+if(FREEJ_STRICT_STATIC)
+    freej_link_static_profile(gpu-reference-driver)
+else()
+    target_link_libraries(gpu-reference-driver PRIVATE freej_dependencies)
+endif()
+foreach(reference_case IN ITEMS replay mutation)
+    add_test(NAME gpu-reference-${reference_case} COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpu/reference.py" "$<TARGET_FILE:gpu-reference-driver>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpu/reference.json"
+        "${CMAKE_CURRENT_BINARY_DIR}/gpu-reference-${reference_case}" ${reference_case})
+    set_tests_properties(gpu-reference-${reference_case} PROPERTIES TIMEOUT 20
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+endforeach()
+add_executable(gpu-scenes-driver gpu/scenes.cpp)
+target_include_directories(gpu-scenes-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+if(FREEJ_STRICT_STATIC)
+    freej_link_static_profile(gpu-scenes-driver)
+else()
+    target_link_libraries(gpu-scenes-driver PRIVATE libfreej)
+endif()
+add_test(NAME gpu-cpu-reference COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpu/scenes.py" "$<TARGET_FILE:gpu-scenes-driver>"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpu/scenes.json" "${CMAKE_CURRENT_BINARY_DIR}/gpu-cpu-reference"
+    "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/clock.js")
+set_tests_properties(gpu-cpu-reference PROPERTIES TIMEOUT 90
+    ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+add_executable(gpu-replay-driver gpu/measure.cpp)
+target_include_directories(gpu-replay-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+if(FREEJ_STRICT_STATIC)
+    freej_link_static_profile(gpu-replay-driver)
+else()
+    target_link_libraries(gpu-replay-driver PRIVATE libfreej)
+endif()
+add_test(NAME gpu-replay-metrics COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpu/measure.py" "$<TARGET_FILE:gpu-replay-driver>"
+    "${CMAKE_CURRENT_BINARY_DIR}/gpu-replay-metrics")
+set_tests_properties(gpu-replay-metrics PROPERTIES TIMEOUT 30
+    ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(mixer-reference-driver mixer/reference.cpp)
     target_include_directories(mixer-reference-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")

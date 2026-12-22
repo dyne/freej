@@ -1,0 +1,1801 @@
+{
+  "schema": 1,
+  "provenance": "SDL 3.4.20 live CPU ViewPort traversal and separate software editor on Debian 13; before GPU backend changes. Native pixel byte order, 25 Hz script clock; frame timestamps excluded, observed generations retained.",
+  "live": [
+    {
+      "frames": [
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 0,
+          "focus": 0,
+          "mixer_compared": true,
+          "output_generation": 1,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            }
+          ],
+          "script_dispatches": 1,
+          "source_generations": [
+            1
+          ],
+          "tick": 0,
+          "script_calls": 1,
+          "sha256": "971e3183ea50952b90e79b51c801a8ec73723b776e62473d5ceae8d5df390cd4"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 1,
+          "focus": 0,
+          "mixer_compared": true,
+          "output_generation": 2,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            }
+          ],
+          "script_dispatches": 2,
+          "source_generations": [
+            2
+          ],
+          "tick": 1,
+          "script_calls": 2,
+          "sha256": "947dacc8a7110f5945bf4834fcff73c7485f3334ba15ffbf37b81852465a7c94"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 2,
+          "focus": 0,
+          "mixer_compared": true,
+          "output_generation": 3,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            }
+          ],
+          "script_dispatches": 3,
+          "source_generations": [
+            2
+          ],
+          "tick": 2,
+          "script_calls": 3,
+          "sha256": "947dacc8a7110f5945bf4834fcff73c7485f3334ba15ffbf37b81852465a7c94"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 3,
+          "focus": 0,
+          "mixer_compared": false,
+          "output_generation": 4,
+          "placements": [
+            {
+              "angle": 90,
+              "x": 3,
+              "y": 2
+            }
+          ],
+          "script_dispatches": 4,
+          "source_generations": [
+            2
+          ],
+          "tick": 3,
+          "script_calls": 4,
+          "sha256": "55166eb3d3d8eb7b22431c30911568d1301b7374f34d6cc28a3866e118cffd9c"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 4,
+          "focus": 0,
+          "mixer_compared": false,
+          "output_generation": 5,
+          "placements": [
+            {
+              "angle": 180,
+              "x": 3,
+              "y": 2
+            }
+          ],
+          "script_dispatches": 5,
+          "source_generations": [
+            2
+          ],
+          "tick": 4,
+          "script_calls": 5,
+          "sha256": "ea2bd397fafafd0d8b6fb16c5c0b16aab44b3771c2925e993da4687745e4ce73"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 5,
+          "focus": 0,
+          "mixer_compared": true,
+          "output_generation": 6,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            }
+          ],
+          "script_dispatches": 6,
+          "source_generations": [
+            3
+          ],
+          "tick": 5,
+          "script_calls": 6,
+          "sha256": "8d358ad0d11ae8e88125c628329bd460ed804e591d2c05e9e96918581b4a5f1e"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 6,
+          "focus": 0,
+          "mixer_compared": true,
+          "output_generation": 7,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            }
+          ],
+          "script_dispatches": 7,
+          "source_generations": [
+            4
+          ],
+          "tick": 6,
+          "script_calls": 7,
+          "sha256": "ec6a1d20d5b31a3eb20e461b1d2880c14afac039a5e8d19134e6f15ba8e030c9"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 7,
+          "focus": 0,
+          "mixer_compared": true,
+          "output_generation": 8,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            }
+          ],
+          "script_dispatches": 8,
+          "source_generations": [
+            5
+          ],
+          "tick": 7,
+          "script_calls": 8,
+          "sha256": "07af978afdea3c49b6f3eff7e34c10b7fdecf1f2dd591e77688d6df432af351b"
+        }
+      ],
+      "height": 11,
+      "inputs": [
+        {
+          "height": 3,
+          "id": 0,
+          "input_stride": 28,
+          "published_stride": 20,
+          "width": 5,
+          "sha256": "e2bc3cde57afc0c8a808fdcb3a096a65650c7a14cb72884ad9a9eb64fa8a8810"
+        }
+      ],
+      "name": "one-movie",
+      "row_stride": 80,
+      "width": 17
+    },
+    {
+      "frames": [
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 0,
+          "focus": 0,
+          "mixer_compared": true,
+          "output_generation": 1,
+          "placements": [
+            {
+              "angle": 0,
+              "x": -2,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 1,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 5
+            }
+          ],
+          "script_dispatches": 1,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 0,
+          "script_calls": 1,
+          "sha256": "7395ecc6e3f2ae23cc2e0a4fa089bd277ac46e8002912dd721eee7d13bc5f28c"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 1,
+          "focus": 1,
+          "mixer_compared": true,
+          "output_generation": 2,
+          "placements": [
+            {
+              "angle": 0,
+              "x": -1,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 2,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 8,
+              "y": 5
+            }
+          ],
+          "script_dispatches": 2,
+          "source_generations": [
+            2,
+            2,
+            1,
+            1
+          ],
+          "tick": 1,
+          "script_calls": 2,
+          "sha256": "b76ea0c24c26f63a4f6b12215a18cac1cb67a85d9dfec0e67bf1b10c211e0409"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 2,
+          "focus": 2,
+          "mixer_compared": true,
+          "output_generation": 3,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 6,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 9,
+              "y": 6
+            }
+          ],
+          "script_dispatches": 3,
+          "source_generations": [
+            3,
+            3,
+            1,
+            1
+          ],
+          "tick": 2,
+          "script_calls": 3,
+          "sha256": "2018bcc9221bd346fe290425528aee610acbdeb0c6f21c8ffb01a81f11b18a6b"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 3,
+          "focus": 3,
+          "mixer_compared": true,
+          "output_generation": 4,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 1,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 10,
+              "y": 6
+            }
+          ],
+          "script_dispatches": 4,
+          "source_generations": [
+            4,
+            4,
+            1,
+            1
+          ],
+          "tick": 3,
+          "script_calls": 4,
+          "sha256": "1d279a2734baff92b7346c48d0d7617b3f6761a8a36137f88fbf0485efacd2c4"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 4,
+          "focus": 0,
+          "mixer_compared": true,
+          "output_generation": 5,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 2,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 8,
+              "y": 5
+            },
+            {
+              "angle": 0,
+              "x": 11,
+              "y": 7
+            }
+          ],
+          "script_dispatches": 5,
+          "source_generations": [
+            5,
+            5,
+            1,
+            1
+          ],
+          "tick": 4,
+          "script_calls": 5,
+          "sha256": "b1190d847d3da486fadb59237a217071ec9ed20291ae195459658a4b50a7f8fa"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 5,
+          "focus": 1,
+          "mixer_compared": true,
+          "output_generation": 6,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 6,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 9,
+              "y": 5
+            },
+            {
+              "angle": 0,
+              "x": 12,
+              "y": 7
+            }
+          ],
+          "script_dispatches": 6,
+          "source_generations": [
+            6,
+            6,
+            1,
+            1
+          ],
+          "tick": 5,
+          "script_calls": 6,
+          "sha256": "606a7d4c1310c487df8f94517cac74393cd97c2def7b09acea9b5235ec8fbdaa"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 6,
+          "focus": 2,
+          "mixer_compared": true,
+          "output_generation": 7,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 10,
+              "y": 6
+            },
+            {
+              "angle": 0,
+              "x": 13,
+              "y": 8
+            }
+          ],
+          "script_dispatches": 7,
+          "source_generations": [
+            7,
+            7,
+            1,
+            1
+          ],
+          "tick": 6,
+          "script_calls": 7,
+          "sha256": "17cdf0fac62ca60f23f55e37c1eeac3e1255ea8459d3c02faa6bd25f7bcc5ed1"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 7,
+          "focus": 3,
+          "mixer_compared": true,
+          "output_generation": 8,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 8,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 11,
+              "y": 6
+            },
+            {
+              "angle": 0,
+              "x": -2,
+              "y": 8
+            }
+          ],
+          "script_dispatches": 8,
+          "source_generations": [
+            8,
+            8,
+            1,
+            1
+          ],
+          "tick": 7,
+          "script_calls": 8,
+          "sha256": "959da858bff4f6bb8428cd3601ed6abed55d1c10aa873fbe851961ed1a694514"
+        }
+      ],
+      "height": 11,
+      "inputs": [
+        {
+          "height": 3,
+          "id": 0,
+          "input_stride": 28,
+          "published_stride": 20,
+          "width": 5,
+          "sha256": "e2bc3cde57afc0c8a808fdcb3a096a65650c7a14cb72884ad9a9eb64fa8a8810"
+        },
+        {
+          "height": 5,
+          "id": 1,
+          "input_stride": 36,
+          "published_stride": 28,
+          "width": 7,
+          "sha256": "52b7e52761d781b4d2755c6c6a3cf69165408f4af209b93f319b4cf649f4e9e8"
+        },
+        {
+          "height": 7,
+          "id": 2,
+          "input_stride": 28,
+          "published_stride": 20,
+          "width": 5,
+          "sha256": "359b472a4ca7098e5a4634cbd3a8af146d8230e42852b6562848c67f5c1378c9"
+        },
+        {
+          "height": 3,
+          "id": 3,
+          "input_stride": 36,
+          "published_stride": 28,
+          "width": 7,
+          "sha256": "be650af5f49f25df699039d7c7337954ea27bf5ccfb9b4dbd113dc5dcdc52538"
+        }
+      ],
+      "name": "two-videos-logo-caption",
+      "row_stride": 80,
+      "width": 17
+    },
+    {
+      "frames": [
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 0,
+          "focus": 0,
+          "mixer_compared": true,
+          "output_generation": 1,
+          "placements": [
+            {
+              "angle": 0,
+              "x": -2,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 1,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 5
+            },
+            {
+              "angle": 0,
+              "x": 10,
+              "y": 7
+            },
+            {
+              "angle": 0,
+              "x": 13,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 0,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 3
+            }
+          ],
+          "script_dispatches": 1,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 0,
+          "script_calls": 1,
+          "sha256": "a49bfeb0dcf9c3d09f40d8f72bbc151876b084dc6feda3221617580d8c099a5e"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 1,
+          "focus": 1,
+          "mixer_compared": true,
+          "output_generation": 2,
+          "placements": [
+            {
+              "angle": 0,
+              "x": -1,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 2,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 8,
+              "y": 5
+            },
+            {
+              "angle": 0,
+              "x": 11,
+              "y": 7
+            },
+            {
+              "angle": 0,
+              "x": -2,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 1,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 3
+            }
+          ],
+          "script_dispatches": 2,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 1,
+          "script_calls": 2,
+          "sha256": "bf7544b25d1002c0d44de5170f3a585fcc2ef8a74fa00b3962b1d2fbcd122b70"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 2,
+          "focus": 2,
+          "mixer_compared": true,
+          "output_generation": 3,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 6,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 9,
+              "y": 6
+            },
+            {
+              "angle": 0,
+              "x": 12,
+              "y": 8
+            },
+            {
+              "angle": 0,
+              "x": -1,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 2,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 4
+            }
+          ],
+          "script_dispatches": 3,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 2,
+          "script_calls": 3,
+          "sha256": "3eae204caf856aea8aab4fa078d73553531f341793bac3b547bf82df1a03251c"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 3,
+          "focus": 3,
+          "mixer_compared": true,
+          "output_generation": 4,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 1,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 10,
+              "y": 6
+            },
+            {
+              "angle": 0,
+              "x": 13,
+              "y": 8
+            },
+            {
+              "angle": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 6,
+              "y": 4
+            }
+          ],
+          "script_dispatches": 4,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 3,
+          "script_calls": 4,
+          "sha256": "f26f471d66ee3f8aa74c23a773eb2db349cc6270c960d818dc001215695e74d5"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 4,
+          "focus": 4,
+          "mixer_compared": true,
+          "output_generation": 5,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 2,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 8,
+              "y": 5
+            },
+            {
+              "angle": 0,
+              "x": 11,
+              "y": 7
+            },
+            {
+              "angle": 0,
+              "x": -2,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 1,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 5
+            }
+          ],
+          "script_dispatches": 5,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 4,
+          "script_calls": 5,
+          "sha256": "1bd6492042735cbafe69a2d92bc10a197f5115d3a3bcd582f5b653557fe1ea75"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 5,
+          "focus": 5,
+          "mixer_compared": true,
+          "output_generation": 6,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 6,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 9,
+              "y": 5
+            },
+            {
+              "angle": 0,
+              "x": 12,
+              "y": 7
+            },
+            {
+              "angle": 0,
+              "x": -1,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 2,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 8,
+              "y": 5
+            }
+          ],
+          "script_dispatches": 6,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 5,
+          "script_calls": 6,
+          "sha256": "e8cb0ff658728613b8c0dc42b57484cf2c60c2232c58738bc272d2118d76fc37"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 6,
+          "focus": 6,
+          "mixer_compared": true,
+          "output_generation": 7,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 10,
+              "y": 6
+            },
+            {
+              "angle": 0,
+              "x": 13,
+              "y": 8
+            },
+            {
+              "angle": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 6,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 9,
+              "y": 6
+            }
+          ],
+          "script_dispatches": 7,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 6,
+          "script_calls": 7,
+          "sha256": "20fbff0f62b1625e604f5dc3ea40bc30c786913194f3aa69e1e3e6ed8bbb66da"
+        },
+        {
+          "clear": true,
+          "clock_den": 25,
+          "clock_num": 7,
+          "focus": 7,
+          "mixer_compared": true,
+          "output_generation": 8,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 8,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 11,
+              "y": 6
+            },
+            {
+              "angle": 0,
+              "x": -2,
+              "y": 8
+            },
+            {
+              "angle": 0,
+              "x": 1,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 10,
+              "y": 6
+            }
+          ],
+          "script_dispatches": 8,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 7,
+          "script_calls": 8,
+          "sha256": "e73bb3c6e94e3d82111186dd93ba2447aa9ff0bb0b98f4460f638b5a62a61149"
+        }
+      ],
+      "height": 11,
+      "inputs": [
+        {
+          "height": 3,
+          "id": 0,
+          "input_stride": 28,
+          "published_stride": 20,
+          "width": 5,
+          "sha256": "f229ce7c475327c0553b1676880f96236114a7e5277dc26bdbbb6d5ce03d2708"
+        },
+        {
+          "height": 5,
+          "id": 1,
+          "input_stride": 36,
+          "published_stride": 28,
+          "width": 7,
+          "sha256": "5bfe531a722449cc0f3b38c0e6324a3e2888201c2d98bfb7a038ed66dd440a04"
+        },
+        {
+          "height": 7,
+          "id": 2,
+          "input_stride": 28,
+          "published_stride": 20,
+          "width": 5,
+          "sha256": "359b472a4ca7098e5a4634cbd3a8af146d8230e42852b6562848c67f5c1378c9"
+        },
+        {
+          "height": 3,
+          "id": 3,
+          "input_stride": 36,
+          "published_stride": 28,
+          "width": 7,
+          "sha256": "be650af5f49f25df699039d7c7337954ea27bf5ccfb9b4dbd113dc5dcdc52538"
+        },
+        {
+          "height": 5,
+          "id": 4,
+          "input_stride": 28,
+          "published_stride": 20,
+          "width": 5,
+          "sha256": "35b857b24a9398f8fa19f51c4cb50e5dc8e338807dd07ffb69f63798b83aaf78"
+        },
+        {
+          "height": 7,
+          "id": 5,
+          "input_stride": 36,
+          "published_stride": 28,
+          "width": 7,
+          "sha256": "2ac7abac3696ad7c09e800f8af337dd823a15781e6b933a12306fb506448cb7c"
+        },
+        {
+          "height": 3,
+          "id": 6,
+          "input_stride": 28,
+          "published_stride": 20,
+          "width": 5,
+          "sha256": "d2285e2d836b0f377516fde05c15b80307f1fa65f3b7e9f3b3e0b57938ee74bb"
+        },
+        {
+          "height": 5,
+          "id": 7,
+          "input_stride": 36,
+          "published_stride": 28,
+          "width": 7,
+          "sha256": "4f89386a6e8ac136f7c3cc267397535f22752b32c6b22288c8e59a009ad4e468"
+        }
+      ],
+      "name": "eight-translucent-tiles",
+      "row_stride": 80,
+      "width": 17
+    },
+    {
+      "frames": [
+        {
+          "clear": false,
+          "clock_den": 25,
+          "clock_num": 0,
+          "focus": 0,
+          "mixer_compared": true,
+          "output_generation": 1,
+          "placements": [
+            {
+              "angle": 0,
+              "x": -2,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 1,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 5
+            },
+            {
+              "angle": 0,
+              "x": 10,
+              "y": 7
+            },
+            {
+              "angle": 0,
+              "x": 13,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 0,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 3
+            }
+          ],
+          "script_dispatches": 1,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 0,
+          "script_calls": 1,
+          "sha256": "a49bfeb0dcf9c3d09f40d8f72bbc151876b084dc6feda3221617580d8c099a5e"
+        },
+        {
+          "clear": false,
+          "clock_den": 25,
+          "clock_num": 1,
+          "focus": 1,
+          "mixer_compared": true,
+          "output_generation": 2,
+          "placements": [
+            {
+              "angle": 0,
+              "x": -1,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 2,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 8,
+              "y": 5
+            },
+            {
+              "angle": 0,
+              "x": 11,
+              "y": 7
+            },
+            {
+              "angle": 0,
+              "x": -2,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 1,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 3
+            }
+          ],
+          "script_dispatches": 2,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 1,
+          "script_calls": 2,
+          "sha256": "30528331e47f0ad776e486b95ab4a162dfdfbb8ea42f399e9e5aafd415876933"
+        },
+        {
+          "clear": false,
+          "clock_den": 25,
+          "clock_num": 2,
+          "focus": 2,
+          "mixer_compared": true,
+          "output_generation": 3,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 6,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 9,
+              "y": 6
+            },
+            {
+              "angle": 0,
+              "x": 12,
+              "y": 8
+            },
+            {
+              "angle": 0,
+              "x": -1,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 2,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 4
+            }
+          ],
+          "script_dispatches": 3,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 2,
+          "script_calls": 3,
+          "sha256": "75f02d4bd9967a56639bcc5a0168c6529116442d1aabe9be6fc3d6ead85bbd9f"
+        },
+        {
+          "clear": false,
+          "clock_den": 25,
+          "clock_num": 3,
+          "focus": 3,
+          "mixer_compared": true,
+          "output_generation": 4,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 1,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 10,
+              "y": 6
+            },
+            {
+              "angle": 0,
+              "x": 13,
+              "y": 8
+            },
+            {
+              "angle": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 6,
+              "y": 4
+            }
+          ],
+          "script_dispatches": 4,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 3,
+          "script_calls": 4,
+          "sha256": "5f0c61fcaa2e1822bb14e283605b1a74f24ec5a7b69d9f79cf73e4fdf5a79a5a"
+        },
+        {
+          "clear": false,
+          "clock_den": 25,
+          "clock_num": 4,
+          "focus": 4,
+          "mixer_compared": true,
+          "output_generation": 5,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 2,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 8,
+              "y": 5
+            },
+            {
+              "angle": 0,
+              "x": 11,
+              "y": 7
+            },
+            {
+              "angle": 0,
+              "x": -2,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 1,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 5
+            }
+          ],
+          "script_dispatches": 5,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 4,
+          "script_calls": 5,
+          "sha256": "aa2b090b220a3f56764838e8e4d4c7f057a8eda60ee33811dff104b2cf6507e3"
+        },
+        {
+          "clear": false,
+          "clock_den": 25,
+          "clock_num": 5,
+          "focus": 5,
+          "mixer_compared": true,
+          "output_generation": 6,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 6,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 9,
+              "y": 5
+            },
+            {
+              "angle": 0,
+              "x": 12,
+              "y": 7
+            },
+            {
+              "angle": 0,
+              "x": -1,
+              "y": -1
+            },
+            {
+              "angle": 0,
+              "x": 2,
+              "y": 1
+            },
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 3
+            },
+            {
+              "angle": 0,
+              "x": 8,
+              "y": 5
+            }
+          ],
+          "script_dispatches": 6,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 5,
+          "script_calls": 6,
+          "sha256": "8647eacc01bb3b5a53bf080c2ad39c4f52aab55686aad410211ceab41499597b"
+        },
+        {
+          "clear": false,
+          "clock_den": 25,
+          "clock_num": 6,
+          "focus": 6,
+          "mixer_compared": true,
+          "output_generation": 7,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 10,
+              "y": 6
+            },
+            {
+              "angle": 0,
+              "x": 13,
+              "y": 8
+            },
+            {
+              "angle": 0,
+              "x": 0,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 3,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 6,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 9,
+              "y": 6
+            }
+          ],
+          "script_dispatches": 7,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 6,
+          "script_calls": 7,
+          "sha256": "dd17f813c8ba2e9f33ebaccda17024cf03b10212dfbcf7f2031c3da171c1df96"
+        },
+        {
+          "clear": false,
+          "clock_den": 25,
+          "clock_num": 7,
+          "focus": 7,
+          "mixer_compared": true,
+          "output_generation": 8,
+          "placements": [
+            {
+              "angle": 0,
+              "x": 5,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 8,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 11,
+              "y": 6
+            },
+            {
+              "angle": 0,
+              "x": -2,
+              "y": 8
+            },
+            {
+              "angle": 0,
+              "x": 1,
+              "y": 0
+            },
+            {
+              "angle": 0,
+              "x": 4,
+              "y": 2
+            },
+            {
+              "angle": 0,
+              "x": 7,
+              "y": 4
+            },
+            {
+              "angle": 0,
+              "x": 10,
+              "y": 6
+            }
+          ],
+          "script_dispatches": 8,
+          "source_generations": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "tick": 7,
+          "script_calls": 8,
+          "sha256": "f95a654437903322e62862f2148f523be6024efc727407f8bf5eb60454914e7d"
+        }
+      ],
+      "height": 11,
+      "inputs": [
+        {
+          "height": 3,
+          "id": 0,
+          "input_stride": 28,
+          "published_stride": 20,
+          "width": 5,
+          "sha256": "f229ce7c475327c0553b1676880f96236114a7e5277dc26bdbbb6d5ce03d2708"
+        },
+        {
+          "height": 5,
+          "id": 1,
+          "input_stride": 36,
+          "published_stride": 28,
+          "width": 7,
+          "sha256": "5bfe531a722449cc0f3b38c0e6324a3e2888201c2d98bfb7a038ed66dd440a04"
+        },
+        {
+          "height": 7,
+          "id": 2,
+          "input_stride": 28,
+          "published_stride": 20,
+          "width": 5,
+          "sha256": "359b472a4ca7098e5a4634cbd3a8af146d8230e42852b6562848c67f5c1378c9"
+        },
+        {
+          "height": 3,
+          "id": 3,
+          "input_stride": 36,
+          "published_stride": 28,
+          "width": 7,
+          "sha256": "be650af5f49f25df699039d7c7337954ea27bf5ccfb9b4dbd113dc5dcdc52538"
+        },
+        {
+          "height": 5,
+          "id": 4,
+          "input_stride": 28,
+          "published_stride": 20,
+          "width": 5,
+          "sha256": "35b857b24a9398f8fa19f51c4cb50e5dc8e338807dd07ffb69f63798b83aaf78"
+        },
+        {
+          "height": 7,
+          "id": 5,
+          "input_stride": 36,
+          "published_stride": 28,
+          "width": 7,
+          "sha256": "2ac7abac3696ad7c09e800f8af337dd823a15781e6b933a12306fb506448cb7c"
+        },
+        {
+          "height": 3,
+          "id": 6,
+          "input_stride": 28,
+          "published_stride": 20,
+          "width": 5,
+          "sha256": "d2285e2d836b0f377516fde05c15b80307f1fa65f3b7e9f3b3e0b57938ee74bb"
+        },
+        {
+          "height": 5,
+          "id": 7,
+          "input_stride": 36,
+          "published_stride": 28,
+          "width": 7,
+          "sha256": "4f89386a6e8ac136f7c3cc267397535f22752b32c6b22288c8e59a009ad4e468"
+        }
+      ],
+      "name": "no-clear-feedback",
+      "row_stride": 80,
+      "width": 17
+    }
+  ],
+  "editor": [
+    {
+      "name": "editor-1-movies",
+      "project_sha256": "51dff284f5bf6eb8d3cd41a7257325e845649fe8b9c7c4a56b15aae26321e928",
+      "inputs": [
+        {
+          "source": 0,
+          "raw_sha256": "dd67e47baf2a86b41b4e4738b96cf10ff3822b74b0ca16b69d7b7763e72c77ca"
+        }
+      ],
+      "frames": [
+        {
+          "tick": 0,
+          "clock_num": 0,
+          "clock_den": 25,
+          "sha256": "46fa6ce30d049093b34503510742f1870295d511a512e97c982464be76a9c718"
+        },
+        {
+          "tick": 3,
+          "clock_num": 3,
+          "clock_den": 25,
+          "sha256": "4dde905cb2a93992e6df998abce46efb099312a07c5e4afa60ec6086dc5a3855"
+        },
+        {
+          "tick": 7,
+          "clock_num": 7,
+          "clock_den": 25,
+          "sha256": "448ed24d7aa17ecb0edc7907c32a17255bd69fc23e37c38274921197291d42ef"
+        }
+      ]
+    },
+    {
+      "name": "editor-2-movies",
+      "project_sha256": "02a2aee3d9f11a080da2057dd1e7f4c7e70a300eb28e5d284e41df4b7076252d",
+      "inputs": [
+        {
+          "source": 0,
+          "raw_sha256": "dd67e47baf2a86b41b4e4738b96cf10ff3822b74b0ca16b69d7b7763e72c77ca"
+        },
+        {
+          "source": 1,
+          "raw_sha256": "a758191d8f962d2f7d82f884fd344518b78867cdfc2a7d0b66af51136a1791ee"
+        }
+      ],
+      "frames": [
+        {
+          "tick": 0,
+          "clock_num": 0,
+          "clock_den": 25,
+          "sha256": "46fa6ce30d049093b34503510742f1870295d511a512e97c982464be76a9c718"
+        },
+        {
+          "tick": 3,
+          "clock_num": 3,
+          "clock_den": 25,
+          "sha256": "4dd77d80d7fc87b7e1fa79d0ed772207f1cfa887aa3fac773273d8b2099296d4"
+        },
+        {
+          "tick": 7,
+          "clock_num": 7,
+          "clock_den": 25,
+          "sha256": "e57458c899cb4e31a5847244a745c698f2be4ad9b09111eb1e843b8accdca650"
+        }
+      ]
+    }
+  ],
+  "clock_sha256": "6ef309879e868ca25b8ac860518f3abead1eac7bf20f0b2616ce48868994d5d0"
+}

@@ -25,6 +25,9 @@
 #include <layer.h>
 #include <blitter.h>
 #include <linklist.h>
+#ifdef FREEJ_SHOW_TESTING
+#include "gpu/cpu_replay.h"
+#endif
 
 
 #include <config.h>
@@ -140,6 +143,9 @@ void Blitter::crop_at(Layer *layer, ViewPort *screen, Geometry *source, int x, i
 }
 
 void Blitter::draw_linear(Blit &blit, void *pixels, void *target) {
+#ifdef FREEJ_SHOW_TESTING
+  freej_gpu::CpuReplay::Measure timing(freej_gpu::CpuReplay::blend);
+#endif
   auto *out = static_cast<uint32_t *>(target) + blit.scr_offset;
   auto *in = static_cast<uint32_t *>(pixels) + blit.lay_offset;
   freej_mixer::draw_rows(in, out, blit.lay_bytepitch, blit.lay_height, blit.lay_stride, blit.scr_stride,
@@ -150,6 +156,9 @@ void Blitter::draw_linear(Blit &blit, void *pixels, void *target) {
 }
 
 const char *Blitter::draw_sdl(Blit &blit, void *pixels, SDL_Surface *target) {
+#ifdef FREEJ_SHOW_TESTING
+  freej_gpu::CpuReplay::Measure timing(freej_gpu::CpuReplay::blend);
+#endif
   struct Context { Blit *blit; Geometry *geometry; } context{&blit, geo};
   return freej_mixer::draw_surface(pixels, blit.sdl_rect, target, blit.sdl_destination,
       [](void *source, SDL_Rect *from, SDL_Surface *destination, SDL_Rect *to, void *opaque) {
