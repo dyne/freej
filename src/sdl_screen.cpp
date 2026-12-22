@@ -37,6 +37,9 @@
 #include "sdl_pixels.h"
 #include "sdl_video_thread.h"
 #include "engine/frame_storage.h"
+#ifdef FREEJ_SHOW_TESTING
+#include "gpu/cpu_replay.h"
+#endif
 
 // our objects are allowed to be created trough the factory engine
 FACTORY_REGISTER_INSTANTIATOR(ViewPort, SdlScreen, Screen, sdl);
@@ -111,6 +114,9 @@ void SdlScreen::setup_blits(Layer *lay) {
 }
 
 void SdlScreen::blit(Layer *layer) {
+#ifdef FREEJ_SHOW_TESTING
+  freej_gpu::CpuReplay::Measure placement(freej_gpu::CpuReplay::placement);
+#endif
   auto *blit = layer->current_blit;
   if (!blit)
     return;
@@ -179,6 +185,9 @@ void SdlScreen::blit(Layer *layer) {
   if (!blit->lay_height)
     return;
 
+#ifdef FREEJ_SHOW_TESTING
+  placement.finish();
+#endif
   if (blit->type == Blit::LINEAR && blit->fun) {
     layer->blitter->draw_linear(*blit, pixels, get_surface());
   } else if (blit->type == Blit::SDL && blit->sdl_fun) {
