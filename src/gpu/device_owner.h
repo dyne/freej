@@ -14,6 +14,11 @@ enum class DeviceState { uninitialized, ready, retiring, failed };
 class ResourcePool;
 struct ResourceStats;
 struct FrameAdmission;
+struct FrameToken;
+struct GraphTextureInput;
+struct ColorPlan;
+struct SpatialPlan;
+struct TransitionPlan;
 struct TransitionInput;
 class TransitionRenderer;
 struct ColorInput;
@@ -68,6 +73,9 @@ public:
     static void cancel_dispatch_for_test(bool value);
 #endif
 private:
+    friend bool encode_picture_color(DeviceOwner&,FrameToken,const ColorPlan&,const std::vector<GraphTextureInput>&);
+    friend bool encode_picture_spatial(DeviceOwner&,FrameToken,const SpatialPlan&,const std::vector<GraphTextureInput>&);
+    friend bool encode_picture_transition(DeviceOwner&,FrameToken,const TransitionPlan&,const std::vector<GraphTextureInput>&);
     friend FrameAdmission render_transition(DeviceOwner&,std::uint64_t,const TransitionInput&,bool);
     friend FrameAdmission render_color(DeviceOwner&,std::uint64_t,const ColorInput&,bool);
     friend FrameAdmission render_spatial(DeviceOwner&,std::uint64_t,const SpatialInput&,bool);

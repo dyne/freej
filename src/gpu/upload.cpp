@@ -144,6 +144,12 @@ void UploadCache::evict_idle(const std::vector<FrozenDraw> &preserve) {
     if (!keep && it->use_count()==1 && !(*it)->fence) it=entries_.erase(it); else ++it;
   }
 }
+void UploadCache::evict_idle() {
+  if(!DeviceOwner::is_native_thread())return;
+  for(auto it=entries_.begin();it!=entries_.end();) {
+    if(it->use_count()==1 && !(*it)->fence)it=entries_.erase(it);else ++it;
+  }
+}
 UploadResult UploadCache::lookup(const FrozenDraw &draw) {
   if (!DeviceOwner::is_native_thread()) return {nullptr,"owner-thread"};
   if (!draw.frame || !draw.cpu_reason.empty()) return {nullptr,"cpu-only-snapshot"};

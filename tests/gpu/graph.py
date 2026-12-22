@@ -1,0 +1,212 @@
+"""Production JS graph partition, actual resident textures and transfer counters."""
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import subprocess
+import struct
+import sys
+import tempfile
+
+cli, helper, output = map(lambda s: Path(s).resolve(),sys.argv[1:4])
+output.mkdir(parents=True,exist_ok=True)
+parent=output;output=Path(tempfile.mkdtemp(prefix='run-',dir=parent))
+(parent/'latest.json').write_text(json.dumps({'path':str(output)})+'\n')
+mode=sys.argv[4] if len(sys.argv)>4 else 'vulkan'
+env=dict(os.environ,SDL_VIDEODRIVER='x11',SDL_AUDIODRIVER='dummy',MESA_SHADER_CACHE_DISABLE='true')
+forced=env.get('FREEJ_GPU_TEST_ICD')
+if forced: env.update(VK_DRIVER_FILES=forced,VK_ICD_FILENAMES=forced)
+server=None;r=None
+if mode=='vulkan':
+    r,w=os.pipe()
+    with (output/'xvfb.log').open('wb') as log:
+        server=subprocess.Popen(['Xvfb','-displayfd',str(w),'-screen','0','800x600x24','-nolisten','tcp','-ac'],pass_fds=(w,),stdout=log,stderr=log)
+    os.close(w)
+else:env['SDL_VIDEODRIVER']='dummy'
+try:
+    if r is not None:
+        if not select.select([r],[],[],10)[0]: raise RuntimeError('Xvfb readiness')
+        env['DISPLAY']=':'+os.read(r,32).decode().strip()
+    script=output/'show.js'
+    script.write_text('try { include('+json.dumps(str(helper))+');\n'+Path(__file__).with_suffix('.js').read_text()+
+                     '\n} catch(e) {echo("GRAPH_ERROR:"+String(e)); quit();}\n')
+    effects=len(sys.argv)<6 or sys.argv[5]=='1'
+    fixture=Path(sys.argv[6]).resolve() if len(sys.argv)>6 and sys.argv[6]!='builtin' else None
+    home=output/'home';(home/'.freej/plugins').mkdir(parents=True,exist_ok=True)
+    if fixture:shutil.copy2(fixture,home/'.freej/plugins/graph-fixture.so')
+    env['HOME']=str(home)
+    captures={}
+    for selected in (['off','vulkan'] if mode=='vulkan' else ['off']):
+        tracefile=output/(selected+'-plugin.trace');env['FREEJ_EFFECT_TRACE']=str(tracefile)
+        command=[str(cli),'--gpu',selected,'-c','-s','32x16','-j',str(script)]
+        start=datetime.datetime.now(datetime.timezone.utc).isoformat()
+        p=subprocess.run(command,cwd=output,env=env,capture_output=True,timeout=120)
+        (output/(selected+'.stdout')).write_bytes(p.stdout);(output/(selected+'.stderr')).write_bytes(p.stderr)
+        (output/(selected+'-run.json')).write_text(json.dumps(dict(command=command,cwd=str(output),exit=p.returncode,observedAt=start,
+            completedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),stdoutSha256=hashlib.sha256(p.stdout).hexdigest()),indent=2)+'\n')
+        rows=[json.loads(line[6:]) for line in p.stdout.splitlines() if line.startswith(b'GRAPH:')]
+        assert p.returncode==1 and len(rows)==1,(p.returncode,p.stdout[-1500:])
+        data=rows[0];captures[selected]=data
+        (output/(selected+'-trace.json')).write_text(json.dumps(data,indent=2)+'\n')
+        byname={row['name']:row for row in data['rows']}
+        assert {'all-native','all-plugin','plugin-gpu','gpu-plugin-gpu','diamond','mixer2','mixer3','cpu-diamond','screen-source','shared-plugin'}<=byname.keys()
+        assert byname['diamond']['calls']==2
+        assert byname['large-clock']['sample']['pluginCalls']==1
+        if fixture: assert byname['large-clock']['frame']['pixels'][-2:]==list(struct.unpack('<2I',struct.pack('<d',1e12)))
+        expected={'all-native':(4,0,0),'all-plugin':(0,0,0),'plugin-gpu':(2,1,0),
+                  'gpu-plugin-gpu':(4,1,1),'diamond':(5,0,0),'mixer2':(3,0,0),
+                  'mixer3':(4,0,0),'cpu-diamond':(3,2,1),'screen-source':(1,1,0),'shared-plugin':(3,1,1)}
+        ordered={'all-native':'GGGG','all-plugin':'CCCC','plugin-gpu':'CCCGG','gpu-plugin-gpu':'GGCCGG',
+                 'diamond':'GGGGG','mixer2':'GGG','mixer3':'GGGG','cpu-diamond':'GGCCCG','screen-source':'CG','shared-plugin':'GGCCG'}
+        sampled={'all-native':(4,0,1),'all-plugin':(0,0,0),'plugin-gpu':(2,1,1),
+                 'gpu-plugin-gpu':(4,1,2),'diamond':(5,0,1),'mixer2':(3,0,1),
+                 'mixer3':(4,0,1),'cpu-diamond':(2,0,1),'screen-source':(0,0,0),'shared-plugin':(2,0,1)}
+        if data['builtin']:
+            expected['plugin-mixer3']=(2,1,0);ordered['plugin-mixer3']='CCCCGG';sampled['plugin-mixer3']=(2,1,1)
+        for name,(gpu,uploads,downloads) in expected.items():
+            row=byname[name];t=row['render'];on=selected=='vulkan' and effects
+            for kind,counts in [('render',(gpu,uploads,downloads)),('sample',sampled[name])]:
+                part=row[kind];want=counts if on else (0,0,0)
+                transition_only=selected=='vulkan' and not effects and name in ('shared-plugin','cpu-diamond') and kind=='render'
+                if transition_only:want=(1,2 if name=='cpu-diamond' else 1,0)
+                assert (part['gpuNodes'],part['uploads'],part['downloads'])==want,(name,kind,part)
+                assert (part['uploadBytes'],part['downloadBytes'])==(want[1]*2048,want[2]*2048),(name,kind,part)
+                modes=ordered[name]
+                if kind=='sample' and name=='screen-source':modes='CC'
+                if kind=='sample' and name=='shared-plugin':modes='GGCCC'
+                if kind=='sample' and name=='cpu-diamond':modes='GGCCCC'
+                if not on:modes='C'*len(modes)
+                if transition_only:modes='C'*(len(modes)-1)+'G'
+                assert ''.join(s['mode'][0].upper() for s in part['steps'])==modes,(name,kind,part)
+                assert part['planned']==part['steps'],(name,kind,'plan/execution mismatch')
+            expected_plugins=2 if name in ('all-plugin','cpu-diamond') else int(name in ('plugin-gpu','gpu-plugin-gpu','shared-plugin','plugin-mixer3'))
+            assert t['pluginCalls']==expected_plugins and row['sample']['pluginCalls']==expected_plugins,(name,t)
+            assert len({s['node'] for s in t['steps']})==len(t['steps']),(name,'node replay')
+        if fixture:
+            updates=tracefile.read_text().splitlines().count('transition-fixture update2')
+            wanted=sum(row[k]['pluginCalls'] for row in data['rows'] for k in ('render','sample') if k in row)
+            assert updates==wanted,(updates,wanted)
+    # Invalid late geometry is rejected before the first native plugin update.
+    invalid=output/'preflight.js'
+    invalid.write_text('try { include('+json.dumps(str(helper))+');\n'+
+        'var rows=Picture.catalog().effects;var builtin=rows.some(function(e){return e.id==="builtin:xfade0r";});\n'+
+        'var id=builtin?"builtin:xfade0r":rows.filter(function(e){return e.display_name==="Transition_fixture";})[0].id;\n'+
+        'var a=Picture.native("native:source",[],{width:32,height:16});var p=Picture.mix(id,[a,a],{});\n'+
+        'var b=Picture.native("native:source",[],{width:17,height:9});var root=Picture.native("native:crossfade",[p,b],{});\n'+
+        'try{root.sample(0);throw new Error("accepted bad geometry");}catch(e){if(String(e).indexOf("identical geometry")<0)throw e;}\n'+
+        'echo("PREFLIGHT:ok");quit();}catch(e){echo("GRAPH_ERROR:"+String(e));quit();}\n')
+    env['FREEJ_EFFECT_TRACE']=str(output/'preflight-plugin.trace')
+    command=[str(cli),'--gpu',mode,'-c','-s','32x16','-j',str(invalid)]
+    start=datetime.datetime.now(datetime.timezone.utc).isoformat();p=subprocess.run(command,cwd=output,env=env,capture_output=True,timeout=60)
+    (output/'preflight.stdout').write_bytes(p.stdout);(output/'preflight.stderr').write_bytes(p.stderr)
+    (output/'preflight-run.json').write_text(json.dumps(dict(command=command,cwd=str(output),exit=p.returncode,observedAt=start,
+        completedAt=datetime.datetime.now(datetime.timezone.utc).isoformat()),indent=2)+'\n')
+    assert p.returncode==1 and b'PREFLIGHT:ok' in p.stdout,(p.returncode,p.stdout[-1500:])
+    if fixture: assert 'transition-fixture update2' not in (output/'preflight-plugin.trace').read_text()
+    if mode=='vulkan' and effects:
+        env['FREEJ_EFFECT_TRACE']=str(output/'steady-plugin.trace')
+        steady=output/'steady.js'
+        steady.write_text('try { include('+json.dumps(str(helper))+');\n'+
+            'function src(w,h){return Picture.native("native:source",[],{width:w,height:h,seed:0x00102030});}\n'+
+            'var calls=0,large=Picture.native("native:contrast",[Picture.native("native:brightness",[src(1920,1080)],{amount:function(){calls++;return .1;}})],{amount:1.2});\n'+
+            'var tiny=Picture.native("native:brightness",[src(8,8)],{amount:0}),rows=[],output=new Screen();\n'+
+            'for(var i=0;i<6;i++){large.render(output,i*.125);var t=picture_trace();var frame=tiny.sample(i*.125);rows.push({trace:t,pixel:frame.pixels[0]});}\n'+
+            'echo("STEADY:"+JSON.stringify({calls:calls,rows:rows}));quit();}catch(e){echo("GRAPH_ERROR:"+String(e));quit();}\n')
+        command=[str(cli),'--gpu','vulkan','-c','-s','1920x1080','-j',str(steady)]
+        start=datetime.datetime.now(datetime.timezone.utc).isoformat();p=subprocess.run(command,cwd=output,env=env,capture_output=True,timeout=90)
+        (output/'steady.stdout').write_bytes(p.stdout);(output/'steady.stderr').write_bytes(p.stderr)
+        (output/'steady-run.json').write_text(json.dumps(dict(command=command,cwd=str(output),exit=p.returncode,observedAt=start,
+            completedAt=datetime.datetime.now(datetime.timezone.utc).isoformat()),indent=2)+'\n')
+        rows=[json.loads(line[7:]) for line in p.stdout.splitlines() if line.startswith(b'STEADY:')]
+        assert p.returncode==1 and len(rows)==1 and rows[0]['calls']==6 and len(rows[0]['rows'])==6,(p.returncode,p.stdout[-1500:])
+        for i,row in enumerate(rows[0]['rows']):
+            t=row['trace'];assert t['gpuNodes']==3 and t['uploads']==0 and t['downloads']==0,t
+            phase=(i*125)%256
+            assert row['pixel']==(((phase+48)%256)<<16)|(((phase+32)%256)<<8)|(((phase+16)%2)*255)
+        (output/'steady-trace.json').write_text(json.dumps(rows[0],indent=2)+'\n')
+        budget=output/'budget.js'
+        budget.write_text('try { include('+json.dumps(str(helper))+');\n'+
+            'var rows=Picture.catalog().effects,builtin=rows.some(function(e){return e.id==="builtin:xfade0r";});\n'+
+            'var id=builtin?"builtin:xfade0r":rows.filter(function(e){return e.display_name==="Transition_fixture";})[0].id;\n'+
+            'var a=Picture.native("native:source",[],{width:1024,height:1024}),p=Picture.mix(id,[a,a],builtin?{p1:.5}:{}),root=p;\n'+
+            'for(var i=0;i<17;i++)root=Picture.native("native:brightness",[root],{amount:0});\n'+
+            'var output=new Screen();root.render(output,0);var rejected=picture_trace();\n'+
+            'Picture.native("native:brightness",[a],{amount:0}).render(output,0);\n'+
+            'echo("BUDGET:"+JSON.stringify({rejected:rejected,recovered:picture_trace()}));quit();\n'+
+            '}catch(e){echo("GRAPH_ERROR:"+String(e));quit();}\n')
+        env['FREEJ_EFFECT_TRACE']=str(output/'budget-plugin.trace')
+        command=[str(cli),'--gpu','vulkan','-c','-s','1024x1024','-j',str(budget)]
+        start=datetime.datetime.now(datetime.timezone.utc).isoformat();p=subprocess.run(command,cwd=output,env=env,capture_output=True,timeout=90)
+        (output/'budget.stdout').write_bytes(p.stdout);(output/'budget.stderr').write_bytes(p.stderr)
+        (output/'budget-run.json').write_text(json.dumps(dict(command=command,cwd=str(output),exit=p.returncode,observedAt=start,
+            completedAt=datetime.datetime.now(datetime.timezone.utc).isoformat()),indent=2)+'\n')
+        rows=[json.loads(line[7:]) for line in p.stdout.splitlines() if line.startswith(b'BUDGET:')]
+        assert p.returncode==1 and len(rows)==1,(p.returncode,p.stdout[-1500:])
+        rejected,recovered=rows[0]['rejected'],rows[0]['recovered']
+        assert rejected['reason']=='byte-budget' and rejected['gpuNodes']==0 and rejected['pluginCalls']==1,rejected
+        assert recovered['gpuNodes']==2 and recovered['uploads']==0 and recovered['downloads']==0,recovered
+        if fixture: assert (output/'budget-plugin.trace').read_text().splitlines().count('transition-fixture update2')==1
+        (output/'budget-trace.json').write_text(json.dumps(rows[0],indent=2)+'\n')
+    if 'vulkan' in captures:
+        cpu={r['name']:r['frame'] for r in captures['off']['rows']}
+        for row in captures['vulkan']['rows']:
+            assert row['frame']==cpu[row['name']],(row['name'],'CPU/GPU pixels differ')
+    driver=env.get('FREEJ_GPU_GRAPH_DRIVER')
+    if driver and mode=='vulkan':
+        def native_run(label,argv,timeout=120):
+            start=datetime.datetime.now(datetime.timezone.utc).isoformat()
+            p=subprocess.run(argv,cwd=output,env=env,capture_output=True,timeout=timeout)
+            (output/(label+'.stdout')).write_bytes(p.stdout);(output/(label+'.stderr')).write_bytes(p.stderr)
+            (output/(label+'-run.json')).write_text(json.dumps(dict(command=argv,cwd=str(output),exit=p.returncode,
+                observedAt=start,completedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                stdoutSha256=hashlib.sha256(p.stdout).hexdigest(),stderrSha256=hashlib.sha256(p.stderr).hexdigest()),indent=2)+'\n')
+            return p
+        env['FREEJ_EFFECT_TRACE']=str(output/'native-plugin.trace')
+        p=native_run('native',[driver,str(script),str(output/'presented.argb'),'normal'])
+        assert p.returncode==0,(p.returncode,p.stdout[-1500:],p.stderr[-1000:])
+        last=next(row for row in captures['off']['rows'] if row['name']=='shared-plugin')['frame']['pixels']
+        assert (output/'presented.argb').read_bytes()==struct.pack('<512I',*last),'actual committed GPU target differs'
+        if effects:
+            late=output/'late.js'
+            late.write_text('try { include('+json.dumps(str(helper))+');\n'+
+                'var rows=Picture.catalog().effects; var builtin=rows.some(function(e){return e.id==="builtin:xfade0r";});\n'+
+                'var id=builtin?"builtin:xfade0r":rows.filter(function(e){return e.display_name==="Transition_fixture";})[0].id;\n'+
+                'var a=Picture.native("native:source",[],{width:32,height:16});\n'+
+                'var up=Picture.native("native:brightness",[a],{amount:.1});\n'+
+                'var plugin=Picture.mix(id,[up,a],builtin?{p1:.5}:{});\n'+
+                'var out=Picture.native("native:contrast",[plugin],{amount:1.2});\n'+
+                'try {out.render(new Screen(),.125);throw new Error("accepted late failure");}\n'+
+                'catch(e) {if(String(e).indexOf("GPU submission failed")<0)throw e;}\n'+
+                'echo("LATE:"+JSON.stringify(picture_trace())); quit();\n'+
+                '} catch(e) {echo("GRAPH_ERROR:"+String(e));quit();}\n')
+            tracefile=output/'late-plugin.trace';env['FREEJ_EFFECT_TRACE']=str(tracefile)
+            p=native_run('late',[driver,str(late),str(output/'late.argb'),'late'],60)
+            assert p.returncode==0,(p.returncode,p.stdout[-1500:],p.stderr[-1000:])
+            rows=[json.loads(line[5:]) for line in p.stdout.splitlines() if line.startswith(b'LATE:')]
+            assert len(rows)==1 and rows[0]['reason']=='failed-no-replay' and rows[0]['pluginCalls']==1 and rows[0]['gpuNodes']==2,rows
+            assert rows[0]['cpuNodes']>=0
+            if fixture: assert tracefile.read_text().splitlines().count('transition-fixture update2')==1
+            (output/'late-trace.json').write_text(json.dumps(rows[0],indent=2)+'\n')
+        for selected in ('worker','guard'):
+            probe=output/(selected+'.js')
+            probe.write_text('try { include('+json.dumps(str(helper))+');\n'+
+                'var calls=0,a=Picture.native("native:source",[],{width:32,height:16,seed:0x40102030});\n'+
+                'var b=Picture.native("native:brightness",[a],{amount:function(){calls++;return .1;}});\n'+
+                ('var frame=b.sample(.125);echo("WORKER:"+JSON.stringify({trace:picture_trace(),frame:frame,calls:calls}));\n' if selected=='worker' else
+                 'try {b.sample(.125);throw new Error("accepted locked graph");}catch(e){if(String(e).indexOf("surface is locked")<0)throw e;} echo("GUARD:ok");\n')+
+                'quit();}catch(e){echo("GRAPH_ERROR:"+String(e));quit();}\n')
+            env['FREEJ_EFFECT_TRACE']=str(output/(selected+'-plugin.trace'))
+            p=native_run(selected,[driver,str(probe),str(output/(selected+'.argb')),selected],60)
+            assert p.returncode==0,(selected,p.returncode,p.stdout[-1500:],p.stderr[-1000:])
+            if selected=='guard':assert b'GUARD:ok' in p.stdout,p.stdout
+            else:
+                rows=[json.loads(line[7:]) for line in p.stdout.splitlines() if line.startswith(b'WORKER:')]
+                assert len(rows)==1 and rows[0]['calls']==1 and rows[0]['trace']['reason']=='cpu-owner' and rows[0]['trace']['gpuNodes']==0,rows
+                assert rows[0]['frame']['pixels'][0]==0x40c7b7ff
+    print('PASS production graph: partitions, once-only callbacks/plugins, exact CPU/GPU pixels, real transfers',mode,'artifacts',output)
+finally:
+    if r is not None:os.close(r)
+    if server is not None:server.terminate();server.wait(timeout=10)

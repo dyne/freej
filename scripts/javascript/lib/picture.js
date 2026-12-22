@@ -94,24 +94,78 @@ var Picture = (function () {
         return out;
     }
     function unwrap(value) { return value instanceof Node ? value.native : value; }
-    function Node(id, inputs, params) {
-        this.id = id; this.inputs = inputs.slice(); this.params = params || {};
-        this.native = picture_create(id, JSON.stringify(values(this.params, 0)), inputs.map(unwrap));
+    var nativeTypes = {
+        'native:source': {width:[1,8192,true],height:[1,8192,true],seed:[0,4294967295,true]},
+        'native:brightness': {amount:[-1,1]}, 'native:contrast': {amount:[0,2]},
+        'native:saturation': {amount:[0,2]}, 'native:chroma-key': {key:'rgb',threshold:[0,1],softness:[0,1]},
+        'native:gaussian-blur': {radius:[0,8,true]},
+        'native:crossfade': {progress:[0,1]}, 'native:wipe-left': {progress:[0,1]},
+        'native:wipe-right': {progress:[0,1]}, 'native:wipe-up': {progress:[0,1]},
+        'native:wipe-down': {progress:[0,1]}, 'native:luma-matte': {progress:[0,1]}
+    };
+    function nativeValues(id, params, time, clock) {
+        var types = nativeTypes[id], result = {};
+        if (!types) throw new Error('unknown native operation: '+id);
+        if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('native parameters must be an object');
+        function typed(key, value) {
+            var type = types[key];
+            if (type === 'rgb') {
+                if (!Array.isArray(value) || value.length !== 3 || value.some(function(v) {
+                    return typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1;
+                })) throw new Error('native parameter '+key+' requires three RGB numbers');
+            } else if (typeof value !== 'number' || !Number.isFinite(value) || value < type[0] || value > type[1] ||
+                       (type[2] && !Number.isInteger(value))) throw new Error('native parameter '+key+' is out of range');
+            return value;
+        }
+        Object.keys(params).forEach(function(key) {
+            if (!Object.prototype.hasOwnProperty.call(types,key)) throw new Error('unknown native parameter: '+key);
+            var value = params[key];
+            if (typeof value === 'function') {
+                if (clock !== undefined) result[key] = typed(key, value(time,clock));
+            } else {
+                if (value && !Array.isArray(value) && typeof value === 'object') {
+                    typed(key,value.value);
+                    if (Array.isArray(value.keys)) value.keys.forEach(function(k) { typed(key,k.value); });
+                }
+                result[key] = typed(key,control(value,time,clock));
+            }
+        });
+        return result;
+    }
+    function Node(id, inputs, params, native) {
+        this.id = id; this.inputs = inputs.slice(); this.params = native && params !== undefined ? params : (params || {});
+        this.isNative = !!native;
+        this.native = picture_create(id, JSON.stringify(native ? nativeValues(id,this.params,0) : values(this.params, 0)), inputs.map(unwrap), !!native);
         this.disposed = false; this.screen = null;
+    }
+    function validateGraph(root) {
+        var visiting = [], done = [], heights = [];
+        function height(node) {
+            if (!(node instanceof Node)) return 0;
+            if (visiting.indexOf(node) >= 0) throw new Error('picture graph cycle');
+            var old = done.indexOf(node); if (old >= 0) return heights[old];
+            visiting.push(node);
+            var h = 1;
+            node.inputs.forEach(function(input) { h = Math.max(h,1+height(input)); });
+            visiting.pop();
+            if (h > 64) throw new Error('picture graph exceeds 64 operations');
+            done.push(node); heights.push(h); return h;
+        }
+        height(root);
     }
     Node.prototype.update = function (time, visited, clock) {
         if (this.disposed) throw new Error("disposed picture operation; create a new node to re-enter");
         if (visited.indexOf(this) >= 0) return;
         visited.push(this);
         this.inputs.forEach(function (input) { if (input instanceof Node) input.update(time, visited, clock); });
-        picture_update(this.native, JSON.stringify(values(this.params, time, clock)));
+        picture_update(this.native, JSON.stringify(this.isNative ? nativeValues(this.id,this.params,time,clock) : values(this.params, time, clock)));
     };
     Node.prototype.sample = function (clock) {
-        var time = seconds(clock); this.update(time, [], clock);
+        var time = seconds(clock); validateGraph(this); this.update(time, [], clock);
         return picture_sample(this.native, time);
     };
     Node.prototype.render = function (screen, clock) {
-        var time = seconds(clock); this.update(time, [], clock);
+        var time = seconds(clock); validateGraph(this); this.update(time, [], clock);
         picture_sample(this.native, time, screen);
         if (this.screen && this.screen !== screen) picture_clear(this.screen, this.native);
         this.screen = screen; return this;
@@ -172,7 +226,15 @@ var Picture = (function () {
             progress: {parameter: "p1", from: normalized(options.from === undefined ? 0 : options.from),
                 to: normalized(options.to === undefined ? 1 : options.to)}, easing: options.easing || "linear"};
     }
-    return {catalog: catalog, filter: filter, mix: mix, transition: transition,
+    function native(id, inputs, params) {
+        if (!Array.isArray(inputs)) throw new Error('expected explicit ordered inputs array');
+        var node = new Node(id,inputs,params,true);
+        if (nativeTypes[id].progress) node.progress = function(value) {
+            node.params=Object.assign({},node.params,{progress:value}); return node;
+        };
+        return node;
+    }
+    return {catalog: catalog, filter: filter, mix: mix, transition: transition, native: native,
         placement: placement, savedTransition: savedTransition, seconds: seconds,
         valueAt: function (value, clock) { return control(value, seconds(clock), clock); }};
 }());

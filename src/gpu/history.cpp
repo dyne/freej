@@ -1,3 +1,4 @@
+#include "picture_operation.h"
 #include "history.h"
 #include <algorithm>
 #include <stdexcept>
@@ -47,9 +48,10 @@ bool HistoryCanvas::begin(const CanvasInput &input) {
   if(!DeviceOwner::is_native_thread())throw std::logic_error("native history planning required");
   if(closed_){reason_="canvas-closed";return false;}
   if(pending_){reason_="pending-frame";return false;}
-  if(!input.width || !input.height || input.width>8192 || input.height>8192 || input.draws.size()>256) {
+  if(!input.width || !input.height || input.width>8192 || input.height>8192) {
     reason_="canvas-extent";return false;
   }
+  if(input.draws.size()>256){reason_="draw-limit";return false;}
   if(owner_.state()!=DeviceState::ready){reason_="owner-unavailable";return false;}
   // Loss notification may arrive after owner retry. Even clear/resize must not
   // reserve in the replacement epoch while old committed metadata is live.
@@ -144,6 +146,28 @@ bool HistoryCanvas::abort() {
     }
   }
   pending_.reset();++costs_.aborts;reason_="frame-aborted";return true;
+}
+bool HistoryCanvas::commit_picture(FrameToken source,FrameToken reserved,unsigned width,unsigned height,std::chrono::nanoseconds timestamp) {
+  GraphTextureInput input;input.resident=source;
+  return commit_picture(std::move(input),reserved,width,height,timestamp);
+}
+bool HistoryCanvas::commit_picture(GraphTextureInput source,FrameToken reserved,unsigned width,unsigned height,std::chrono::nanoseconds timestamp) {
+  native_history();
+  if(pending_ || closed_ || !reserved || reserved.epoch!=owner_.generation() || reserved.output!=output_)return false;
+  bool submitted=false;
+  picture_operation(owner_,reserved.epoch,[&](auto*){
+    auto &pool=owner_.resources(reserved.epoch);
+    submitted=pool.submit_graph(reserved,{source},[&](auto *command,auto *target,auto*,const auto &textures){
+      auto *copy=SDL_BeginGPUCopyPass(command);if(!copy)throw std::runtime_error(SDL_GetError());
+      const SDL_GPUTextureLocation from{textures[0],0,0,0,0,0},to{target,0,0,0,0,0};
+      SDL_CopyGPUTextureToTexture(copy,&from,&to,width,height,1,false);SDL_EndGPUCopyPass(copy);
+    });
+    if(!submitted){pool.cancel(reserved);return;}
+    if(committed_)pool.release(committed_);
+    committed_=reserved;epoch_=pool_epoch_=reserved.epoch;width_=width;height_=height;timestamp_=timestamp;
+    picture_=true;cpu_.reset();cpu_revision_=0;snapshots_.clear();++revision_;++costs_.gpu_commits;
+    costs_.canvas_copy_bytes+=std::uint64_t(width)*height*4;reason_="none";
+  });return submitted;
 }
 bool HistoryCanvas::lost(std::uint64_t epoch) {
   if(!DeviceOwner::is_native_thread())throw std::logic_error("native history loss required");

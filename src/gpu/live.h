@@ -19,12 +19,13 @@ LiveStats live_stats(ViewPort&);
 void defer_live_for_test(ViewPort&,int);
 void stamp_live_for_test(ViewPort&,std::chrono::nanoseconds);
 enum class LiveFault {none,claim,allocation,submit,present,loss,present_loss,present_readback,pressure,budget,
-  encode_exception,present_exception,snapshot_wait,snapshot_exception,base_wait,base_exception};
+  encode_exception,present_exception,snapshot_wait,snapshot_exception,base_wait,base_exception,graph_submit,graph_admission,graph_trace,graph_commit,graph_upload_budget,graph_reservation};
 void enable_auto_live_for_test();
 void fault_live_for_test(ViewPort&,LiveFault);
 void claim_fault_for_test();
 void after_freeze_for_test(ViewPort&,std::function<void()>);
 bool crossed_live_present_for_test(ViewPort&,ViewPort&);
 void hold_live_output_for_test(ViewPort&,bool);
+ResourceStats live_resources_for_test(ViewPort&,bool drain);
 #endif
 }

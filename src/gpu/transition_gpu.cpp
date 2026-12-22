@@ -1,5 +1,7 @@
+#include "picture_operation.h"
 #include "transition_gpu.h"
 #include "shader_registry.h"
+#include "picture_render.h"
 #include <stdexcept>
 namespace freej_gpu {
 class TransitionRenderer {
@@ -45,6 +47,15 @@ public:
     SDL_BindGPUFragmentSamplers(pass,0,bindings,3);SDL_DrawGPUPrimitives(pass,6,1,0,0);SDL_EndGPURenderPass(pass);
   }
 };
+bool encode_picture_transition(DeviceOwner &owner,FrameToken token,const TransitionPlan &plan,const std::vector<GraphTextureInput> &inputs) {
+  bool submitted=false;
+  picture_operation(owner,token.epoch,[&](auto *device) {
+    if(!owner.transition_renderer_){owner.transition_renderer_=std::make_shared<TransitionRenderer>(device);++owner.transition_pipeline_builds_;}
+    submitted=owner.resources(token.epoch).submit_graph(token,inputs,[&](auto *command,auto *target,auto*,const auto &textures){
+      owner.transition_renderer_->encode(command,target,plan,textures);
+    });
+  });return submitted;
+}
 FrameAdmission render_transition(DeviceOwner &owner,std::uint64_t output,const TransitionInput &input,bool download) {
   const auto plan=plan_transition(input);if(!plan)return {{},plan.reason};
   if(!output)return {{},"invalid-target"};

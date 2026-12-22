@@ -875,6 +875,7 @@ bool JsParser::unload_show(ShowId id) {
     if (show->retiring_)
       return false;
     show->retiring_ = true;
+    show->picture_lifetime_.reset();
     show_retirement_pending_ = true;
     settle_script_changes();
     return true;

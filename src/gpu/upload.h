@@ -57,10 +57,12 @@ public:
   bool drain(); // Wait on actual upload fences at the operation boundary only.
   void poll();
   void abandon();
-  void evict_idle(const std::vector<FrozenDraw> &preserve = {});
+  void evict_idle();
+  void evict_idle(const std::vector<FrozenDraw> &preserve);
   UploadResult lookup(const FrozenDraw &draw);
   struct Estimate { std::uint64_t bytes = 0; const char *reason = "none"; };
   Estimate estimate(const std::vector<FrozenDraw> &draws);
+  bool capacity(unsigned additions) const {return additions<=256 && entries_.size()<=256-additions;}
 private:
   struct Entry;
   SDL_GPUDevice *device_;
