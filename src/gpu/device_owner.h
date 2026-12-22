@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 
 namespace freej_gpu {
 enum class DeviceState { uninitialized, ready, retiring, failed };
@@ -30,6 +31,7 @@ public:
     bool operate(std::uint64_t generation, const std::function<void(SDL_GPUDevice*)>& work);
     bool claim_window(std::uint64_t generation,int width,int height);
     bool claim_borrowed(std::uint64_t generation,SDL_Window*);
+    bool release_borrowed(std::uint64_t generation,SDL_Window*);
     bool request_stop(std::uint64_t generation) noexcept;
     bool retire(); // Native-only; workers publish a generation-bound stop.
     void fail(); // Called by an active native operation; cleanup is deferred.
@@ -68,6 +70,7 @@ private:
     std::shared_ptr<TransitionRenderer> transition_renderer_;
     std::uint64_t transition_pipeline_builds_=0;
     SDL_Window *window_=nullptr;
+    std::set<SDL_Window*> borrowed_windows_;
     bool owns_window_=false;
     bool video_=false, claimed_=false, failed_=false;
     unsigned active_=0;

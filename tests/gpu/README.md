@@ -336,3 +336,32 @@ per-frame offsets, hashes and first mismatch coordinates. Test-only fence
 settling provides deterministic pacing without sleeps or downloads; production
 admission remains nonblocking. Each mode records its driver, elapsed time,
 transfer/commit counters, warning/reset count and exact run command/environment.
+
+## Multiple outputs
+
+`gpu-multi-output` uses two actual live SDL windows on the production native
+owner. Cloned immutable picture leases upload once; one drawable changes from
+80x60 to 60x80 and is compared to SDL's CPU nearest scaler. Distinct ordinary
+sources with equal generation numbers stay attached to their own lists. Six
+completed alternating frame pairs, one logical resize and a clipped no-clear
+history update retain independent CPU/GPU/window captures. Raw ARGB comparisons
+include alpha; visible RGB captures and frame/source/target identities are kept
+separately. Early detach, unbound/crossed presentation and equal-size crossed
+history are rejected. Two independent production DeviceOwners account for one
+upload per immutable source each and reject another device's token. The missing-bridge control must
+fail before any GPU claim is counted. No source is attached to multiple lists.
+
+`gpu-output-isolation` exercises the actual Context frame loop with concurrent
+1280x720 and 720x1280 SDL windows and rasterized text at 100% and 150%. The JS
+show clock, SDL window-ID key/close routing and actual queued audio samples
+advance once per tick. A tick-varying colored source marker proves the surviving
+window shows fresh pixels while its sibling is busy. A selected output's real
+submitted fence completions are held; no-clear, pending clear, logical resize,
+minimize/restore and hot-close/reopen preserve independent serials and history.
+Window failure falls back locally. A subsequent shared-device loss uses real
+encoder snapshots on both GPU outputs and recovers without a missing-history
+reset. A separate Context case explicitly consumes fresh skipped-tick CPU bytes
+without advancing the show again. Normal, CPU and X11 window captures compare
+exactly; raw ARGB/PPM evidence is losslessly compressed and hash-verified per
+run. Tick and release timings are observations on software Vulkan, without a
+hardware/driver latency claim.
