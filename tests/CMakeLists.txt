@@ -1,4 +1,17 @@
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME gpu-configure COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpu/configure.py")
+set_tests_properties(gpu-configure PROPERTIES TIMEOUT 120)
+add_test(NAME gpu-shader-assets COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpu/shader-assets.py")
+set_tests_properties(gpu-shader-assets PROPERTIES TIMEOUT 30)
+if(FREEJ_GPU_RESOLVED STREQUAL "ON")
+    add_executable(gpu-shader-linked gpu/shader-linked.cpp)
+    target_include_directories(gpu-shader-linked PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(gpu-shader-linked PRIVATE freej_gpu PkgConfig::SDL)
+    add_test(NAME gpu-shader-linked COMMAND gpu-shader-linked)
+    set_tests_properties(gpu-shader-linked PROPERTIES TIMEOUT 10)
+endif()
 set(freej_show_provider_arguments)
 if(NOT FREEJ_FREI0R_BUNDLED AND FREEJ_FREI0R_BUNDLE)
     list(APPEND freej_show_provider_arguments --plugin "${FREEJ_FREI0R_BUNDLE}/modules/brightness.so")

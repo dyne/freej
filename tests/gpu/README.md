@@ -1,5 +1,31 @@
 # CPU replay oracle
 
+## Optional backend build selection
+
+`FREEJ_GPU=AUTO|ON|OFF` controls compilation separately from runtime driver
+availability. `OFF` skips GPU probes and adds no private backend target.
+`ON` requires SDL GPU headers and linked entry points plus embedded shader
+inputs. `AUTO` prints the reason when those inputs cannot be used. The probe
+links an executable against the selected SDL target, including in cross builds,
+and never runs it. No configure step creates a GPU device.
+
+`FREEJ_GPU_VULKAN=ON|OFF` selects the SPIR-V path independently of SDL linkage.
+With Vulkan disabled there is currently no enabled shader format, so AUTO
+resolves OFF and ON fails. `FREEJ_GPU_EFFECTS=ON|OFF` is subordinate to the
+resolved backend, and defaults OFF. Strict static and portable profiles retain
+their CPU build policy. Neither option adds a Vulkan loader or SDK to FreeJ's
+link interface or installed pkg-config metadata.
+
+`gpu-configure` uses local compile/link fixtures, including unavailable headers,
+unresolved symbols and reconfiguration after changed inputs. It requires no
+alternate installed SDL SDK or shader compiler. Static/shared SDL qualification
+is a separate build gate against real selected SDK targets. Tracked, validated
+SPIR-V is embedded by CMake without a runtime shader compiler or shader files.
+See [the private shader contract](../../src/gpu/shaders/README.md) for regeneration,
+resource bindings, uniform layouts, entry points and artifact provenance.
+
+## Frozen surface oracle
+
 `gpu-reference-replay` runs eight fixed ticks twice with seed `0x5eed1234`.
 It uses actual SDL CPU surface blits, with no window, renderer or GPU device.
 Two asymmetric BGRA tiles use explicit row pitches (28 and 16 bytes), nearest
