@@ -9,6 +9,7 @@
 #include <set>
 #include <vector>
 
+namespace freej_edit {struct SequencePreview;}
 namespace freej_gpu {
 enum class DeviceState { uninitialized, ready, retiring, failed };
 class ResourcePool;
@@ -28,6 +29,7 @@ class SpatialRenderer;
 struct SpatialStats { std::uint64_t pipeline_builds=0,draws=0,generations=0; };
 struct FusionStats { std::uint64_t pipeline_builds=0,draws=0; };
 class FusionRenderer;
+class EditorRenderer;
 
 // Private executable-side owner. Construct/destroy on the native SDL thread.
 // All resource work stays on that thread; request_stop never waits or calls SDL.
@@ -56,6 +58,7 @@ public:
     std::uint64_t color_pipeline_builds() const;
     SpatialStats spatial_stats() const;
     FusionStats fusion_stats() const;
+    std::uint64_t editor_pipeline_builds() const {return editor_pipeline_builds_;}
     DeviceState state() const noexcept {
         const auto value=state_.load();
         return value==DeviceState::ready && stopping() ? DeviceState::retiring : value;
@@ -73,6 +76,7 @@ public:
     static void cancel_dispatch_for_test(bool value);
 #endif
 private:
+    friend FrameAdmission render_editor_preview(DeviceOwner&,std::uint64_t,const freej_edit::SequencePreview&,bool,std::shared_ptr<const void>);
     friend bool encode_picture_color(DeviceOwner&,FrameToken,const ColorPlan&,const std::vector<GraphTextureInput>&);
     friend bool encode_picture_spatial(DeviceOwner&,FrameToken,const SpatialPlan&,const std::vector<GraphTextureInput>&);
     friend bool encode_picture_transition(DeviceOwner&,FrameToken,const TransitionPlan&,const std::vector<GraphTextureInput>&);
@@ -98,6 +102,8 @@ private:
     SpatialStats spatial_stats_;
     std::shared_ptr<FusionRenderer> fusion_renderer_;
     FusionStats fusion_stats_;
+    std::shared_ptr<EditorRenderer> editor_renderer_;
+    std::uint64_t editor_pipeline_builds_=0;
     SDL_Window *window_=nullptr;
     std::set<SDL_Window*> borrowed_windows_;
     bool owns_window_=false;

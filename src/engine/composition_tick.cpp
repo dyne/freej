@@ -19,12 +19,33 @@ FrameLease tagged(FrameLease storage,const std::shared_ptr<const CompositionRequ
   const auto *picture=owner->storage.get();
   return FrameLease(std::move(owner),picture);
 }
+struct TaggedPrepared {
+  PreparedPictureLease storage;
+  std::shared_ptr<const CompositionRequest> identity;
+};
+struct TaggedPayload {
+  std::shared_ptr<const void> storage;
+  std::shared_ptr<const CompositionRequest> identity;
+};
+std::shared_ptr<const void> tagged_payload(std::shared_ptr<const void> storage,const std::shared_ptr<const CompositionRequest> &identity) {
+  auto owner=std::make_shared<TaggedPayload>(TaggedPayload{std::move(storage),identity});
+  const auto *payload=owner->storage.get();return std::shared_ptr<const void>(std::move(owner),payload);
+}
+PreparedPictureLease tagged(PreparedPictureLease storage,const std::shared_ptr<const CompositionRequest> &identity) {
+  auto owner=std::make_shared<TaggedPrepared>(TaggedPrepared{std::move(storage),identity});
+  const auto *picture=owner->storage.get();return PreparedPictureLease(std::move(owner),picture);
+}
 bool private_completion(const CompletedComposition &completed) {
   std::size_t identities=1;
   for (const auto &part:completed.contributions) if (part.picture) {
     ++identities; if (part.picture.use_count()!=1) return false;
   }
+  for(const auto &part:completed.contributions)if(part.deferred) {
+    ++identities;if(part.deferred.use_count()!=1 || part.deferred->payload.use_count()!=1)return false;
+    const auto nested=part.deferred->retention();if(!nested.exclusive)return false;identities+=nested.links+1;
+  }
   for (const auto &view:completed.views) { ++identities; if (view.use_count()!=1) return false; }
+  for(const auto &view:completed.prepared_views){++identities;if(view.use_count()!=1)return false;}
   return completed.identity.use_count()==long(identities);
 }
 }
@@ -44,6 +65,8 @@ CompositionClock::CompositionClock(std::vector<std::shared_ptr<CompositionSource
   : sources_(std::move(sources)), views_(std::move(views)),options_(std::move(options)) {
   if (!options_.workers || options_.workers>64 || !options_.retained_ticks || options_.timeout.count()<=0)
     throw std::invalid_argument("invalid composition queue/worker limits");
+  if(options_.prepare_picture && (views_.size()!=1 || views_[0].sources.size()!=1))
+    throw std::invalid_argument("deferred preparation requires one single-source view");
   for (std::size_t i=0;i<sources_.size();++i) {
     if (!sources_[i]) throw std::invalid_argument("null composition source");
     for (std::size_t j=0;j<i;++j) if (sources_[j]==sources_[i])
@@ -101,6 +124,7 @@ CompositionLease CompositionClock::evaluate(const CompositionRequest &request) {
   next->identity=std::make_shared<const CompositionRequest>(request);
   next->contributions.resize(sources_.size());
   std::vector<FrameLease> storage(sources_.size());
+  std::vector<PreparedPictureLease> prepared_storage(sources_.size());
   std::vector<std::size_t> active;
   for (const auto &view:views_) for (auto source:view.sources)
     if (std::find(active.begin(),active.end(),source)==active.end()) active.push_back(source);
@@ -164,16 +188,29 @@ CompositionLease CompositionClock::evaluate(const CompositionRequest &request) {
             "composition source has no picture under its declared gap/EOF policy");
       } else {
         WorkObserver::Phase picture("preparing source "+std::to_string(index));
-        contribution.picture=source.prepare(request,contribution.snapshot,preparation);
+        auto deferred=options_.prepare_picture?options_.prepare_picture(index,request,contribution.snapshot,preparation):nullptr;
+        if(deferred) {
+          const auto &view=views_[0];
+          if(deferred->request!=request || deferred->layout.width!=view.width || deferred->layout.height!=view.height ||
+             !deferred->payload || !deferred->bind_admission || !deferred->retention)
+            throw CompositionFailure(CompositionError::source,"invalid deferred picture identity or geometry");
+          deferred->bind_admission([&](auto frame){return tagged(std::move(frame),next->identity);});
+          deferred->bind_admission={}; // The published payload is immutable.
+          deferred->payload=tagged_payload(std::move(deferred->payload),next->identity);
+          prepared_storage[index]=deferred;
+          contribution.deferred=tagged(std::move(deferred),next->identity);
+        }else contribution.picture=source.prepare(request,contribution.snapshot,preparation);
       }
       {
         WorkObserver::Phase audio("preparing contribution audio "+std::to_string(index));
         contribution.audio=source.audio(request,contribution.snapshot,preparation);
       }
       preparation.checkpoint();
-      if (!contribution.picture) throw CompositionFailure(CompositionError::source,"composition source returned no picture");
-      storage[index]=contribution.picture;
-      contribution.picture=tagged(std::move(contribution.picture),next->identity);
+      if (!contribution.picture && !contribution.deferred) throw CompositionFailure(CompositionError::source,"composition source returned no picture");
+      if(contribution.picture) {
+        storage[index]=contribution.picture;
+        contribution.picture=tagged(std::move(contribution.picture),next->identity);
+      }
       const auto &audio=contribution.audio;
       auto span=request.end_sample-request.first_sample;
       if (audio.channels<0 || audio.channels>64 ||
@@ -229,8 +266,10 @@ CompositionLease CompositionClock::evaluate(const CompositionRequest &request) {
     mixing_audio.finish();
     for (const auto &view:views_) {
       WorkObserver::Phase compositing("compositing view "+std::to_string(next->views.size()));
-      preparation.checkpoint(); next->views.push_back(tagged(compose_software(view,next->contributions,
-          [&] { preparation.checkpoint(); }),next->identity));
+      preparation.checkpoint();
+      if(options_.prepare_picture && prepared_storage[view.sources[0]])
+        next->prepared_views.push_back(tagged(prepared_storage[view.sources[0]],next->identity));
+      else next->views.push_back(tagged(compose_software(view,next->contributions,[&] { preparation.checkpoint(); }),next->identity));
     }
     preparation.checkpoint();
     completed_=std::move(next); holds_=std::move(storage); previous_=request; damaged_=false;
