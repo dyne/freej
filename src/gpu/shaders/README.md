@@ -12,17 +12,39 @@ are needed by an installed executable.
 | quad.vert | location 0 position vec2, location 1 UV vec2; UV output at 0 | set 1 binding 0 Transform | 0 samplers, 1 uniform buffer |
 | texture.frag | UV input at 0; RGBA output at 0 | set 2 binding 0 combined sampler2D, set 3 binding 0 Modulation | 1 sampler, 1 uniform buffer |
 | solid.frag | RGBA output at 0 | set 3 binding 0 Solid | 0 samplers, 1 uniform buffer |
+| placement.frag | UV input at 0 (unused); RGBA output at 0 | set 2 bindings 0 source and 1 previous sampler2D, set 3 binding 0 Placement | 2 samplers, 1 uniform buffer |
+| placement.vert | procedural six-vertex quad, no vertex buffers; UV output at 0 | set 1 binding 0 Transform | 0 samplers, 1 uniform buffer |
 
 Vertex input stride is 16 bytes: position at offset 0, UV at offset 8, both
 `SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2`. The quad shader transforms input position
 by `position * scale_offset.xy + scale_offset.zw`; z=0, w=1. It accepts a
-six-vertex triangle-list quad. Each uniform block is std140 with one vec4 at
+six-vertex triangle-list quad. The three seed uniform blocks are std140 with one vec4 at
 offset 0, 16-byte alignment and 16-byte size. Transform holds scale x/y then
 offset x/y. Modulation and Solid hold RGBA floats. Texture output multiplies
 sampled straight RGBA by modulation; Solid writes the provided color. Values
 target an `SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM` render target. Texture filtering
 and blending are pipeline/sampler state, not baked into shaders. These seeds
 are not a claim of pixel parity or a rendered frame.
+
+Placement uses a separate std140 80-byte block of five ivec4s at offsets
+0, 16, 32, 48 and 64. The first contains destination x/y, sampling mode (identity=0,
+zoom=1, rotation=2), and horizontal/vertical flip bits. The second contains
+the signed 16.16 inverse matrix in row order. The third contains the signed
+16.16 base x/y and original source width/height. Integer fragment coordinates
+subtract the destination origin before applying that matrix. `texelFetch`
+preserves nearest-neighbour bytes independently of normalized sampler rounding.
+Out-of-source rotated texels write RGB zero, alpha 255, matching live SDL copy
+which wraps both the transformed raster and original pixels without alpha.
+The fourth holds operation (copy=0, constant alpha=1, source alpha=2), constant
+alpha, final layer opacity and the qualified SDL arithmetic profile. The fifth
+holds clipped left/width (other components reserved). The previous image is a
+distinct completed pass target. Integer byte arithmetic reproduces SDL blending
+and then fades every resulting channel with `(after*opacity + before*(255-opacity)
++ 127)/255`. Copy bypasses the previous image when fully opaque. Constant alpha
+uses the qualified scalar 128 averaging or the SDL SSE2 byte-only blue tail;
+source alpha always uses combined floor division by 255. No fixed-function
+blending, sRGB conversion or premultiplication is enabled. The host bounds every
+fixed-point intermediate before submission; filtered sampling stays on CPU.
 
 SDL's SPIR-V convention reserves set 0 for vertex sampled/storage resources,
 set 1 for vertex uniforms, set 2 for fragment sampled/storage resources and

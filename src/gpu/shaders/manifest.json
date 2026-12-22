@@ -33,6 +33,22 @@
       "uniform_buffers": 1,
       "source_sha256": "fdcb08776ce8300efa1989059630a1e07582dfe4e12b3394cf8d3a6aa99c6cc3",
       "artifact_sha256": "a990cc3e59095da6a6d2d1f24602e1f10ce3d36bb4dec9b999443716821cfc44"
+    },
+    {
+      "source": "placement.frag",
+      "stage": "fragment",
+      "samplers": 2,
+      "uniform_buffers": 1,
+      "source_sha256": "8c6ddd7f1b4c8b5fee977f9a73367a64b4334fc11bfddf7ea84d715a724cb4c0",
+      "artifact_sha256": "efe41af27ffd47168e847d81ff2c32f16c29ac7a97dbe2fb19ae2cfa9bd18e54"
+    },
+    {
+      "source": "placement.vert",
+      "stage": "vertex",
+      "samplers": 0,
+      "uniform_buffers": 1,
+      "source_sha256": "8d45269e974bbc3300c4ac0731afa4dee5c4544572e37e7f700a9a19b00260f5",
+      "artifact_sha256": "01ef33b5e280ea715f6850c28e96936400e443b89cec0b8c602d943468465ab6"
     }
   ]
 }
