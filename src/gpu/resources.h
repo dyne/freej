@@ -29,6 +29,8 @@ public:
   bool release(FrameToken);
   bool read(FrameToken,std::vector<unsigned char>&);
   bool materialize(FrameToken,std::vector<unsigned char>&); // Explicit CPU consumer, may wait.
+  enum class Present { failed, deferred, submitted };
+  Present present(FrameToken,SDL_Window*);
   void detach(std::uint64_t output);
   void poll();
   bool drain();
@@ -36,16 +38,23 @@ public:
   const UploadCounters &uploads() const;
   const ResourceStats &stats() const;
 #ifdef FREEJ_GPU_TESTING
+  void defer_present_for_test(int mode) { defer_present_=mode; }
   void hold_completions(bool value) { hold_=value; }
   void fail_allocation_after(int value) { fail_after_=value; }
   void fail_submit_for_test() { fail_submit_=true; }
   void fail_wait_for_test() { fail_wait_=true; }
   void abort_submissions_for_test(unsigned count) { abort_submits_=count; }
+  void admission_pressure_for_test(unsigned count,bool budget) { pressure_=count;pressure_budget_=budget; }
+  void throw_encode_for_test() { throw_encode_=true; }
+  void throw_present_for_test() { throw_present_=true; }
+  void throw_read_for_test() { throw_read_=true; }
   bool held_for_test() const { return hold_; }
 #endif
 private:
   struct Slot;
   struct Output;
+  struct Presentation;
+  std::unique_ptr<Presentation> presentation_;
   Slot *find(FrameToken);
   Slot *locate(FrameToken);
   void unpin_parent(Slot&);
@@ -61,10 +70,13 @@ private:
   std::map<std::uint64_t,std::unique_ptr<Output>> outputs_;
   bool lost_=false,encoding_=false,destroying_=false;
 #ifdef FREEJ_GPU_TESTING
+  int defer_present_=0;
   bool hold_=false;
   int fail_after_=-1;
   bool fail_submit_=false,fail_wait_=false;
   unsigned abort_submits_=0;
+  unsigned pressure_=0;bool pressure_budget_=false;
+  bool throw_encode_=false,throw_present_=false,throw_read_=false;
 #endif
 };
 }

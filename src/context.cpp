@@ -57,6 +57,7 @@
 #include "engine/frame_step.h"
 #include "editor/show.h"
 #include "engine/frame_storage.h"
+#include "engine/live_viewport.h"
 #include "media/movie_registration.h"
 #ifdef FREEJ_WITH_BLENDER
 #include <blender_layer.h>
@@ -370,6 +371,7 @@ void Context::cafudda(double secs) {
     [](ViewPort &screen) {
       freej_engine::FrameAccess::capture(screen);
       screen.show();
+      freej_engine::live_viewport(screen,freej_engine::LiveViewportOp::check);
     },
     [] {
       timeval now;

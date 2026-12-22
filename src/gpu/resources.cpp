@@ -1,5 +1,6 @@
 #include "resources.h"
 #include "device_owner.h"
+#include "shader_registry.h"
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -23,6 +24,36 @@ struct ResourcePool::Slot {
   std::vector<UploadResult> sources;
 };
 struct ResourcePool::Output { std::array<Slot,2> slots; bool detached=false; };
+struct ResourcePool::Presentation {
+  SDL_GPUDevice *device;
+  SDL_GPUTextureFormat format;
+  SDL_GPUShader *vertex=nullptr,*fragment=nullptr;
+  SDL_GPUGraphicsPipeline *pipeline=nullptr;
+  SDL_GPUSampler *sampler=nullptr;
+  Presentation(SDL_GPUDevice *d,SDL_GPUTextureFormat f):device(d),format(f) {
+    const auto assets=freej::gpu::shader_assets();
+    vertex=SDL_CreateGPUShader(device,&assets[4].info);
+    fragment=SDL_CreateGPUShader(device,&assets[5].info);
+    if(vertex && fragment) {
+      SDL_GPUColorTargetDescription color{format,{}};
+      SDL_GPUGraphicsPipelineCreateInfo info{};
+      info.vertex_shader=vertex;info.fragment_shader=fragment;
+      info.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+      info.target_info={&color,1,SDL_GPU_TEXTUREFORMAT_INVALID,false};
+      pipeline=SDL_CreateGPUGraphicsPipeline(device,&info);
+      SDL_GPUSamplerCreateInfo sample{};
+      sample.address_mode_u=sample.address_mode_v=sample.address_mode_w=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+      sampler=SDL_CreateGPUSampler(device,&sample);
+    }
+  }
+  ~Presentation() {
+    if(sampler)SDL_ReleaseGPUSampler(device,sampler);
+    if(pipeline)SDL_ReleaseGPUGraphicsPipeline(device,pipeline);
+    if(fragment)SDL_ReleaseGPUShader(device,fragment);
+    if(vertex)SDL_ReleaseGPUShader(device,vertex);
+  }
+  bool valid()const{return pipeline && sampler;}
+};
 ResourcePool::ResourcePool(SDL_GPUDevice *device,std::uint64_t epoch,ResourceStats &stats,std::function<void()> lost,std::function<bool()> alive)
     :device_(device),epoch_(epoch),stats_(stats),lost_callback_(std::move(lost)),alive_(std::move(alive)),uploads_(device,epoch,upload_counters_,&stats) {}
 ResourcePool::~ResourcePool() {
@@ -112,6 +143,9 @@ bool ResourcePool::allowed_allocation() {
 FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned height,bool download,const std::vector<FrozenDraw> &sources,bool scratch) {
   if (!DeviceOwner::is_native_thread() || lost_ || !alive_()) return {{},"owner-unavailable"};
   if (encoding_) return {{},"encode-reentry"};
+#ifdef FREEJ_GPU_TESTING
+  if(pressure_){--pressure_;return {{},pressure_budget_?"byte-budget":"queue-full"};}
+#endif
   if (sources.size()>256) return {{},"draw-limit"};
   if (!output || !width || !height || std::uint64_t(width)*height>std::numeric_limits<Uint32>::max()/4) return {{},"invalid-target"};
   if (serial_==std::numeric_limits<std::uint64_t>::max()) return {{},"serial-exhausted"};
@@ -203,7 +237,12 @@ bool ResourcePool::submit(FrameToken token,const Encode &encode) {
   slot->command=SDL_AcquireGPUCommandBuffer(device_);
   if (!slot->command) { cancel(token);return false; }
   encoding_=true;
-  try { encode(slot->command,slot->target,images); }
+  try {
+#ifdef FREEJ_GPU_TESTING
+    if(throw_encode_)throw std::runtime_error("injected GPU encoding exception");
+#endif
+    encode(slot->command,slot->target,images);
+  }
   catch (...) { encoding_=false;reset(*slot);throw; }
   encoding_=false;
   if (lost_ || !alive_() || slot->cancel_requested) { reset(*slot);poll();return false; }
@@ -255,6 +294,67 @@ bool ResourcePool::release(FrameToken token) {
   auto *slot=find(token);if (!slot || slot->state!=Slot::submitted) return false;
   slot->released=true;poll();return true;
 }
+ResourcePool::Present ResourcePool::present(FrameToken token,SDL_Window *window) {
+  if(!DeviceOwner::is_native_thread() || encoding_)return Present::failed;
+  auto *slot=find(token);
+  if(!slot || slot->state!=Slot::submitted || slot->released)return Present::failed;
+  if(slot->width>8192 || slot->height>8192)return Present::failed;
+#ifdef FREEJ_GPU_TESTING
+  if(throw_present_)throw std::runtime_error("injected GPU presentation exception");
+#endif
+  int width=0,height=0;
+  if(!SDL_GetWindowSizeInPixels(window,&width,&height))return Present::failed;
+#ifdef FREEJ_GPU_TESTING
+  if(defer_present_==2){defer_present_=0;width=height=0;}
+#endif
+  if(width<=0 || height<=0 || (SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED))
+    return Present::deferred;
+  const auto format=SDL_GetGPUSwapchainTextureFormat(device_,window);
+  if(format==SDL_GPU_TEXTUREFORMAT_INVALID)return Present::failed;
+  if(!presentation_ || presentation_->format!=format)
+    presentation_=std::make_unique<Presentation>(device_,format);
+  if(!presentation_->valid()){presentation_.reset();return Present::failed;}
+  auto *command=SDL_AcquireGPUCommandBuffer(device_);
+  if(!command)return Present::failed;
+  SDL_GPUTexture *swapchain=nullptr;Uint32 w=0,h=0;
+  bool acquired=false;
+#ifdef FREEJ_GPU_TESTING
+  if(defer_present_==1){defer_present_=0;acquired=true;}
+  else
+#endif
+  acquired=SDL_AcquireGPUSwapchainTexture(command,window,&swapchain,&w,&h);
+  if(!acquired) {
+    SDL_CancelGPUCommandBuffer(command);return Present::failed;
+  }
+  if(!swapchain) { SDL_CancelGPUCommandBuffer(command);return Present::deferred; }
+  // All fallible pipeline creation precedes acquisition. An acquired command
+  // must be submitted even when its render pass cannot be recorded.
+  if(!w || !h || w>32768 || h>32768) {
+    SDL_SubmitGPUCommandBuffer(command);return Present::failed;
+  }
+  SDL_GPUColorTargetInfo target{};target.texture=swapchain;
+  target.load_op=SDL_GPU_LOADOP_DONT_CARE;target.store_op=SDL_GPU_STOREOP_STORE;
+  auto *render=SDL_BeginGPURenderPass(command,&target,1,nullptr);
+  if(!render){SDL_SubmitGPUCommandBuffer(command);return Present::failed;}
+  SDL_BindGPUGraphicsPipeline(render,presentation_->pipeline);
+  const float transform[]={2,2,-1,-1};
+  // Source extents are bounded by admission to 8192. The maximum fixed point
+  // source coordinate and every shader product fit a signed 32-bit integer.
+  const std::int32_t step[]={std::int32_t(std::uint64_t(slot->width)*65536/w),
+                             std::int32_t(std::uint64_t(slot->height)*65536/h),0,0};
+  SDL_PushGPUVertexUniformData(command,0,transform,sizeof(transform));
+  SDL_PushGPUFragmentUniformData(command,0,step,sizeof(step));
+  const SDL_GPUTextureSamplerBinding binding{slot->target,presentation_->sampler};
+  SDL_BindGPUFragmentSamplers(render,0,&binding,1);
+  SDL_DrawGPUPrimitives(render,6,1,0,0);SDL_EndGPURenderPass(render);
+  // The new fence covers both the logical target and its presentation read.
+  // Keep the slot unavailable until that read finishes, even after release.
+  auto *fence=SDL_SubmitGPUCommandBufferAndAcquireFence(command);
+  if(!fence){abandon();lost_callback_();return Present::failed;}
+  if(slot->fence){SDL_ReleaseGPUFence(device_,slot->fence);++stats_.fence_releases;}
+  slot->fence=fence;slot->completed=false;++stats_.fences;
+  return Present::submitted;
+}
 bool ResourcePool::read(FrameToken token,std::vector<unsigned char> &bytes) {
   if (!DeviceOwner::is_native_thread() || encoding_) return false;
   poll();auto *slot=find(token);
@@ -268,6 +368,9 @@ bool ResourcePool::read(FrameToken token,std::vector<unsigned char> &bytes) {
 bool ResourcePool::materialize(FrameToken token,std::vector<unsigned char> &bytes) {
   if(!DeviceOwner::is_native_thread() || encoding_)return false;
   auto *slot=find(token);if(!slot || slot->state!=Slot::submitted || slot->released)return false;
+#ifdef FREEJ_GPU_TESTING
+  if(throw_read_)throw std::runtime_error("injected GPU readback exception");
+#endif
   const auto count=std::uint64_t(slot->width)*slot->height*4;
   if(!slot->download_queued) {
     if(!slot->download) {
@@ -276,6 +379,9 @@ bool ResourcePool::materialize(FrameToken token,std::vector<unsigned char> &byte
         // target still matters, but its scratch is no longer an input to any
         // command. Reclaim it before allocating a
         // readback, so a full history pool cannot strand dependent CPU work.
+#ifdef FREEJ_GPU_TESTING
+        if(fail_wait_){abandon();lost_callback_();return false;}
+#endif
         if(!SDL_WaitForGPUFences(device_,true,&slot->fence,1)){abandon();lost_callback_();return false;}
 #ifdef FREEJ_GPU_TESTING
         if(hold_)return false;
@@ -303,6 +409,9 @@ bool ResourcePool::materialize(FrameToken token,std::vector<unsigned char> &byte
     slot->fence=fence;slot->completed=false;slot->download_queued=true;
     ++stats_.fences;++stats_.downloads;stats_.download_bytes+=count;
   }
+#ifdef FREEJ_GPU_TESTING
+  if(fail_wait_){abandon();lost_callback_();return false;}
+#endif
   if(!SDL_WaitForGPUFences(device_,true,&slot->fence,1)){abandon();lost_callback_();return false;}
 #ifdef FREEJ_GPU_TESTING
   if(hold_)return false;

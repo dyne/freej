@@ -8,6 +8,7 @@ namespace freej_gpu {
 struct CanvasInput {
   unsigned width=0,height=0;
   bool clear=false; // Context's ordinary default is no clear.
+  bool presentation_seed=false; // Re-upload an already committed CPU canvas, preserving Picture state.
   std::chrono::nanoseconds timestamp{};
   std::vector<FrozenDraw> draws;
   freej_engine::FrameLease picture; // Optional raw whole-canvas override.
@@ -16,6 +17,7 @@ struct HistoryCosts {
   std::uint64_t gpu_commits=0,cpu_commits=0,aborts=0,warnings=0,resets=0;
   std::uint64_t upload_bytes=0,download_bytes=0,canvas_copy_bytes=0;
   std::uint64_t submit_record_ns=0,download_ns=0;
+  std::uint64_t gpu_draws=0;
 };
 // Native owner only. DeviceOwner outlives this canvas. No SDL handle is retained;
 // tokens and immutable CPU frames are the only state crossing operations.
@@ -30,8 +32,9 @@ public:
   bool submit(); // Publish only after successful native submission.
   bool abort();
   bool lost(std::uint64_t epoch); // Only after that owner's generation is lost.
-  freej_engine::FrameLease capture(bool retain_snapshot=false); // Explicit validation/CPU readback.
+  freej_engine::FrameLease capture(bool retain_snapshot=false,bool force_gpu=false); // Explicit validation/CPU readback.
   freej_engine::FrameLease cpu_base(const CanvasInput&); // Exactly one materialization per revision.
+  freej_engine::FrameLease retained_cpu() const; // Known CPU bytes only; never initiates a readback.
   bool commit_cpu(freej_engine::FrameLease,bool picture_presented=false);
   void close();
   FrameToken committed() const { return committed_; }

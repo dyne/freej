@@ -17,6 +17,7 @@ struct Observation {
     std::string device_name="unknown", driver_name="unknown", driver_version="unknown", driver_info="unknown";
     std::string stage, error;
     std::uint64_t generation=0;
+    std::string video_driver;
 };
 struct Decision {
     int status;

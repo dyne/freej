@@ -1,5 +1,81 @@
 # Native device lifetime
 
+## Live observations
+
+The private executable runtime registers one versioned callback table before
+Context creation. The library tracks attached viewports separately, so CPU and
+offscreen viewports never enter the GPU owner dispatcher, including worker
+threads without SDL events. Installed SDK headers, layouts and vtables do not
+depend on this bridge.
+
+Logical composition finishes before ordinary or forced FrameAccess capture.
+Picture pixels are frozen under their own mutex before dispatch; expiry and
+departure use the same history rules as CPU composition. An immutable consumer
+materializes the logical canvas once per revision, with the original timestamp.
+Viewport observations cache source incarnation and generation, independently
+of timestamps, and publish correctly tagged packed BGRA leases. Existing leases
+survive subsequent frames, resize and encoder detach. Last encoder detach
+clears the publication without invoking virtual methods during destruction.
+
+Mutable get_surface/coords access materializes before acquiring an SDL surface
+lock and conservatively selects CPU composition for that viewport's remaining
+lifetime. Its CPU result is uploaded for presentation; known CPU pixels are
+returned directly to consumers. Retained raw writes and no-clear history remain
+visible. Internal CPU blits bypass dispatch through viewport-specific access
+guards. Observation of another GPU viewport while a surface is locked fails
+explicitly. Screenshot capture uses the immutable path and leaves GPU admission
+unchanged. Clear or resize followed by observation/presentation finalizes the
+new logical extent even without another layer composition.
+
+Display-only frames perform no downloads or CPU shadow composition. Validation
+readbacks are explicit consumers.
+
+## Live fallback
+
+Explicit Vulkan selects the live window bridge before acquiring a window
+surface. Unqualified auto and headless live rendering stay on CPU. The probe
+reports SDL's actual selected video driver, including driver-list selection.
+GPU code and runtime driver linkage remain in the executable outside libfreej.
+If device creation becomes unavailable after test qualification but before a
+window claim, auto retains the existing SDL window and starts CPU playback with
+a bounded startup-stage reason. Forced mode still fails before playback.
+This recovery does not qualify or enable production automatic GPU selection.
+
+Every live composition freezes the complete post-filter stack before GPU
+admission. CPU-only sources are copied under their producer lock; mismatched
+metadata into a published allocation is rejected without rereading that storage.
+Unsupported operators render the whole frame through the existing CPU blitter
+from these owned snapshots, with mutable scratch for writable callbacks. No
+source, filter, script callback or show tick is reevaluated. The complete CPU
+result is uploaded once for presentation, preserving Picture and no-clear
+history. Mutable surface consumers retain their conservative CPU route.
+
+Queue and byte pressure select CPU before recording instead of becoming forced
+driver errors. If the CPU result cannot be uploaded under the bound, the owner
+retires and releases its window claim before the same window uses a surface.
+Auto device failures similarly retain usable committed pixels, or apply the L6
+single warned complete-loss reset when no CPU snapshot survives. A failure after
+successful submission recovers that committed frame rather than blending it a
+second time. Forced device failures remain explicit. Diagnostics identify reason
+changes; real show clocks, audio, controllers and window IDs remain intact.
+SDL presentation callbacks catch exceptions and relay fatal status to the show
+caller. Native detach bypasses cancelled admission dispatch and tears resources
+down before destroying the borrowed window.
+
+Thrown GPU recording/presentation/materialization failures use the same auto
+recovery policy. Only GPU operations enter this exception boundary; CPU blitters,
+producers and script callbacks propagate once. Recovery first uses CPU pixels of
+the exact committed revision, including an encoder capture before presentation.
+That complete frame must never become a previous-frame base for another blend.
+Otherwise the last frozen GPU input and a known prior CPU base can reconstruct
+the result without another source/filter evaluation or a healthy display readback.
+Clear/resize replaces that frozen recovery input even without a new composition.
+A failed clear/resize explicitly commits a fresh blank, bypassing any retained
+old revision. L6 still warns once if that failure actually lost unsnapshotted old
+committed content. Snapshot and mutable exposure failures either publish current
+recovered pixels or report an explicit forced error; they never silently publish
+an absent/stale encoder frame.
+
 ## Offscreen placement primitive
 
 `plan_placement` consumes frozen values before GPU admission. It reproduces
