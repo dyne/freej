@@ -39,6 +39,9 @@
 #include <context.h>
 #include <jutils.h>
 #include "engine/frame_storage.h"
+#ifdef FREEJ_SHOW_TESTING
+#include "gpu/cpu_replay.h"
+#endif
 
 #include <jsparser_data.h>
 
@@ -297,6 +300,9 @@ bool Layer::cafudda() {
 }
 
 void *Layer::do_filters(void *tmp_buf) {
+#ifdef FREEJ_SHOW_TESTING
+  freej_gpu::CpuReplay::Measure timing(freej_gpu::CpuReplay::filters);
+#endif
   std::lock_guard<Linklist<FilterInstance>> lock(filters);
   for (FilterInstance *filter = filters.begin(); filter;
        filter = static_cast<FilterInstance *>(filter->next)) {
