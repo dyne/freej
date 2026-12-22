@@ -26,6 +26,7 @@
 #include "gpu/device_policy.h"
 #if FREEJ_GPU_CLI_VULKAN
 #include "gpu/device_probe.h"
+#include "gpu/live.h"
 #endif
 
 #include <stdlib.h>
@@ -71,7 +72,7 @@ static const char *help =
 " .         freej edit --help   headless local editing commands\n"
 " .\n"
 " .   -h   print this help\n"
-" .   --gpu auto|off|vulkan   GPU selection (default off; live GPU unavailable)\n"
+" .   --gpu auto|off|vulkan   GPU selection (default off; live Vulkan opt-in)\n"
 " .   --gpu-info   diagnose selection and exit without opening a show\n"
 " .   --scheduler live|timeline   startup policy (default live)\n"
 " .       timeline accepts one local movie; select live next launch to roll back\n"
@@ -177,7 +178,13 @@ static std::optional<int> gpu_startup(int argc, char **argv) {
 #if FREEJ_GPU_CLI_VULKAN
   if (mode != Mode::off && compatible) observation=probe(mode).observation;
 #endif
-  const auto decision=select(mode,compiled,compatible,info,observation);
+  auto decision=select(mode,compiled,compatible,info,observation);
+#if FREEJ_GPU_CLI_VULKAN
+  const bool headless=observation.video_driver=="offscreen" || observation.video_driver=="dummy";
+  if(!info && !headless && mode==Mode::vulkan && decision.available && observation.draw_verified) {
+    enable_live();decision.status=0;decision.reason="live-opt-in";
+  }
+#endif
   fprintf(stderr,"%s\n",describe(mode,compiled,observation,decision).c_str());
   if (info || decision.status) return decision.status;
   return std::nullopt;
@@ -396,6 +403,7 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
   std::optional<freej_engine::InterruptSignal> interrupt;
   std::vector<std::unique_ptr<Layer>> command_line_layers;
   std::unique_ptr<Context> context;
+  bool gpu_show_failed=false;
   try {
     interrupt.emplace();
     context = std::make_unique<Context>();
@@ -437,8 +445,12 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
     error("Could not create viewport backend '%s'", screen_name);
     return 1;
   }
-  if (!viewport->init(width, height, 32) || !freej->add_screen(viewport))
+  if (!viewport->init(width, height, 32) || !freej->add_screen(viewport)) {
+#if FREEJ_GPU_CLI_VULKAN
+    if(freej_gpu::live_failed())return 2;
+#endif
     return 1;
+  }
   screen = viewport;
   if (fullscreen) screen->fullscreen();
 
@@ -508,6 +520,7 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
       while (!freej->quit) freej->cafudda(1.0);
     } catch (const std::exception &failure) {
       error("Live show: %s",failure.what());
+      gpu_show_failed=std::string(failure.what()).starts_with("GPU live");
     }
   }
 
@@ -518,7 +531,10 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
 #ifdef WITH_AUDIO
   PipeWireClient::PackUpAndGoHome();
 #endif
-  return freej_engine::InterruptSignal::requested() ? 130 : 1;
+#if FREEJ_GPU_CLI_VULKAN
+  gpu_show_failed=gpu_show_failed || freej_gpu::live_failed();
+#endif
+  return freej_engine::InterruptSignal::requested() ? 130 : gpu_show_failed ? 2 : 1;
 }
 
 int main(int argc,char **argv) {

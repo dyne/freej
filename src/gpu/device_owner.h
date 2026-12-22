@@ -26,6 +26,7 @@ public:
     Observation start(Mode mode); // Explicit retry boundary, on native owner.
     bool operate(std::uint64_t generation, const std::function<void(SDL_GPUDevice*)>& work);
     bool claim_window(std::uint64_t generation,int width,int height);
+    bool claim_borrowed(std::uint64_t generation,SDL_Window*);
     bool request_stop(std::uint64_t generation) noexcept;
     bool retire(); // Native-only; workers publish a generation-bound stop.
     void fail(); // Called by an active native operation; cleanup is deferred.
@@ -60,6 +61,7 @@ private:
     std::shared_ptr<ResourceStats> resource_stats_;
     std::unique_ptr<ResourcePool> resources_;
     SDL_Window *window_=nullptr;
+    bool owns_window_=false;
     bool video_=false, claimed_=false, failed_=false;
     unsigned active_=0;
     const char *failure_stage_="none";

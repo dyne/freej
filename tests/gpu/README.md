@@ -5,15 +5,44 @@
 Native startup defaults to CPU (`--gpu off`). `--gpu auto` requests safe
 discovery; `--gpu vulkan` requires Vulkan and fails if unavailable or
 incompatible with `-S soft`, OpenGL or the timeline scheduler. `-s` and `-S`
-retain their existing meanings. Live GPU rendering is currently unavailable.
+retain their existing meanings. Explicit live Vulkan enables the private SDL
+window path; unqualified auto remains on CPU. Headless dummy/offscreen startup
+does not enable the live path.
 `--gpu-info` chooses diagnostic auto and exits before runtime setup, scripts
 or inputs. `--gpu off --gpu-info` skips discovery. Forced diagnostic Vulkan
 permits software validation; auto requires a known hardware adapter.
 The single startup diagnostic separates compiled, requested, probed and used
 states. Readiness requires the exact 7x5 RGBA8 shader readback self-test.
+Startup reports probe usage; the first real live presentation emits a separate
+`used=vulkan stage=present` diagnostic.
 `gpu-policy` injects observations only into the pure private policy;
 `gpu-policy-cli` tests the real executable. No fake device environment controls
 are accepted by production.
+
+`gpu-present` owns a private dynamically allocated Xvfb display with TCP
+disabled and a small event-driven X11 window-manager fixture. It renders a
+checkerboard with corner markers and a pinned TTF caption at 400×300 and
+1280×720, at 100%/150% font scale. Actual X11 captures match both the logical
+target and an independent CPU composition. Three changed drawable extents per
+case (including odd ratios and downscale) match SDL's real nearest surface
+scale. This is software Vulkan validation, not hardware qualification.
+The no-bridge control must fail the GPU-present assertion. Successful null
+acquisition and zero extent are injected separately; minimized windows also
+defer under actual window-manager state, restore submits matching content,
+fullscreen/resize retain window identity and close events remain visible.
+Cancelled dispatch never creates a window surface. Display-only counters must
+show zero downloads before explicit validation captures.
+
+`gpu-observe` uses that same isolated window fixture and tests forced capture
+before presentation, exactly one logical download per generation, equal-clock
+generation changes, actual encoder-worker leases and CPU-oracle YUV conversion,
+old leases across resize/detach, raw Picture override/expiry, clear/resize before
+composition, mutable get_surface/coords write-through and retained pointers.
+It rejects cross-viewport observations while a CPU surface is locked and runs
+an offscreen CPU viewport on a worker before SDL event initialization. Two
+encoders remain attached during destruction to exercise teardown. When the test
+profile enables GD, saved PNG pixels and screenshot open failure are checked;
+its JSON records explicitly whether that optional branch executed.
 
 `gpu-probe` exercises an invalid ICD and missing loader, then runs CPU playback
 in the same invocation after a failed automatic probe. `gpu-offscreen` renders
@@ -186,6 +215,42 @@ percentiles, and rejects corrupt counts, categories, fields and pacing values.
 The same verifier can inspect retained 1080p/4K JSON. High-resolution runs stay
 outside CTest/PR checks; preserve their commands, environment and input/output
 hashes with timing JSON. `latest.json` identifies each tiny run's owned directory.
+
+`gpu-fallback` runs twenty-four real live sequences with an independent CPU viewport,
+logical GPU readback and native window comparison. Failed claim, allocation,
+submission, presentation and readback waits; resource pressure; Picture expiry;
+mutable observations; valid CPU history and complete history loss have distinct
+reason/transition expectations. A real show callback, virtual stateful filter,
+controller and SDL audio stream are counted against presented frame IDs. The
+post-freeze source mutation and writable-operator controls reject rereads and
+immutable-lease mutation. Per-frame native bytes and paired SHA256 digests are
+retained with the trace. Forced failures terminate at their expected tick and
+cancelled teardown still releases ownership safely.
+
+A separate fresh process qualifies test auto, then selects a genuinely missing
+Vulkan loader before viewport initialization. Nine CPU frames preserve actual
+script/filter/audio/controller counts, window identity and independent pixels
+without fatal status or repeated startup diagnostics. The same missing loader
+in forced mode fails before playback and leaves no native window. Production
+auto remains unqualified. The red control fails viewport initialization on the
+uncorrected startup path.
+
+Thrown encoding/presentation and failed/thrown pre-present encoder captures have
+auto and forced controls. A deliberately throwing CPU blitter executes once and
+propagates rather than becoming a GPU retry. Twelve additional observation
+controls cover first encoder capture followed by present loss (no double blend),
+clear/resize without composition, failed clear with/without an old CPU snapshot,
+failed resize, mutable exposure and CPU-base materialization. Failed new clears
+commit blank even when an old nonblank revision survives. Missing prior content
+keeps L6's single warning/reset distinct. Raw comparisons and paired digests are
+retained for these controls too.
+
+The same private Xvfb fixture runs the production CLI with byte-identical
+`show-replay/video.js` and `scene.js`, locked Brightness provider, actual Vulkan
+draw/present counters, all script cue markers and scripted quit. CPU, unavailable
+ICD, headless driver lists and unqualified auto controls distinguish selection
+from playback. Optional missing Xvfb skips only without a forced ICD. No physical
+hardware recovery or acceleration claim follows from software Vulkan.
 
 `gpu-placement` uses frozen immutable sources, actual textured Vulkan draws
 and L5 resource-pool targets. Twenty captures compare byte-for-byte to live

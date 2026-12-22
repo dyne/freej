@@ -49,6 +49,14 @@
       "uniform_buffers": 1,
       "source_sha256": "8d45269e974bbc3300c4ac0731afa4dee5c4544572e37e7f700a9a19b00260f5",
       "artifact_sha256": "01ef33b5e280ea715f6850c28e96936400e443b89cec0b8c602d943468465ab6"
+    },
+    {
+      "source": "present.frag",
+      "stage": "fragment",
+      "samplers": 1,
+      "uniform_buffers": 1,
+      "source_sha256": "6c048bff28dbd85b79cdfc0804631f29a44449f35ad2a7984ec0d646ed67424c",
+      "artifact_sha256": "cc30ec68ab6b937ec27358c5f928c4f3f4d7861de93611ec25dd126752d5ef2e"
     }
   ]
 }

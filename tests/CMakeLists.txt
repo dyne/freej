@@ -3,6 +3,56 @@ add_executable(gpu-policy-driver gpu/policy.cpp "${PROJECT_SOURCE_DIR}/src/gpu/d
 target_include_directories(gpu-policy-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME gpu-policy COMMAND gpu-policy-driver)
 if(FREEJ_GPU_VULKAN_RESOLVED)
+    if(UNIX AND NOT APPLE)
+        find_package(X11 QUIET)
+        if(X11_FOUND)
+        add_executable(gpu-present-window-manager gpu/window_manager.cpp)
+        target_link_libraries(gpu-present-window-manager PRIVATE X11::X11)
+        add_executable(gpu-present-driver gpu/present.cpp
+            "${PROJECT_SOURCE_DIR}/src/gpu/live.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/replay.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/history.cpp"
+            "${PROJECT_SOURCE_DIR}/src/gpu/placement.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/snapshot.cpp"
+            "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp"
+            "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
+        target_include_directories(gpu-present-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_compile_definitions(gpu-present-driver PRIVATE FREEJ_GPU_TESTING)
+        target_link_libraries(gpu-present-driver PRIVATE libfreej freej_gpu X11::X11 PkgConfig::SDL_TTF)
+        if(FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)
+            target_link_libraries(gpu-present-driver PRIVATE "-Wl,--push-state,--no-as-needed"
+                "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+        endif()
+        add_test(NAME gpu-present COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/present.py"
+            "$<TARGET_FILE:gpu-present-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-present" "$<TARGET_FILE:gpu-present-window-manager>")
+        set_tests_properties(gpu-present PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77)
+        get_target_property(gpu_observe_sources gpu-present-driver SOURCES)
+        list(REMOVE_ITEM gpu_observe_sources gpu/present.cpp)
+        add_executable(gpu-observe-driver gpu/observe.cpp ${gpu_observe_sources})
+        target_include_directories(gpu-observe-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_compile_definitions(gpu-observe-driver PRIVATE FREEJ_GPU_TESTING)
+        target_link_libraries(gpu-observe-driver PRIVATE libfreej freej_gpu X11::X11 PkgConfig::SDL_TTF)
+        if(FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)
+            target_link_libraries(gpu-observe-driver PRIVATE "-Wl,--push-state,--no-as-needed"
+                "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+        endif()
+        add_test(NAME gpu-observe COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/present.py"
+            "$<TARGET_FILE:gpu-observe-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-observe" "$<TARGET_FILE:gpu-present-window-manager>")
+        set_tests_properties(gpu-observe PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77)
+        add_executable(gpu-fallback-driver gpu/fallback.cpp ${gpu_observe_sources})
+        target_include_directories(gpu-fallback-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_compile_definitions(gpu-fallback-driver PRIVATE FREEJ_GPU_TESTING)
+        target_link_libraries(gpu-fallback-driver PRIVATE libfreej freej_gpu X11::X11 PkgConfig::SDL_TTF)
+        if(FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)
+            target_link_libraries(gpu-fallback-driver PRIVATE "-Wl,--push-state,--no-as-needed"
+                "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+        endif()
+        set(gpu_fallback_provider)
+        if(NOT FREEJ_FREI0R_BUNDLED AND FREEJ_FREI0R_BUNDLE)
+            list(APPEND gpu_fallback_provider "${FREEJ_FREI0R_BUNDLE}/modules/brightness.so")
+        endif()
+        add_test(NAME gpu-fallback COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/fallback.py"
+            "$<TARGET_FILE:gpu-fallback-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-fallback" "$<TARGET_FILE:gpu-present-window-manager>" "$<TARGET_FILE:freej>" ${gpu_fallback_provider})
+        set_tests_properties(gpu-fallback PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77 ENVIRONMENT "SDL_AUDIODRIVER=dummy")
+        endif()
+    endif()
     add_executable(gpu-placement-driver gpu/placement.cpp
         "${PROJECT_SOURCE_DIR}/src/gpu/placement.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/snapshot.cpp"
         "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp"
