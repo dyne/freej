@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "compiler": "Glslang Version: 11:15.2.0",
+  "validator": "SPIRV-Tools v2025.1",
+  "flags": [
+    "-V",
+    "--target-env",
+    "vulkan1.0",
+    "-e",
+    "main"
+  ],
+  "shaders": [
+    {
+      "source": "quad.vert",
+      "stage": "vertex",
+      "samplers": 0,
+      "uniform_buffers": 1,
+      "source_sha256": "5e5ddad38022a493c202f2f02307e4388a2a4a4c22e28f308139a5faa5b570e8",
+      "artifact_sha256": "f5ff945d5cc12942fd1982b3054e1ba1695b54f3821c478eb002f8d0b3479b9f"
+    },
+    {
+      "source": "texture.frag",
+      "stage": "fragment",
+      "samplers": 1,
+      "uniform_buffers": 1,
+      "source_sha256": "3dbb6788533d230a82320a142b79c3d1f5982d30f167cd8599b702a47e37e8ea",
+      "artifact_sha256": "016bb11f3598ccdb32e5592f7a896c5a5472fbd891e61d1cf57a670276c7d3c3"
+    },
+    {
+      "source": "solid.frag",
+      "stage": "fragment",
+      "samplers": 0,
+      "uniform_buffers": 1,
+      "source_sha256": "fdcb08776ce8300efa1989059630a1e07582dfe4e12b3394cf8d3a6aa99c6cc3",
+      "artifact_sha256": "a990cc3e59095da6a6d2d1f24602e1f10ce3d36bb4dec9b999443716821cfc44"
+    }
+  ]
+}

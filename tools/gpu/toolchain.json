@@ -1,0 +1,10 @@
+{
+  "packages": {
+    "spirv-tools_2025.1~rc1-1_amd64.deb": "2cc272ef1340cf0b47de6c5fcccaf91574d7a8f4061abb718d6c639463e85aab",
+    "glslang-tools_15.1.0+1.4.309.0-1_amd64.deb": "c3025c4af63244296bc9d466746763c809d3f3f126408fc2c7b07070886a7759"
+  },
+  "executables": {
+    "glslang": "3a4fb1feabbe3f2a61a42f067d67c0d2ee6a982ea863fb02c66b7aa271f830eb",
+    "spirv-val": "f386e67676bc134802b6bfec6d96fff0f9437d0f60e4c97ee0afa59ab4f1c4ea"
+  }
+}

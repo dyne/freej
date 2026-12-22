@@ -119,6 +119,7 @@ endif()
 target_link_libraries(libfreej
     PUBLIC freej_dependencies
     PRIVATE freej_ccvt freej_sdl_gfx freej_movie_decoder freej_mixer freej_editor)
+freej_add_gpu_backend(libfreej)
 if(FREEJ_STRICT_STATIC)
     # The static profile resolves FFTW and libsamplerate from its archive group.
     target_sources(libfreej PRIVATE $<TARGET_OBJECTS:freej_btrack>)
