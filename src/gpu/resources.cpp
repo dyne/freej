@@ -1,0 +1,244 @@
+#include "resources.h"
+#include "device_owner.h"
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+
+namespace freej_gpu {
+namespace {
+template<class F> struct OnExit { F fn; bool active=true; ~OnExit(){if(active)fn();} };
+}
+struct ResourcePool::Slot {
+  enum State { idle,recording,submitted } state=idle;
+  std::uint64_t serial=0;
+  unsigned width=0,height=0;
+  SDL_GPUTexture *target=nullptr;
+  SDL_GPUTransferBuffer *download=nullptr;
+  SDL_GPUCommandBuffer *command=nullptr;
+  SDL_GPUFence *fence=nullptr;
+  bool completed=false,released=false,cancel_requested=false;
+  std::vector<UploadResult> sources;
+};
+struct ResourcePool::Output { std::array<Slot,2> slots; bool detached=false; };
+ResourcePool::ResourcePool(SDL_GPUDevice *device,std::uint64_t epoch,ResourceStats &stats,std::function<void()> lost,std::function<bool()> alive)
+    :device_(device),epoch_(epoch),stats_(stats),lost_callback_(std::move(lost)),alive_(std::move(alive)),uploads_(device,epoch,upload_counters_,&stats) {}
+ResourcePool::~ResourcePool() {
+  if (!DeviceOwner::is_native_thread() || encoding_) std::terminate();
+  destroying_=true;
+  if (!lost_) drain();
+  for (auto &[id,output]:outputs_) for (auto &slot:output->slots) {
+    slot.sources.clear();
+    reset(slot);
+  }
+}
+const UploadCounters &ResourcePool::uploads() const {
+  if (!DeviceOwner::is_native_thread()) throw std::logic_error("native resource observation required");
+  return upload_counters_;
+}
+const ResourceStats &ResourcePool::stats() const {
+  if (!DeviceOwner::is_native_thread()) throw std::logic_error("native resource observation required");
+  return stats_;
+}
+void ResourcePool::reset(Slot &slot) {
+  if (slot.command) { SDL_CancelGPUCommandBuffer(slot.command); slot.command=nullptr; ++stats_.cancelled; }
+  if (slot.fence) { SDL_ReleaseGPUFence(device_,slot.fence);slot.fence=nullptr;++stats_.fence_releases; }
+  const auto bytes=std::uint64_t(slot.width)*slot.height*4;
+  if (slot.download) { SDL_ReleaseGPUTransferBuffer(device_,slot.download);slot.download=nullptr;released(stats_,bytes); }
+  if (slot.target) { SDL_ReleaseGPUTexture(device_,slot.target);slot.target=nullptr;released(stats_,bytes); }
+  if (slot.state!=Slot::idle) --stats_.inflight;
+  slot=Slot{};
+}
+ResourcePool::Slot *ResourcePool::find(FrameToken token) {
+  if (!DeviceOwner::is_native_thread() || lost_ || !alive_() || token.epoch!=epoch_ || !token.serial) return nullptr;
+  auto it=outputs_.find(token.output); if (it==outputs_.end()) return nullptr;
+  for (auto &slot:it->second->slots) if (slot.serial==token.serial && slot.state!=Slot::idle) return &slot;
+  return nullptr;
+}
+void ResourcePool::poll() {
+  if (!DeviceOwner::is_native_thread() || lost_ || encoding_ || !alive_()) return;
+  uploads_.poll();
+  for (auto it=outputs_.begin();it!=outputs_.end();) {
+    bool busy=false;
+    for (auto &slot:it->second->slots) {
+      if (slot.fence && !slot.completed) {
+        const bool signalled=SDL_QueryGPUFence(device_,slot.fence);
+        ++stats_.completion_queries;
+#ifdef FREEJ_GPU_TESTING
+        if (signalled && hold_) ++stats_.held_signals;
+        if (signalled && !hold_) slot.completed=true;
+#else
+        if (signalled) slot.completed=true;
+#endif
+      }
+      if (slot.state==Slot::submitted && slot.completed && slot.released) {
+        SDL_ReleaseGPUFence(device_,slot.fence);slot.fence=nullptr;++stats_.fence_releases;
+        slot.sources.clear();slot.state=Slot::idle;slot.serial=0;--stats_.inflight;
+      }
+      if (slot.state!=Slot::idle) busy=true;
+    }
+    if (it->second->detached && !busy) {
+      for (auto &slot:it->second->slots) reset(slot);
+      it=outputs_.erase(it);
+    } else ++it;
+  }
+}
+bool ResourcePool::allowed_allocation() {
+#ifdef FREEJ_GPU_TESTING
+  if (fail_after_==0) return false;
+  if (fail_after_>0) --fail_after_;
+#endif
+  return true;
+}
+FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned height,bool download,const std::vector<FrozenDraw> &sources) {
+  if (!DeviceOwner::is_native_thread() || lost_ || !alive_()) return {{},"owner-unavailable"};
+  if (encoding_) return {{},"encode-reentry"};
+  if (sources.size()>256) return {{},"draw-limit"};
+  if (!output || !width || !height || std::uint64_t(width)*height>std::numeric_limits<Uint32>::max()/4) return {{},"invalid-target"};
+  if (serial_==std::numeric_limits<std::uint64_t>::max()) return {{},"serial-exhausted"};
+  poll();
+  auto it=outputs_.find(output);
+  if (it!=outputs_.end() && it->second->detached) return {{},"output-detached"};
+  const bool new_output=it==outputs_.end();
+  if (new_output) {
+    if (outputs_.size()>=16) return {{},"output-limit"};
+    it=outputs_.emplace(output,std::make_unique<Output>()).first;
+  }
+  OnExit rollback{[&] { if (new_output) {
+    for (auto &candidate:it->second->slots) reset(candidate);
+    outputs_.erase(it);
+  } }};
+  Slot *slot=nullptr;
+  for (auto &candidate:it->second->slots) if (candidate.state==Slot::idle) { slot=&candidate;break; }
+  if (!slot) return {{},"queue-full"};
+  if (slot->width!=width || slot->height!=height || (!download && slot->download)) reset(*slot);
+  std::vector<UploadResult> images;
+  images.reserve(sources.size());
+  for (const auto &draw:sources) {
+    auto image=uploads_.lookup(draw);
+    if (!image && std::string(image.reason)!="cache-miss") return {{},image.reason};
+    images.push_back(std::move(image));
+  }
+  auto estimate=uploads_.estimate(sources);
+  if (std::string(estimate.reason)=="source-limit") { uploads_.evict_idle(sources);estimate=uploads_.estimate(sources); }
+  if (std::string(estimate.reason)!="none") return {{},estimate.reason};
+  const auto bytes=std::uint64_t(width)*height*4;
+  const auto output_bytes=(slot->target ? 0:bytes)+(download && !slot->download ? bytes:0);
+  if (estimate.bytes>std::numeric_limits<std::uint64_t>::max()-output_bytes) return {{},"size-overflow"};
+  if (!fits(stats_,estimate.bytes+output_bytes)) {
+    uploads_.evict_idle(sources);
+    estimate=uploads_.estimate(sources);
+    if (!fits(stats_,estimate.bytes+output_bytes)) return {{},"byte-budget"};
+  }
+  // Admission above includes every source upload/texture and target/download.
+  // Cached hits are pinned before misses can recycle any idle source entry.
+  slot->width=width;slot->height=height;
+  for (std::size_t n=0;n<sources.size();++n) if (!images[n]) {
+    images[n]=uploads_.get(sources[n]);
+    if (!images[n]) {
+      if (std::string(images[n].reason)=="submit") { abandon();lost_callback_(); }
+      return {{},images[n].reason};
+    }
+  }
+  if (!slot->target) {
+    SDL_GPUTextureCreateInfo info{}; info.type=SDL_GPU_TEXTURETYPE_2D;info.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.usage=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.width=width;info.height=height;info.layer_count_or_depth=1;info.num_levels=1;
+    if (allowed_allocation()) slot->target=SDL_CreateGPUTexture(device_,&info);
+    if (!slot->target) { reset(*slot);return {{},"target-allocation"}; }
+    allocated(stats_,bytes);
+  }
+  if (download && !slot->download) {
+    const SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,Uint32(bytes),0};
+    if (allowed_allocation()) slot->download=SDL_CreateGPUTransferBuffer(device_,&info);
+    if (!slot->download) { reset(*slot);return {{},"download-allocation"}; }
+    allocated(stats_,bytes);
+  }
+  slot->sources=std::move(images);slot->state=Slot::recording;
+  slot->released=slot->completed=slot->cancel_requested=false;slot->serial=++serial_;
+  ++stats_.inflight;if (stats_.inflight>stats_.peak_inflight) stats_.peak_inflight=stats_.inflight;
+  rollback.active=false;return {{epoch_,output,slot->serial},"none"};
+}
+bool ResourcePool::cancel(FrameToken token) {
+  auto *slot=find(token);if (!slot || slot->state!=Slot::recording) return false;
+  if (encoding_ && slot->command) { slot->cancel_requested=true;return true; }
+  slot->sources.clear();slot->serial=0;slot->state=Slot::idle;--stats_.inflight;++stats_.cancelled;
+  return true;
+}
+bool ResourcePool::submit(FrameToken token,const Encode &encode) {
+  if (!DeviceOwner::is_native_thread() || encoding_) return false;
+  auto *slot=find(token);if (!slot || slot->state!=Slot::recording) return false;
+  std::vector<SDL_GPUTexture*> images;
+  try { images.reserve(slot->sources.size());for (const auto &image:slot->sources) images.push_back(image.texture); }
+  catch (...) { cancel(token);throw; }
+  slot->command=SDL_AcquireGPUCommandBuffer(device_);
+  if (!slot->command) { cancel(token);return false; }
+  encoding_=true;
+  try { encode(slot->command,slot->target,images); }
+  catch (...) { encoding_=false;reset(*slot);throw; }
+  encoding_=false;
+  if (lost_ || !alive_() || slot->cancel_requested) { reset(*slot);poll();return false; }
+  if (slot->download) {
+    auto *copy=SDL_BeginGPUCopyPass(slot->command);
+    if (!copy) { reset(*slot);return false; }
+    const SDL_GPUTextureRegion region{slot->target,0,0,0,0,0,slot->width,slot->height,1};
+    const SDL_GPUTextureTransferInfo destination{slot->download,0,slot->width,slot->height};
+    SDL_DownloadFromGPUTexture(copy,&region,&destination);SDL_EndGPUCopyPass(copy);
+  }
+  auto *command=slot->command;slot->command=nullptr;
+#ifdef FREEJ_GPU_TESTING
+  if (fail_submit_) {
+    SDL_CancelGPUCommandBuffer(command);++stats_.cancelled;abandon();lost_callback_();return false;
+  }
+#endif
+  slot->fence=SDL_SubmitGPUCommandBufferAndAcquireFence(command);
+  if (!slot->fence) { abandon();lost_callback_();return false; }
+  ++stats_.fences;++stats_.submitted;slot->state=Slot::submitted;return true;
+}
+bool ResourcePool::release(FrameToken token) {
+  if (!DeviceOwner::is_native_thread() || encoding_) return false;
+  auto *slot=find(token);if (!slot || slot->state!=Slot::submitted) return false;
+  slot->released=true;poll();return true;
+}
+bool ResourcePool::read(FrameToken token,std::vector<unsigned char> &bytes) {
+  if (!DeviceOwner::is_native_thread() || encoding_) return false;
+  poll();auto *slot=find(token);
+  if (!slot || !slot->completed || slot->released || !slot->download) return false;
+  const auto count=std::size_t(slot->width)*slot->height*4;
+  bytes.resize(count);
+  const auto *mapped=SDL_MapGPUTransferBuffer(device_,slot->download,false);
+  if (!mapped) return false;
+  std::memcpy(bytes.data(),mapped,count);SDL_UnmapGPUTransferBuffer(device_,slot->download);return true;
+}
+void ResourcePool::detach(std::uint64_t output) {
+  if (!DeviceOwner::is_native_thread() || lost_ || !alive_()) return;
+  auto it=outputs_.find(output);if (it==outputs_.end()) return;
+  it->second->detached=true;
+  for (auto &slot:it->second->slots) {
+    if (slot.state==Slot::recording) cancel({epoch_,output,slot.serial});
+    if (slot.state==Slot::submitted) slot.released=true;
+  }
+  poll();
+}
+bool ResourcePool::drain() {
+  if (!DeviceOwner::is_native_thread() || lost_ || encoding_ || (!destroying_ && !alive_())) return false;
+  for (auto &[id,output]:outputs_) for (auto &slot:output->slots) {
+#ifdef FREEJ_GPU_TESTING
+    if (slot.fence && fail_wait_) { abandon();if(!destroying_)lost_callback_();return false; }
+#endif
+    if (slot.fence && !SDL_WaitForGPUFences(device_,true,&slot.fence,1)) { abandon();if(!destroying_)lost_callback_();return false; }
+    if (slot.fence) {
+#ifdef FREEJ_GPU_TESTING
+      if (!hold_) slot.completed=true;
+#else
+      slot.completed=true;
+#endif
+    }
+  }
+  if (!uploads_.drain()) { abandon();if(!destroying_)lost_callback_();return false; }
+  return true;
+}
+void ResourcePool::abandon() {
+  if (!DeviceOwner::is_native_thread()) throw std::logic_error("GPU abandonment requires native ownership");
+  lost_=true;uploads_.abandon();
+}
+}

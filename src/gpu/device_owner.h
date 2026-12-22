@@ -4,9 +4,12 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 namespace freej_gpu {
 enum class DeviceState { uninitialized, ready, retiring, failed };
+class ResourcePool;
+struct ResourceStats;
 
 // Private executable-side owner. Construct/destroy on the native SDL thread.
 // All resource work stays on that thread; request_stop never waits or calls SDL.
@@ -26,6 +29,9 @@ public:
     bool request_stop(std::uint64_t generation) noexcept;
     bool retire(); // Native-only; workers publish a generation-bound stop.
     void fail(); // Called by an active native operation; cleanup is deferred.
+    void lose(); // Stop admission and abandon completion queries after device loss.
+    ResourcePool &resources(std::uint64_t generation,std::uint64_t byte_limit=0);
+    ResourceStats resource_stats() const;
     DeviceState state() const noexcept {
         const auto value=state_.load();
         return value==DeviceState::ready && stopping() ? DeviceState::retiring : value;
@@ -51,6 +57,8 @@ private:
     SDL_PropertiesID props_=0;
     SDL_SharedObject *loader_=nullptr;
     SDL_GPUDevice *device_=nullptr;
+    std::shared_ptr<ResourceStats> resource_stats_;
+    std::unique_ptr<ResourcePool> resources_;
     SDL_Window *window_=nullptr;
     bool video_=false, claimed_=false, failed_=false;
     unsigned active_=0;

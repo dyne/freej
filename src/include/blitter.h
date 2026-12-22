@@ -55,6 +55,7 @@ template <class T> class Linklist;
 
 class Blitter;
 class ViewPort;
+namespace freej_engine { struct FrameAccess; }
 
 ////// blit setup functions to be used by the screen
 void setup_sdl_blits(Blitter *blitter);
@@ -123,6 +124,7 @@ class Blit: public Entry {
 
 
 class Blitter {
+  friend struct freej_engine::FrameAccess;
  public:
   Blitter();
   ~Blitter();

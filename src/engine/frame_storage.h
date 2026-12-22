@@ -9,6 +9,7 @@
 
 class Layer;
 class ViewPort;
+class Blitter;
 
 namespace freej_engine {
 
@@ -26,6 +27,7 @@ struct Frame {
   std::uint64_t generation = 0;
   std::chrono::nanoseconds timestamp{};
   std::vector<std::uint32_t> pixels;
+  std::uint64_t source_incarnation = 0;
 };
 
 using FrameLease = std::shared_ptr<const Frame>;
@@ -34,6 +36,9 @@ using FrameLease = std::shared_ptr<const Frame>;
 // immutable generation across later publishes and destruction of the producer.
 class FrameStore {
 public:
+  FrameStore();
+  FrameStore(const FrameStore &) = delete;
+  FrameStore &operator=(const FrameStore &) = delete;
   std::shared_ptr<Frame> prepare(const void *pixels, FrameLayout layout);
   void publish(std::shared_ptr<Frame> frame);
   FrameLease acquire() const;
@@ -43,9 +48,18 @@ private:
   std::shared_ptr<Frame> current_;
   std::shared_ptr<Frame> reusable_;
   std::uint64_t generation_ = 0;
+  const std::uint64_t incarnation_;
+};
+
+struct FramePlacement {
+  bool enabled = false;
+  int x = 0, y = 0, width = 0, height = 0, fit = 0;
+  std::uint8_t opacity = 255;
 };
 
 struct FrameAccess {
+  // Caller holds the owning layer lock, as for CPU blitting.
+  static FramePlacement placement(const Blitter &blitter);
   static FrameLease layer(const Layer &layer);
   static FrameLease viewport(const ViewPort &viewport);
   static void capture(ViewPort &viewport);
