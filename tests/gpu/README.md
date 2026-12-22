@@ -1,5 +1,43 @@
 # CPU replay oracle
 
+## Runtime selection
+
+Native startup defaults to CPU (`--gpu off`). `--gpu auto` requests safe
+discovery; `--gpu vulkan` requires Vulkan and fails if unavailable or
+incompatible with `-S soft`, OpenGL or the timeline scheduler. `-s` and `-S`
+retain their existing meanings. Live GPU rendering is currently unavailable.
+`--gpu-info` chooses diagnostic auto and exits before runtime setup, scripts
+or inputs. `--gpu off --gpu-info` skips discovery. Forced diagnostic Vulkan
+permits software validation; auto requires a known hardware adapter.
+The single startup diagnostic separates compiled, requested, probed and used
+states. Readiness requires the exact 7x5 RGBA8 shader readback self-test.
+`gpu-policy` injects observations only into the pure private policy;
+`gpu-policy-cli` tests the real executable. No fake device environment controls
+are accepted by production.
+
+`gpu-probe` exercises an invalid ICD and missing loader, then runs CPU playback
+in the same invocation after a failed automatic probe. `gpu-offscreen` renders
+through SDL's offscreen video backend without a window. Set
+`FREEJ_GPU_TEST_ICD` to an explicit software Vulkan ICD and ensure its library is
+discoverable to require all real-draw, injected shader/target failure, channel
+swap and recovery controls. Without this explicit gate, no Vulkan device is
+reported as a CTest skip; it never qualifies a backend. Auto uses SDL's hardware
+requirement. Forced validation identifies exact known software driver names,
+and otherwise reports unknown adapter identity without parsing device names.
+An auto result labeled hardware means SDL's hardware filter accepted it; that
+filter also accepts virtual GPUs. It does not identify a physical adapter or
+establish acceleration.
+Optional driver properties are bounded and single-line; absent ones say unknown.
+
+The probe balances its SDL video reference and destroys every owned resource
+before returning. It submits and waits only during startup/self-test, outside
+live Contexts and locks. The fenced 140-byte download is not part of live frames.
+On Linux with system SpiderMonkey, the GPU-enabled CLI retains its existing
+mozjs dependency directly so its environment interposer can find libc. The
+library itself has no new GPU entry point. Moving GPU calls inside libfreej or
+exposing them to SDK consumers requires revisiting this interposer boundary:
+an indirectly loaded system mozjs can fail to resolve its underlying setenv.
+
 ## Optional backend build selection
 
 `FREEJ_GPU=AUTO|ON|OFF` controls compilation separately from runtime driver

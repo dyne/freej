@@ -184,7 +184,19 @@ if(FREEJ_WITH_OPENGL)
     target_link_libraries(libfreej PRIVATE OpenGL::GL OpenGL::GLU)
 endif()
 
-add_executable(freej freej.cpp)
+add_executable(freej freej.cpp gpu/device_policy.cpp)
+target_compile_definitions(freej PRIVATE FREEJ_GPU_CLI_VULKAN=$<BOOL:${FREEJ_GPU_VULKAN_RESOLVED}>)
+if(FREEJ_GPU_VULKAN_RESOLVED)
+    target_sources(freej PRIVATE gpu/device_probe.cpp gpu/device_owner.cpp)
+    target_link_libraries(freej PRIVATE freej_gpu PkgConfig::SDL)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)
+        # SDL's Vulkan backend writes an environment variable. System mozjs
+        # interposes setenv and needs libc later in its runtime lookup scope.
+        # Keep the existing dependency direct, ahead of the CLI's implicit libc.
+        target_link_libraries(freej PRIVATE "-Wl,--push-state,--no-as-needed"
+            "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+    endif()
+endif()
 target_include_directories(freej PRIVATE "${PROJECT_SOURCE_DIR}/lib/sdl_gfx")
 if(FREEJ_STRICT_STATIC)
     freej_link_static_profile(freej)
