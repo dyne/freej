@@ -43,6 +43,10 @@ permissions:
   contents: read
   attestations: read
 
+concurrency:
+  group: freej-linux-native-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   ubuntu-dynamic:
     uses: ./.github/workflows/ubuntu-dynamic.yml
@@ -77,8 +81,8 @@ jobs:
 
   compatibility:
     name: Linux amd64 compatibility full suite
-    # Release candidates run the full suite in the static profile below.
-    if: inputs.version == ''
+    # PRs exercise the Ubuntu packages. Release candidates run the full musl suite.
+    if: inputs.version == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     container:
@@ -108,26 +112,6 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Select the compatibility test suite
-        if: github.event_name == 'pull_request'
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
-          # Compare the tested merge to its base. Missing history keeps the full suite.
-          if git cat-file -e "$PR_BASE^{commit}" 2>/dev/null &&
-             git diff --quiet "$PR_BASE" HEAD -- \
-               src/editor src/engine src/media src/context.cpp src/context_js.cpp \
-               src/freej.cpp src/jsparser.cpp src/sdl_screen.cpp src/blitter.cpp src/linear_blits.cpp \
-               src/include/context.h src/include/jsparser.h src/include/sdl_screen.h \
-               src/CMakeLists.txt CMakeLists.txt cmake lib/ray lib/lunasvg tests/CMakeLists.txt tests/editor \
-               .github/workflows/build.yml tests/freej-build-test.sh \
-               'doc/editor*' .agents/skills/freej; then
-            echo "FREEJ_CI_TEST_SUITE=standard" >> "$GITHUB_ENV"
-            echo "Routine PR selected the standard compatibility suite."
-          else
-            echo "Editor or shared runtime changes selected the full compatibility suite."
-          fi
       - name: Build the pinned compatibility SDKs
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -165,13 +149,24 @@ jobs:
           grep -Fx 'FREEJ_NATIVE_PROFILE:STRING=compatibility' "$work/default-profile/CMakeCache.txt"
           tests/freej-build-test.sh -DFREEJ_NATIVE_PROFILE=compatibility \
             "-DFREEJ_FREI0R_BUNDLE=$work/effects"
-          # Run the same default -j show and exact lossless fixtures as Windows.
-          ctest --test-dir "$FREEJ_BUILD_WORK/build" -N -R '^windows-show$' | tee "$work/windows-show-list.txt"
-          grep -Eq 'Test +#[0-9]+: windows-show' "$work/windows-show-list.txt"
-          ctest --test-dir "$FREEJ_BUILD_WORK/build" -V -R '^windows-show$' --output-on-failure --no-tests=error \
-            --output-junit "$FREEJ_BUILD_WORK/build/tests/windows-show-directory.xml"
-          # Keep the full default DIRECTORY suite above. Independently qualify
-          # the same real -j path with the pinned statically linked provider.
+          # The full suite already ran the DIRECTORY show and the decoder and
+          # mixer cases. Verify they executed before collecting their evidence.
+          python3 - "$FREEJ_BUILD_WORK/build/tests/test-suite.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          expected = {"windows-show", "movie-replay-test", "mixer-reference", "mixer-portable"}
+          passed = {
+              case.attrib["name"]
+              for case in ElementTree.parse(sys.argv[1]).iter("testcase")
+              if case.get("status") == "run" and all(
+                  case.find(tag) is None for tag in ("failure", "error", "skipped")
+              )
+          }
+          if missing := expected - passed:
+              sys.exit(f"Compatibility suite did not pass: {', '.join(sorted(missing))}")
+          PY
+          # The pinned statically linked frei0r provider uses a separate build.
           cmake -S . -B "$work/bundle-reference" -G Ninja \
             -DFREEJ_NATIVE_PROFILE=compatibility -DFREEJ_FREI0R_BACKEND=BUNDLE \
             "-DFREEJ_FREI0R_BUNDLE=$work/effects"
@@ -180,20 +175,6 @@ jobs:
           grep -Eq 'Test +#[0-9]+: windows-show' "$work/windows-show-bundle-list.txt"
           ctest --test-dir "$work/bundle-reference" -V -R '^windows-show$' --output-on-failure --no-tests=error \
             --output-junit "$work/bundle-reference/tests/windows-show-bundle.xml"
-          # Keep the decoder's production consumer visible as its own focused gate.
-          ctest --test-dir "$FREEJ_BUILD_WORK/build" -N -R '^movie-replay-test$' | tee "$work/movie-replay-list.txt"
-          grep -Eq 'Test +#[0-9]+: movie-replay-test' "$work/movie-replay-list.txt"
-          ctest --test-dir "$FREEJ_BUILD_WORK/build" -R '^movie-replay-test$' --output-on-failure --no-tests=error \
-            --output-junit "$FREEJ_BUILD_WORK/build/tests/movie-replay.xml"
-          # Capture the original production Blitter before portable extraction.
-          ctest --test-dir "$FREEJ_BUILD_WORK/build" -N -R '^mixer-reference$' | tee "$work/mixer-reference-list.txt"
-          grep -Eq 'Test +#[0-9]+: mixer-reference' "$work/mixer-reference-list.txt"
-          ctest --test-dir "$FREEJ_BUILD_WORK/build" -V -R mixer-reference --output-on-failure --no-tests=error \
-            --output-junit "$FREEJ_BUILD_WORK/build/tests/mixer-reference.xml"
-          ctest --test-dir "$FREEJ_BUILD_WORK/build" -N -R '^mixer-portable$' | tee "$work/mixer-portable-list.txt"
-          grep -Eq 'Test +#[0-9]+: mixer-portable' "$work/mixer-portable-list.txt"
-          ctest --test-dir "$FREEJ_BUILD_WORK/build" -V -R '^mixer-portable$' --output-on-failure --no-tests=error \
-            --output-junit "$FREEJ_BUILD_WORK/build/tests/mixer-portable.xml"
           cat "$FREEJ_BUILD_WORK/build/tests/mixer/mixer-link-provenance.txt"
           cat "$FREEJ_BUILD_WORK/build/tests/mixer/mixer-linux-provenance.txt"
           ninja -C "$FREEJ_BUILD_WORK/build" -t commands libfreej mixer-portable-driver > "$work/mixer-link-commands.txt"
@@ -233,7 +214,6 @@ jobs:
             --capture "bundle=$RUNNER_TEMP/freej-compatibility/bundle-reference/tests/windows-show" \
             --capture "suite-log=$RUNNER_TEMP/freej-compatibility/test-build/build/Testing/Temporary/LastTest.log" \
             --capture "suite-junit=$RUNNER_TEMP/freej-compatibility/test-build/build/tests/test-suite.xml" \
-            --capture "directory-junit=$RUNNER_TEMP/freej-compatibility/test-build/build/tests/windows-show-directory.xml" \
             --capture "bundle-junit=$RUNNER_TEMP/freej-compatibility/bundle-reference/tests/windows-show-bundle.xml"
       - name: Upload same-show evidence ZIP
         if: always()
@@ -244,27 +224,26 @@ jobs:
             ci-evidence/linux-shows/show-evidence.zip
             ci-evidence/linux-shows/manifest.json
           if-no-files-found: error
+      - name: Stage compatibility test results in the workspace
+        if: always()
+        run: |
+          work="$RUNNER_TEMP/freej-compatibility"
+          if [[ ! -d $work ]]; then exit 0; fi
+          output="$GITHUB_WORKSPACE/ci-evidence/linux-compatibility"
+          mkdir -p "$output"
+          cd "$work"
+          for evidence in default-profile/CMakeCache.txt bundle-reference/CMakeCache.txt \
+              bundle-reference/tests/windows-show-bundle.xml mixer-link-commands.txt \
+              test-build/build/tests/{test-suite.xml,compatibility-ldd.txt,mixer-reference-evidence,mixer} \
+              test-build/build/Testing/Temporary/LastTest.log; do
+            if [[ -e $evidence ]]; then cp -a --parents -- "$evidence" "$output"; fi
+          done
       - name: Upload compatibility test results
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: linux-compatibility-test-results-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/freej-compatibility/default-profile/CMakeCache.txt
-            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/movie-replay.xml
-            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/windows-show-directory.xml
-            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/windows-show/
-            ${{ runner.temp }}/freej-compatibility/bundle-reference/CMakeCache.txt
-            ${{ runner.temp }}/freej-compatibility/bundle-reference/tests/windows-show-bundle.xml
-            ${{ runner.temp }}/freej-compatibility/bundle-reference/tests/windows-show/
-            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer-reference.xml
-            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer-reference-evidence/
-            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer-portable.xml
-            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/mixer/
-            ${{ runner.temp }}/freej-compatibility/mixer-link-commands.txt
-            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/test-suite.xml
-            ${{ runner.temp }}/freej-compatibility/test-build/build/tests/compatibility-ldd.txt
-            ${{ runner.temp }}/freej-compatibility/test-build/build/Testing/Temporary/LastTest.log
+          path: ci-evidence/linux-compatibility/
           if-no-files-found: ignore
 
   musl:

@@ -1,10 +1,18 @@
 # Linux native CI
 
-The [build workflow](../.github/workflows/build.yml) runs the static musl Linux
-amd64 build, release policy tests and WebAssembly probe on pull requests that
-change build inputs. It also runs on tag pushes, manual dispatch and nightly at
-03:17 UTC on the default branch. Pull request CI runs once against the synthetic
-merge revision. Use manual dispatch to test a branch directly.
+The [build workflow](../.github/workflows/build.yml) runs the Ubuntu 24.04
+package checks on amd64 and arm64, the static musl Linux amd64 smoke tests,
+release policy tests and the WebAssembly probe on pull requests that change
+build inputs. The Ubuntu checks cover JavaScript scheduling, SVG, movie
+playback, the production mixer and a fresh package install.
+
+The pinned Debian compatibility SDK build and full CTest suite run nightly
+at 03:17 UTC on the default branch and on manual dispatch. This suite includes
+the long editor delivery and interview fixtures and the same-show replay
+against the alternate frei0r bundle. Tag pushes also run the lightweight jobs.
+Pull request CI runs against the synthetic merge revision. A new push to the
+same pull request cancels superseded Linux runs. Use manual dispatch to run the
+full Debian compatibility suite against a branch directly.
 
 Website changes run the Pages workflow. Changes limited to project prose,
 manuals or issue templates skip native CI. Changes to the installer, editor
@@ -21,10 +29,11 @@ refactors and tests bump patch. A range containing only chores or documentation
 ends after version selection. Manual dispatch of the release workflow previews
 the version.
 
-The musl job builds and tests the calculated package version. When the musl,
-policy and WebAssembly checks pass, the publish job downloads the binary package
-from that run, generates its SHA-256 checksum, and publishes a release tagged
-at the tested SHA. GitHub provides source archives for the tag.
+The musl job runs the full CTest suite against the calculated release version.
+After the release builds and checks pass, the publish job downloads the
+tested binary packages from that run, generates their SHA-256 checksums, and
+publishes a release tagged at the tested SHA. GitHub provides source archives
+for the tag.
 The static release asset, `freej-linux-amd64-static.tar.gz`, packages the
 tested CLI, script examples and licenses under `freej/`. Its `VERSION` file
 and compiled CLI report the release version.

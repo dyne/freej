@@ -68,9 +68,9 @@ jobs:
             "-DCMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl/sdk" \
             -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib/freej
           cmake --build "$build" --parallel "$FREEJ_CI_JOBS" \
-            --target freej freej-jsdoc freej-script-test movie-replay-test
+            --target freej freej-jsdoc freej-script-test movie-replay-test mixer-reference-driver
           ctest --test-dir "$build" --output-on-failure --no-tests=error \
-            -R '^(freej-script-(scheduling|show-unload|show-reload|running-stop)|svg-js-(lifetime|animation)|movie-replay-test|windows-show)$'
+            -R '^(freej-script-(scheduling|show-unload|show-reload|running-stop)|svg-js-(lifetime|animation)|movie-replay-test|mixer-reference|windows-show)$'
       - name: Package the runtime
         run: |
           bash .github/scripts/package-ubuntu-dynamic.sh "$FREEJ_BUILD_VERSION" \

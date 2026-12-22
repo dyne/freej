@@ -297,6 +297,10 @@ class VersionWorkflow(unittest.TestCase):
         self.assertNotIn("if", publish)
         self.assertEqual(publish["permissions"], {"contents": "write"})
         self.assertEqual(native["on"]["push"], {"tags-ignore": ["mozjs-sdk-*"]})
+        self.assertEqual(native["concurrency"], {
+            "group": "freej-linux-native-${{ github.event.pull_request.number || github.run_id }}",
+            "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+        })
         # A docs-only PR must also skip the release build when it lands on master.
         ignored = native["on"]["pull_request"]["paths-ignore"]
         self.assertIn("website/**", ignored)
@@ -310,20 +314,25 @@ class VersionWorkflow(unittest.TestCase):
         })
         compatibility = native["jobs"]["compatibility"]
         self.assertNotIn("needs", compatibility)
-        self.assertEqual(compatibility["if"], "inputs.version == ''")
+        self.assertEqual(compatibility["if"],
+                         "inputs.version == '' && (github.event_name == 'schedule' || "
+                         "github.event_name == 'workflow_dispatch')")
         self.assertEqual(compatibility["env"]["FREEJ_CI_TEST_SUITE"], "full")
         self.assertEqual(compatibility["env"]["CTEST_PARALLEL_LEVEL"], "2")
         self.assertIn("schedule", native["on"])
-        suite, = [step for step in compatibility["steps"]
-                  if step.get("name") == "Select the compatibility test suite"]
-        self.assertEqual(suite["if"], "github.event_name == 'pull_request'")
-        self.assertEqual(suite["env"]["PR_BASE"], "${{ github.event.pull_request.base.sha }}")
-        self.assertIn('git diff --quiet "$PR_BASE" HEAD --', suite["run"])
-        self.assertIn("src/editor src/engine src/media", suite["run"])
-        self.assertIn('echo "FREEJ_CI_TEST_SUITE=standard" >> "$GITHUB_ENV"', suite["run"])
+        self.assertIn("workflow_dispatch", native["on"])
         checks, = [step for step in compatibility["steps"]
                    if step.get("name") == "Build FreeJ and run the full compatibility CTest suite"]
         self.assertIn("tests/freej-build-test.sh -DFREEJ_NATIVE_PROFILE=compatibility", checks["run"])
+        ctest_commands = [line.strip() for line in checks["run"].splitlines() if line.startswith("ctest ")]
+        self.assertTrue(ctest_commands)
+        self.assertTrue(all('ctest --test-dir "$work/bundle-reference"' in line for line in ctest_commands))
+        ubuntu = load_yaml(SOURCE / ".github/workflows/ubuntu-dynamic.yml")
+        self.assertNotIn("if", ubuntu["jobs"]["build"])
+        focused, = [step["run"] for step in ubuntu["jobs"]["build"]["steps"]
+                    if "ctest --test-dir" in step.get("run", "")]
+        self.assertIn("mixer-reference-driver", focused)
+        self.assertIn("|mixer-reference|", focused)
         musl = native["jobs"]["musl"]
         self.assertNotIn("needs", musl)
         self.assertNotIn("if", musl)
