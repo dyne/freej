@@ -218,7 +218,11 @@ int main(int argc,char **argv) {
         } else if(name=="thread") {
           bool rejected=false;
           std::thread worker([&] {
-            rejected=!pool.begin(1,17,9,true,{draw}).token && !pool.submit({}, {}) && !pool.release({}) && !pool.drain();
+            std::vector<unsigned char> bytes{17,29};
+            const bool history_rejected=!pool.submit_history({}, {}, {});
+            const bool materialize_rejected=!pool.materialize({},bytes);
+            rejected=history_rejected && materialize_rejected && bytes==std::vector<unsigned char>{17,29} &&
+              !pool.begin(1,17,9,true,{draw}).token && !pool.submit({}, {}) && !pool.release({}) && !pool.drain();
             pool.detach(1);pool.poll();
             try { pool.stats();rejected=false; } catch(const std::logic_error&) {}
           });worker.join();require(rejected && pool.stats().allocations==0,"worker accessed native resources");++controls;
