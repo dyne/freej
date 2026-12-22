@@ -8,7 +8,7 @@ import struct
 import subprocess
 import tempfile
 
-SHADERS = [('quad.vert', 'vertex', 0), ('texture.frag', 'fragment', 1), ('solid.frag', 'fragment', 0), ('placement.frag', 'fragment', 2), ('placement.vert', 'vertex', 0), ('present.frag', 'fragment', 1)]
+SHADERS = [('quad.vert', 'vertex', 0), ('texture.frag', 'fragment', 1), ('solid.frag', 'fragment', 0), ('placement.frag', 'fragment', 2), ('placement.vert', 'vertex', 0), ('present.frag', 'fragment', 1), ('transition.frag', 'fragment', 3)]
 COMPILER = 'Glslang Version: 11:15.2.0'
 VALIDATOR = 'SPIRV-Tools v2025.1'
 FLAGS = ['-V', '--target-env', 'vulkan1.0', '-e', 'main']

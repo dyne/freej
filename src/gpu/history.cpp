@@ -79,7 +79,8 @@ bool HistoryCanvas::begin(const CanvasInput &input) {
   if(p->sources.size()>256){reason_="draw-limit";return false;}
   const bool ran=owner_.operate(p->epoch,[&](auto*) {
     auto &pool=owner_.resources(p->epoch);const auto before=pool.uploads().upload_bytes;
-    const auto admission=pool.begin(output_,input.width,input.height,false,p->sources,true);
+    const bool scratch=std::any_of(p->plans.begin(),p->plans.end(),[](const auto &plan){return plan.reads_destination();});
+    const auto admission=pool.begin(output_,input.width,input.height,false,p->sources,scratch);
     p->token=admission.token;reason_=admission.reason;costs_.upload_bytes+=pool.uploads().upload_bytes-before;
   });
   if(!ran || !p->token){if(!ran)reason_="owner-unavailable";return false;}
@@ -93,14 +94,16 @@ bool HistoryCanvas::submit() {
   try {
     ran=owner_.operate(epoch,[&](auto *device) {
       PlacementRenderer renderer(device);auto &pool=owner_.resources(epoch);
+      std::uint64_t copies=0;
       submitted=pool.submit_history(p.token,p.previous,[&](auto *command,auto *target,auto *scratch,auto *previous,const auto &sources) {
         std::vector<SDL_GPUTexture*> draws(sources.begin(),sources.begin()+p.plans.size());
         auto *initial=p.seed>=0?sources[p.seed]:previous;
-        renderer.composite(command,target,scratch,p.input.width,p.input.height,p.plans,draws,{0,0,0,0},initial);
+        copies=renderer.composite(command,target,scratch,p.input.width,p.input.height,p.plans,draws,{0,0,0,0},initial);
         if(p.picture) {
           auto *copy=SDL_BeginGPUCopyPass(command);if(!copy)throw std::runtime_error(SDL_GetError());
           const SDL_GPUTextureLocation from{sources[p.picture_index],0,0,0,0,0},to{target,0,0,0,0,0};
           SDL_CopyGPUTextureToTexture(copy,&from,&to,p.input.width,p.input.height,1,false);SDL_EndGPUCopyPass(copy);
+          ++copies;
         }
       });
       if(!submitted){pool.cancel(p.token);return;}
@@ -113,7 +116,7 @@ bool HistoryCanvas::submit() {
       if(p.reset){reset_=false;++costs_.resets;}
       const auto draws=std::count_if(p.plans.begin(),p.plans.end(),[](const auto &plan){return !plan.empty();});
       costs_.gpu_draws+=draws;
-      costs_.canvas_copy_bytes+=std::uint64_t(width_)*height_*4*(bool(p.previous)+(p.seed>=0)+draws+(draws%2?1:0)+p.picture);
+      costs_.canvas_copy_bytes+=std::uint64_t(width_)*height_*4*copies;
       ++costs_.gpu_commits;
     });
   } catch(...) {
