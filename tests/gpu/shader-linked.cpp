@@ -8,13 +8,13 @@
 
 int main(int argc, char** argv) {
     auto shaders = freej::gpu::shader_assets();
-    if (shaders.size() != 6) return 1;
-    const char* names[] = {"quad.vert", "texture.frag", "solid.frag", "placement.frag", "placement.vert", "present.frag"};
+    if (shaders.size() != 7) return 1;
+    const char* names[] = {"quad.vert", "texture.frag", "solid.frag", "placement.frag", "placement.vert", "present.frag", "transition.frag"};
     for (size_t i = 0; i < shaders.size(); ++i) {
         const auto& shader = shaders[i];
         if (std::strcmp(shader.name, names[i]) ||
             shader.info.stage != (i == 0 || i == 4 ? SDL_GPU_SHADERSTAGE_VERTEX : SDL_GPU_SHADERSTAGE_FRAGMENT) ||
-            shader.info.num_samplers != (i == 3 ? 2u : i == 1 || i == 5 ? 1u : 0u)) return 6;
+            shader.info.num_samplers != (i == 6 ? 3u : i == 3 ? 2u : i == 1 || i == 5 ? 1u : 0u)) return 6;
         if (!freej::gpu::shader_stage_valid(shader.info) ||
             reinterpret_cast<std::uintptr_t>(shader.info.code) % 4 ||
             shader.info.num_uniform_buffers != 1 || shader.info.num_storage_buffers ||

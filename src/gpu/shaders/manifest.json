@@ -39,8 +39,8 @@
       "stage": "fragment",
       "samplers": 2,
       "uniform_buffers": 1,
-      "source_sha256": "8c6ddd7f1b4c8b5fee977f9a73367a64b4334fc11bfddf7ea84d715a724cb4c0",
-      "artifact_sha256": "efe41af27ffd47168e847d81ff2c32f16c29ac7a97dbe2fb19ae2cfa9bd18e54"
+      "source_sha256": "336775124cfda07669c8274af5f4237efebc3c466146efb3af1cb0a68ee787c1",
+      "artifact_sha256": "ecc97fa135ff3e321f24eb45e032c407560d4c7afb524792623a22ee32eb0298"
     },
     {
       "source": "placement.vert",
@@ -57,6 +57,14 @@
       "uniform_buffers": 1,
       "source_sha256": "6c048bff28dbd85b79cdfc0804631f29a44449f35ad2a7984ec0d646ed67424c",
       "artifact_sha256": "cc30ec68ab6b937ec27358c5f928c4f3f4d7861de93611ec25dd126752d5ef2e"
+    },
+    {
+      "source": "transition.frag",
+      "stage": "fragment",
+      "samplers": 3,
+      "uniform_buffers": 1,
+      "source_sha256": "52f057584006a70a3c8cebab4b189784e6e655cad943731a6e14239c16c91c99",
+      "artifact_sha256": "0303832f1db07a91db4d9e7f5d041b9a8e81c87ccfdfba7c86f4d750fff56fd1"
     }
   ]
 }

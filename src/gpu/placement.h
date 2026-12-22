@@ -13,6 +13,7 @@ struct Placement {
   const char *reason = "none";
   bool supported() const;
   bool empty() const { return !scissor.w || !scissor.h; }
+  bool reads_destination() const { return !empty() && (sampling[12]!=0 || sampling[14]!=255); }
 };
 Placement plan_placement(const FrozenDraw&, int width, int height);
 // 0 scalar, 1 SSE2 surface-alpha byte tails; -1 unqualified SDL arithmetic.
@@ -28,7 +29,7 @@ public:
   PlacementRenderer& operator=(const PlacementRenderer&)=delete;
   void encode(SDL_GPUCommandBuffer*, SDL_GPUTexture*, int width, int height,
               const std::vector<Placement>&, const std::vector<SDL_GPUTexture*>&);
-  void composite(SDL_GPUCommandBuffer*,SDL_GPUTexture*,SDL_GPUTexture*,int width,int height,
+  std::uint64_t composite(SDL_GPUCommandBuffer*,SDL_GPUTexture*,SDL_GPUTexture*,int width,int height,
                  const std::vector<Placement>&,const std::vector<SDL_GPUTexture*>&,
                  const std::array<float,4>& clear={0,0,0,0},SDL_GPUTexture *initial=nullptr);
 private:

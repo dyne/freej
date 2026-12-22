@@ -51,6 +51,7 @@ DeviceOwner::~DeviceOwner() {
 void DeviceOwner::close_native() noexcept {
     if (active_) return;
     resources_.reset(); // Fences/resources retire before their SDL device.
+    transition_renderer_.reset(); // Device-bound pipeline never survives an epoch.
     if (claimed_) { SDL_ReleaseWindowFromGPUDevice(device_,window_); claimed_=false; }
     if (window_) { if(owns_window_)SDL_DestroyWindow(window_); window_=nullptr;owns_window_=false; }
     if (device_) { SDL_DestroyGPUDevice(device_); device_=nullptr; }
@@ -94,6 +95,10 @@ ResourcePool &DeviceOwner::resources(std::uint64_t generation,std::uint64_t byte
 ResourceStats DeviceOwner::resource_stats() const {
     if (!is_native_thread()) throw std::logic_error("GPU accounting requires native observation");
     return resource_stats_ ? *resource_stats_:ResourceStats{};
+}
+std::uint64_t DeviceOwner::transition_pipeline_builds() const {
+    if(!is_native_thread())throw std::logic_error("native transition accounting required");
+    return transition_pipeline_builds_;
 }
 Observation DeviceOwner::start(Mode mode) {
     Observation observation;

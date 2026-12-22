@@ -15,6 +15,14 @@ are needed by an installed executable.
 | placement.frag | UV input at 0 (unused); RGBA output at 0 | set 2 bindings 0 source and 1 previous sampler2D, set 3 binding 0 Placement | 2 samplers, 1 uniform buffer |
 | placement.vert | procedural six-vertex quad, no vertex buffers; UV output at 0 | set 1 binding 0 Transform | 0 samplers, 1 uniform buffer |
 | present.frag | RGBA output at 0 | set 2 binding 0 canvas sampler2D, set 3 binding 0 Scale | 1 sampler, 1 uniform buffer |
+| transition.frag | RGBA output at 0 | set 2 bindings 0 A, 1 B, 2 matte sampler2D; set 3 binding 0 Transition | 3 samplers, 1 uniform buffer |
+
+Transition uses the existing procedural placement vertex shader and one
+16-byte ivec4 containing kind (crossfade0, left/right/up/down wipes1–4, luma5),
+Q16 progress0–65536 and canvas width/height. Every pixel is sampled by integer
+texelFetch. The third sampler binds A when no matte is needed, so every declared
+binding is valid. Its straight RGBA integer formulas and endpoint overrides
+match the independent scalar implementation described in ../README.md.
 
 Presentation uses the procedural placement vertex shader and a 16-byte ivec4
 uniform. Its first two values are floor(source extent × 65536 / acquired
@@ -53,6 +61,15 @@ uses the qualified scalar 128 averaging or the SDL SSE2 byte-only blue tail;
 source alpha always uses combined floor division by 255. No fixed-function
 blending, sRGB conversion or premultiplication is enabled. The host bounds every
 fixed-point intermediate before submission; filtered sampling stays on CPU.
+
+Linear operation IDs 3/4/6/7/8 select saturated add (also the production MEAN
+alias), saturated source-minus-destination, absolute difference, saturated
+unnormalized product, and REDMASK. ID 5 remains unused. These operate on RGBA
+bytes, including alpha. REDMASK ORs only source red into destination red, then
+maps each destination channel to 255 when it is at least the threshold in the
+constant-alpha slot, or zero otherwise. The existing final opacity follows.
+The host verifies registered callback identity and native arithmetic before
+admission; no shader asset/resource count or installed tool dependency changes.
 
 SDL's SPIR-V convention reserves set 0 for vertex sampled/storage resources,
 set 1 for vertex uniforms, set 2 for fragment sampled/storage resources and

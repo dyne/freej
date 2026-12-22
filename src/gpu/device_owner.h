@@ -10,6 +10,9 @@ namespace freej_gpu {
 enum class DeviceState { uninitialized, ready, retiring, failed };
 class ResourcePool;
 struct ResourceStats;
+struct FrameAdmission;
+struct TransitionInput;
+class TransitionRenderer;
 
 // Private executable-side owner. Construct/destroy on the native SDL thread.
 // All resource work stays on that thread; request_stop never waits or calls SDL.
@@ -33,6 +36,7 @@ public:
     void lose(); // Stop admission and abandon completion queries after device loss.
     ResourcePool &resources(std::uint64_t generation,std::uint64_t byte_limit=0);
     ResourceStats resource_stats() const;
+    std::uint64_t transition_pipeline_builds() const;
     DeviceState state() const noexcept {
         const auto value=state_.load();
         return value==DeviceState::ready && stopping() ? DeviceState::retiring : value;
@@ -50,6 +54,7 @@ public:
     static void cancel_dispatch_for_test(bool value);
 #endif
 private:
+    friend FrameAdmission render_transition(DeviceOwner&,std::uint64_t,const TransitionInput&,bool);
     void close_native() noexcept;
     std::atomic<DeviceState> state_{DeviceState::uninitialized};
     std::atomic<std::uint64_t> generation_{0};
@@ -60,6 +65,8 @@ private:
     SDL_GPUDevice *device_=nullptr;
     std::shared_ptr<ResourceStats> resource_stats_;
     std::unique_ptr<ResourcePool> resources_;
+    std::shared_ptr<TransitionRenderer> transition_renderer_;
+    std::uint64_t transition_pipeline_builds_=0;
     SDL_Window *window_=nullptr;
     bool owns_window_=false;
     bool video_=false, claimed_=false, failed_=false;
