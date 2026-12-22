@@ -9,6 +9,7 @@ import sys
 import tempfile
 import datetime
 import hashlib
+import gzip
 
 driver, destination, window_manager = map(lambda value: Path(value).resolve(), sys.argv[1:4])
 extra_modes=sys.argv[4:]
@@ -33,7 +34,7 @@ if not font.is_file():
 read_fd, write_fd = os.pipe()
 with (run / "xvfb.log").open("w") as log:
     server = subprocess.Popen(
-        ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", "1600x1200x24",
+        ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", env.get("FREEJ_GPU_TEST_SCREEN", "1600x1200x24"),
          "-nolisten", "tcp", "-ac"], pass_fds=(write_fd,), stdout=log, stderr=log)
 os.close(write_fd)
 records = []
@@ -55,6 +56,22 @@ try:
         result = subprocess.run(argv, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         (run / (mode + ".log")).write_bytes(result.stdout)
+        if driver.name == "gpu-output-isolation-driver":
+            compressed = []
+            for path in sorted((run / mode).rglob("*")):
+                if path.suffix not in (".argb", ".ppm"):
+                    continue
+                data = path.read_bytes()
+                packed = gzip.compress(data, mtime=0)
+                target = path.with_suffix(path.suffix + ".gz")
+                target.write_bytes(packed)
+                if gzip.decompress(target.read_bytes()) != data:
+                    raise RuntimeError("lossless capture verification failed")
+                compressed.append(dict(path=str(path.relative_to(run)), bytes=len(data),
+                    sha256=hashlib.sha256(data).hexdigest(), compressed=str(target.relative_to(run)),
+                    compressedBytes=len(packed), compressedSHA256=hashlib.sha256(packed).hexdigest()))
+                path.unlink()
+            (run / (mode + "-captures.json")).write_text(json.dumps(compressed, indent=2))
         records.append({"case":mode,"argv":argv,"cwd":os.getcwd(),"exit":result.returncode,
                         "observedAt":started,"completedAt":datetime.datetime.now(datetime.timezone.utc).isoformat(),
                         "logSHA256":hashlib.sha256(result.stdout).hexdigest(),

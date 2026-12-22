@@ -17,7 +17,11 @@ std::atomic<bool> had_error{false};
 bool auto_qualified=false,fail_next_claim=false;
 #endif
 struct Output {
-  DeviceOwner owner;
+  std::shared_ptr<DeviceOwner> device;
+  DeviceOwner &owner;
+  const std::uint64_t identity;
+  Output(std::shared_ptr<DeviceOwner> value,std::uint64_t id)
+      :device(std::move(value)),owner(*device),identity(id) {}
   std::unique_ptr<HistoryCanvas> canvas;
   SDL_Window *window=nullptr; // Borrowed; SdlScreen destroys it after detach.
   bool claimed=false,clear=false;
@@ -31,6 +35,9 @@ struct Output {
   bool cpu_picture=false;
   std::string reason,fatal;
   std::uint64_t frames=0,presented_frame=0,transitions=0,cached_revision=0;
+  std::uint64_t committed_frame=0;
+  bool busy=false;
+  std::optional<CanvasInput> pending_display;
   freej_engine::FrameLease cached;
   std::optional<CanvasInput> frozen;
   freej_engine::FrameLease recovery_base;
@@ -46,11 +53,14 @@ struct Output {
         static_cast<unsigned long long>(frames),static_cast<unsigned long long>(presents),
         static_cast<unsigned long long>(canvas->costs().gpu_draws),static_cast<unsigned long long>(cpu_composites));
     canvas.reset();
-    owner.retire();
+    owner.operate(owner.generation(),[&](auto*){owner.resources(owner.generation()).detach(identity);});
+    if(claimed)owner.release_borrowed(owner.generation(),window);
   }
 };
 // Native thread only, including destruction. No map access from a worker.
 std::map<ViewPort*,std::unique_ptr<Output>> outputs;
+std::weak_ptr<DeviceOwner> live_device;
+std::uint64_t next_output=0;
 std::chrono::nanoseconds now() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch());
 }
@@ -86,7 +96,10 @@ void cpu_window(Output &out,ViewPort &screen,freej_engine::FrameLease frame,cons
   if((out.canvas->committed() || out.canvas->capture()!=out.cached) &&
      !out.canvas->commit_cpu(out.cached,out.cpu_picture))
     throw std::runtime_error("GPU live CPU recovery commit failed");
-  out.canvas->close();out.owner.retire();out.claimed=false;out.cpu_device=true;
+  out.canvas->close();
+  out.owner.operate(out.owner.generation(),[&](auto*){out.owner.resources(out.owner.generation()).detach(out.identity);});
+  if(out.claimed)out.owner.release_borrowed(out.owner.generation(),out.window);
+  out.claimed=false;out.cpu_device=true;
   transition(out,why);
 }
 void upload_cpu(Output &out,ViewPort &screen,freej_engine::FrameLease frame,bool picture) {
@@ -154,6 +167,16 @@ void recover_committed(Output &out,ViewPort &screen,freej_engine::FrameLease fra
       throw std::runtime_error("GPU live recovery commit failed");
   }
   cpu_window(out,screen,std::move(frame),why);
+}
+void observe_busy(Output &out,ViewPort &screen) {
+  if(!out.busy)return;
+  // An explicit CPU consumer needs this tick, even when display admission was
+  // skipped. Use the already frozen inputs; never advance the producer again.
+  CanvasInput input;
+  if(out.pending_display)input=*out.pending_display;
+  else {input.width=screen.geo.w;input.height=screen.geo.h;input.clear=true;input.timestamp=now();}
+  cpu_frame(out,screen,input,"cpu-consumer-pressure");
+  out.busy=false;out.pending_display.reset();out.committed_frame=out.frames;
 }
 freej_engine::FrameLease materialize(Output &out,ViewPort &screen,bool exposed) {
   if(out.cpu_device)return out.cached;
@@ -226,12 +249,18 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
   const auto work=[&] {
     if(op==freej_engine::LiveViewportOp::attach) {
       if(!arg || outputs.contains(&screen))return;
-      auto out=std::make_unique<Output>();out->window=static_cast<SDL_Window*>(arg);
-      auto observation=out->owner.start(Mode::vulkan);
+      if(next_output==UINT64_MAX)throw std::runtime_error("GPU output identity exhausted");
+      auto device=live_device.lock();
+      Observation observation;
+      if(!device || device->state()!=DeviceState::ready) {
+        device=std::make_shared<DeviceOwner>();observation=device->start(Mode::vulkan);
+        if(device->state()==DeviceState::ready)live_device=device;
+      }
+      auto out=std::make_unique<Output>(std::move(device),++next_output);out->window=static_cast<SDL_Window*>(arg);
       const bool ready=out->owner.state()==DeviceState::ready;
       if(!ready && out->mode!=Mode::automatic)
         throw std::runtime_error("GPU live "+observation.stage+": "+observation.error);
-      out->canvas=std::make_unique<HistoryCanvas>(out->owner,1,[](const char *why){error("GPU live: %s",why);});
+      out->canvas=std::make_unique<HistoryCanvas>(out->owner,out->identity,[](const char *why){error("GPU live: %s",why);});
       if(!ready) {
         // The SDL viewport already owns its window. No GPU claim has occurred,
         // so qualified auto can retain that identity and start on CPU.
@@ -245,8 +274,12 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
         if(!fail_claim)out->claimed=out->owner.claim_borrowed(out->owner.generation(),out->window);
         if(!out->claimed) {
           if(out->mode!=Mode::automatic)throw std::runtime_error("GPU live window claim failed");
-          out->owner.retire();out->cpu_device=true;transition(*out,"window-claim");
+          out->cpu_device=true;transition(*out,"window-claim");
         }
+        else out->owner.operate(out->owner.generation(),[&](auto*){
+          if(!out->owner.resources(out->owner.generation()).bind_window(out->identity,out->window))
+            throw std::runtime_error("GPU output window binding failed");
+        });
       }
       outputs.emplace(&screen,std::move(out));handled=true;return;
     }
@@ -259,11 +292,12 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
       if(!out.fatal.empty())throw std::runtime_error(out.fatal);
       break;
     case freej_engine::LiveViewportOp::presented_cpu:
-      ++out.presents;out.presented_frame=out.frames;break;
+      ++out.presents;out.presented_frame=out.committed_frame;break;
     case freej_engine::LiveViewportOp::detach: outputs.erase(it);break;
-    case freej_engine::LiveViewportOp::clear:out.clear=true;break;
-    case freej_engine::LiveViewportOp::resize:out.clear=true;out.last_software.reset();break;
+    case freej_engine::LiveViewportOp::clear:out.clear=true;out.pending_display.reset();break;
+    case freej_engine::LiveViewportOp::resize:out.clear=true;out.pending_display.reset();out.last_software.reset();break;
     case freej_engine::LiveViewportOp::expose: {
+      observe_busy(out,screen);
       if(out.software)break;
       if(out.cpu_device){out.software=true;break;}
       blank_if_needed(out,screen);
@@ -275,6 +309,7 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
       out.software=true;break;
     }
     case freej_engine::LiveViewportOp::snapshot: {
+      observe_busy(out,screen);
       if(out.software || out.cpu_device)sync_software(out,screen);else blank_if_needed(out,screen);
       freej_engine::FrameLease frame;
       if(out.software)frame=out.last_software;
@@ -285,6 +320,9 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
     }
     case freej_engine::LiveViewportOp::compose: {
       if(out.software) {out.cpu_pending=true;handled=false;break;}
+      const auto shared=std::count_if(outputs.begin(),outputs.end(),[&](const auto &entry){
+        return entry.second->device==out.device && !entry.second->cpu_device;
+      });
       const auto &request=*static_cast<freej_engine::LiveComposeV1*>(arg);
       CanvasInput in;in.width=screen.geo.w;in.height=screen.geo.h;in.clear=out.clear;
       in.picture=request.picture;in.timestamp=request.timestamp;
@@ -300,6 +338,12 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
 #endif
       for(const auto &draw:in.draws)if(!draw.cpu_frame)
         throw std::runtime_error("GPU live unfreezable CPU input: "+draw.cpu_reason);
+      if(shared>1 && !out.cpu_device && out.owner.state()==DeviceState::ready) {
+        bool available=false;
+        out.owner.operate(out.owner.generation(),[&](auto*){available=out.owner.resources(out.owner.generation()).available(out.identity);});
+        if(!available){++out.frames;++out.deferred;out.busy=true;out.pending_display=in;transition(out,"output-busy");break;}
+      }
+      out.busy=false;out.pending_display.reset();
       if(out.cpu_device)cpu_frame(out,screen,in,"cpu-device");
       else {
 #ifdef FREEJ_GPU_TESTING
@@ -342,13 +386,15 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
         }
       }
       ++out.frames;
+      out.committed_frame=out.frames;
       out.clear=false;break;
     }
     case freej_engine::LiveViewportOp::composed:
-      if(out.cpu_pending){out.cpu_pending=false;++out.cpu_composites;sync_software(out,screen,true);++out.frames;}
+      if(out.cpu_pending){out.cpu_pending=false;++out.cpu_composites;sync_software(out,screen,true);++out.frames;out.committed_frame=out.frames;}
       break;
     case freej_engine::LiveViewportOp::present: {
       if(!out.fatal.empty())throw std::runtime_error(out.fatal);
+      if(out.busy)break; // Keep pending clear/resize and the last committed fence intact.
       if(out.cpu_device){sync_software(out,screen);handled=false;break;}
       if(out.software)sync_software(out,screen);else blank_if_needed(out,screen);
       if(out.cpu_device){handled=false;break;}
@@ -381,7 +427,7 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
         if(!out.presents)notice("GPU live used=vulkan stage=present generation=%llu",
                                static_cast<unsigned long long>(out.owner.generation()));
         ++out.presents;
-        out.presented_frame=out.frames;
+        out.presented_frame=out.committed_frame;
       } else ++out.deferred;
       break;
     }
@@ -403,6 +449,14 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
 }
 }
 bool live_failed(){return had_error.load();}
+bool compose_live_picture(ViewPort &screen,freej_engine::FrameLease frame,std::chrono::nanoseconds timestamp) {
+  if(!DeviceOwner::is_native_thread())throw std::logic_error("native immutable output submission required");
+  if(!freej_engine::live_cpu_access.empty())throw std::logic_error("GPU operation while a viewport surface is locked");
+  if(!outputs.contains(&screen))return false;
+  if(!frame || frame->layout.width!=screen.geo.w || frame->layout.height!=screen.geo.h)return false;
+  freej_engine::LiveComposeV1 request{std::move(frame),timestamp};
+  return call(screen,freej_engine::LiveViewportOp::compose,&request);
+}
 void enable_live(Mode mode) {
   if(!DeviceOwner::is_native_thread())throw std::logic_error("GPU live registration requires native owner");
   if(mode==Mode::automatic) {
@@ -417,6 +471,20 @@ void enable_live(Mode mode) {
 }
 #ifdef FREEJ_GPU_TESTING
 void enable_auto_live_for_test(){auto_qualified=true;enable_live(Mode::automatic);}
+void hold_live_output_for_test(ViewPort &screen,bool held){DeviceOwner::dispatch([&]{
+  auto &out=*outputs.at(&screen);out.owner.operate(out.owner.generation(),[&](auto*){
+    out.owner.resources(out.owner.generation()).hold_output_for_test(out.identity,held);
+  });
+});}
+bool crossed_live_present_for_test(ViewPort &source,ViewPort &destination){
+  bool rejected=false;
+  DeviceOwner::dispatch([&]{
+    auto &out=*outputs.at(&source);auto &other=*outputs.at(&destination);
+    out.owner.operate(out.owner.generation(),[&](auto*){
+      rejected=out.owner.resources(out.owner.generation()).present(out.canvas->committed(),other.window)==ResourcePool::Present::failed;
+    });
+  });return rejected;
+}
 void after_freeze_for_test(ViewPort &screen,std::function<void()> callback){DeviceOwner::dispatch([&]{outputs.at(&screen)->after_freeze=std::move(callback);});}
 void claim_fault_for_test(){fail_next_claim=true;}
 void fault_live_for_test(ViewPort &screen,LiveFault fault){DeviceOwner::dispatch([&]{outputs.at(&screen)->fault=fault;});}
@@ -441,6 +509,9 @@ LiveStats live_stats(ViewPort &screen) {
   DeviceOwner::dispatch([&]{auto it=outputs.find(&screen);if(it!=outputs.end()) {
     auto &out=*it->second;stats={out.presents,out.deferred,out.canvas->costs(),out.cpu_composites,
       out.frames,out.presented_frame,out.transitions,out.cpu_device,out.reason,out.fatal};
+    stats.device_epoch=out.owner.generation();stats.output_identity=out.identity;
+    stats.committed_serial=out.canvas->committed().serial;
+    stats.held_signals=out.owner.resource_stats().held_signals;
   }});
   return stats;
 }

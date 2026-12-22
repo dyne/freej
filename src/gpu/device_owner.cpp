@@ -52,6 +52,8 @@ void DeviceOwner::close_native() noexcept {
     if (active_) return;
     resources_.reset(); // Fences/resources retire before their SDL device.
     transition_renderer_.reset(); // Device-bound pipeline never survives an epoch.
+    for(auto *window:borrowed_windows_)SDL_ReleaseWindowFromGPUDevice(device_,window);
+    borrowed_windows_.clear();
     if (claimed_) { SDL_ReleaseWindowFromGPUDevice(device_,window_); claimed_=false; }
     if (window_) { if(owns_window_)SDL_DestroyWindow(window_); window_=nullptr;owns_window_=false; }
     if (device_) { SDL_DestroyGPUDevice(device_); device_=nullptr; }
@@ -178,8 +180,19 @@ bool DeviceOwner::claim_window(std::uint64_t generation,int width,int height) {
 bool DeviceOwner::claim_borrowed(std::uint64_t generation,SDL_Window *window) {
     bool result=false;
     operate(generation,[&](auto *device) {
-        if(window_ || !window)return;
-        if(SDL_ClaimWindowForGPUDevice(device,window)){window_=window;claimed_=true;owns_window_=false;result=true;}
+        if(!window || borrowed_windows_.contains(window))return;
+        // Reserve bookkeeping before SDL claims the borrowed lifetime.
+        borrowed_windows_.insert(window);
+        if(SDL_ClaimWindowForGPUDevice(device,window))result=true;
+        else borrowed_windows_.erase(window);
+    });
+    return result;
+}
+bool DeviceOwner::release_borrowed(std::uint64_t generation,SDL_Window *window) {
+    bool result=false;
+    operate(generation,[&](auto *device) {
+        if(!borrowed_windows_.erase(window))return;
+        SDL_ReleaseWindowFromGPUDevice(device,window);result=true;
     });
     return result;
 }
