@@ -47,13 +47,13 @@ def audit(package, arch, distribution, forbidden=()):
                             for name in needed), needed)
             for prefix in (*forbidden, str(Path(__file__).resolve().parents[1])):
                 require(prefix.encode() not in path.read_bytes(), f"checkout/build path: {prefix}")
-        # All six compiled SPIR-V modules must be present in the installed library.
+        # All seven compiled SPIR-V modules must be present in the installed library.
         data = (libraries / "libfreej.so.2").read_bytes()
         source = Path(__file__).resolve().parents[1] / "src/gpu/shaders"
         for shader in source.glob("*.spv"):
             require(shader.read_bytes() in data, f"missing embedded shader: {shader.name}")
-        require(len(list(source.glob("*.spv"))) == 6, "expected six source shaders")
-    print(f"Package audit passed: {distribution} {arch}; system dependencies, six shaders, relocatable ELF.")
+        require(len(list(source.glob("*.spv"))) == 7, "expected seven source shaders")
+    print(f"Package audit passed: {distribution} {arch}; system dependencies, seven shaders, relocatable ELF.")
 
 
 if __name__ == "__main__":

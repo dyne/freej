@@ -9,9 +9,47 @@
 #include <mixer.h>
 #include <parameter.h>
 #include <blitter.h>
+#include "../../lib/sdl_gfx/SDL_imageFilter.h"
 
 namespace freej_gpu {
 namespace {
+struct LinearMode {
+  const char *name;
+  int operation;
+  const char *channels;
+  const char *parameter;
+  const char *arithmetic;
+};
+// Operation IDs are the private shader contract. MEAN's registered production
+// callback is schiffler_add; preserving that alias is intentional.
+constexpr LinearMode linear_modes[]={
+  {"ADD",3,"RGBA",nullptr,"min(source+destination,255)"},
+  {"SUB",4,"RGBA",nullptr,"max(source-destination,0)"},
+  {"MEAN",3,"RGBA",nullptr,"ADD alias"},
+  {"ABSDIFF",6,"RGBA",nullptr,"abs(source-destination)"},
+  {"MULT",7,"RGBA",nullptr,"min(source*destination,255)"},
+  {"REDMASK",8,"RGBA","bit threshold: first float, unsigned byte [0,255]",
+    "destination red |= source red; each byte >= threshold ? 255 : 0"}
+};
+const LinearMode *linear_mode(const std::string &name) {
+  for(const auto &mode:linear_modes)if(name==mode.name)return &mode;
+  return nullptr;
+}
+// Bind admission to the actual registered function, not a caller-controlled
+// name. Builds with different historical SIMD arithmetic remain on CPU.
+bool qualified_linear(const LinearMode &mode,blit_f *callback) {
+  if(SDL_imageFilterMMXdetect())return false;
+  static const auto profiles=[] {
+    std::array<blit_f*,6> result{};Blitter builtins;setup_linear_blits(&builtins);
+    for(unsigned m=0;m<result.size();++m) {
+      const auto &mode=linear_modes[m];auto *blit=static_cast<Blit*>(builtins.blitlist.search(mode.name));
+      if(!blit || blit->type!=Blit::LINEAR || !blit->fun)continue;
+      result[m]=blit->fun;
+    }return result;
+  }();
+  const auto &profile=profiles[&mode-linear_modes];
+  return callback && callback==profile;
+}
 int qualify_blend() {
   bool scalar=true,simd=true;
   for(bool sourceAlpha:{false,true})for(int width:{3,5,8,9})for(unsigned alpha:{0,1,127,128,254,255}) {
@@ -54,9 +92,21 @@ Placement plan_placement(const FrozenDraw &draw,int width,int height) {
   int sw=draw.geometry.w,sh=draw.geometry.h;
   if (!sw || !sh) return p;
   if (sw>8192 || sh>8192) return reject("source-extent");
-  if(draw.blit_type!=Blit::SDL)return reject("unsupported-operation");
   int operation=0,alpha=255;
-  if(draw.blit_name=="ALPHA") {
+  if(draw.blit_type==Blit::LINEAR) {
+    const auto *mode=linear_mode(draw.blit_name);
+    if(!mode)return reject("unsupported-operation");
+    if(!qualified_linear(*mode,draw.cpu_fun))return reject("unqualified-linear-callback");
+    operation=mode->operation;
+    if(mode->parameter) {
+      if(draw.parameters.size()!=1 || draw.parameters[0].type!=Parameter::NUMBER || draw.parameters[0].value.size()<sizeof(float))
+        return reject("linear-parameter");
+      float live;std::memcpy(&live,draw.parameters[0].value.data(),sizeof(live));
+      if(!std::isfinite(live) || live<0 || live>=256)return reject("linear-conversion");
+      alpha=static_cast<unsigned char>(live);
+    } else if(!draw.parameters.empty())return reject("linear-parameter");
+  } else if(draw.blit_type!=Blit::SDL)return reject("unsupported-operation");
+  else if(draw.blit_name=="ALPHA") {
     operation=1;
     if(draw.parameters.empty() || draw.parameters[0].type!=Parameter::NUMBER || draw.parameters[0].value.size()<sizeof(float))
       return reject("alpha-parameter");
@@ -66,7 +116,7 @@ Placement plan_placement(const FrozenDraw &draw,int width,int height) {
   } else if(draw.blit_name=="SRCALPHA")operation=2;
   else if(draw.blit_name!="SDL")return reject("unsupported-operation");
   const int profile=blend_profile();
-  if(operation && profile<0)return reject("unqualified-blend");
+  if(operation>0 && operation<3 && profile<0)return reject("unqualified-blend");
   const int opacity=draw.placement.enabled?draw.placement.opacity:255;
   // hidden records the previous CPU crop, not visibility at this show tick.
   // Recompute coverage from the current transform and layout below.
@@ -175,28 +225,33 @@ void PlacementRenderer::encode(SDL_GPUCommandBuffer *command,SDL_GPUTexture *tar
   }
   SDL_EndGPURenderPass(render);
 }
-void PlacementRenderer::composite(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *scratch,int width,int height,
+std::uint64_t PlacementRenderer::composite(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *scratch,int width,int height,
                                  const std::vector<Placement> &plans,const std::vector<SDL_GPUTexture*> &sources,
                                  const std::array<float,4> &clear,SDL_GPUTexture *initial) {
-  if(!scratch || scratch==target || plans.size()!=sources.size() || width<=0 || height<=0)
+  if((scratch && scratch==target) || plans.size()!=sources.size() || width<=0 || height<=0)
     throw std::runtime_error("composite bindings");
   for(std::size_t i=0;i<plans.size();++i)
-    if(!plans[i].supported() || sources[i]==target || sources[i]==scratch)throw std::runtime_error("composite preflight");
-  if(initial==target || initial==scratch)throw std::runtime_error("history feedback");
+    if(!plans[i].supported() || sources[i]==target || (scratch && sources[i]==scratch) ||
+       (plans[i].reads_destination() && !scratch))throw std::runtime_error("composite preflight");
+  if(initial && (initial==target || initial==scratch))throw std::runtime_error("history feedback");
+  std::uint64_t copies=0;
   const auto copy_texture=[&](auto *from,auto *to) {
     auto *copy=SDL_BeginGPUCopyPass(command);checked(copy);
     const SDL_GPUTextureLocation a{from,0,0,0,0,0},b{to,0,0,0,0,0};
     SDL_CopyGPUTextureToTexture(copy,&a,&b,width,height,1,false);SDL_EndGPUCopyPass(copy);
+    ++copies;
   };
   SDL_GPUColorTargetInfo color{};color.texture=target;color.load_op=SDL_GPU_LOADOP_CLEAR;color.store_op=SDL_GPU_STOREOP_STORE;
   color.clear_color={clear[0],clear[1],clear[2],clear[3]};
   SDL_GPURenderPass *render=nullptr;
   if(initial)copy_texture(initial,target);
   else {render=SDL_BeginGPURenderPass(command,&color,1,nullptr);checked(render);SDL_EndGPURenderPass(render);}
-  auto *previous=target,*next=scratch;
+  auto *previous=target;
   for(std::size_t i=0;i<plans.size();++i) {
     const auto &p=plans[i];if(p.empty())continue;
-    copy_texture(previous,next);
+    const bool reads=p.reads_destination();
+    auto *next=reads?(previous==target?scratch:target):previous;
+    if(reads)copy_texture(previous,next);
     color.texture=next;color.load_op=SDL_GPU_LOADOP_LOAD;
     render=SDL_BeginGPURenderPass(command,&color,1,nullptr);checked(render);
     SDL_BindGPUGraphicsPipeline(render,pipeline_);
@@ -205,10 +260,11 @@ void PlacementRenderer::composite(SDL_GPUCommandBuffer *command,SDL_GPUTexture *
     SDL_PushGPUVertexUniformData(command,0,transform,sizeof(transform));
     SDL_PushGPUFragmentUniformData(command,0,p.sampling.data(),sizeof(p.sampling));
     SDL_SetGPUScissor(render,&p.scissor);
-    const SDL_GPUTextureSamplerBinding textures[]={{sources[i],sampler_},{previous,sampler_}};
+    const SDL_GPUTextureSamplerBinding textures[]={{sources[i],sampler_},{reads?previous:sources[i],sampler_}};
     SDL_BindGPUFragmentSamplers(render,0,textures,2);SDL_DrawGPUPrimitives(render,6,1,0,0);
-    SDL_EndGPURenderPass(render);std::swap(previous,next);
+    SDL_EndGPURenderPass(render);previous=next;
   }
   if(previous!=target)copy_texture(previous,target);
+  return copies;
 }
 }

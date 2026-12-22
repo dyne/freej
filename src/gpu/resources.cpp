@@ -277,7 +277,7 @@ bool ResourcePool::submit_composite(FrameToken token,const CompositeEncode &enco
 }
 bool ResourcePool::submit_history(FrameToken token,FrameToken previous,const HistoryEncode &encode) {
   if(!DeviceOwner::is_native_thread() || encoding_)return false;
-  auto *slot=find(token);if(!slot || !slot->scratch || slot->state!=Slot::recording)return false;
+  auto *slot=find(token);if(!slot || slot->state!=Slot::recording)return false;
   Slot *parent=nullptr;
   if(previous) {
     parent=find(previous);

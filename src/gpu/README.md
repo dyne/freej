@@ -76,7 +76,73 @@ committed content. Snapshot and mutable exposure failures either publish current
 recovered pixels or report an explicit forced error; they never silently publish
 an absent/stale encoder frame.
 
+## Native transitions
+
+`transition.h` is a private CPU-only contract, compiled in `freej_transition`
+for every native profile. `transition_gpu.h` submits the same explicit native
+operation to an admitted device; neither API selects an operation by frei0r
+name or replaces a plugin. Nonempty plugin identities return
+`unsupported-mixer-plugin`; the existing CPU host remains responsible for them.
+
+Inputs are immutable packed native ARGB-word leases tagged rgba32, with positive
+matching canvas dimensions, at most 8192 on either axis and 64 MiB per image.
+Crossfade and the four directional wipes require exactly two inputs. Luma matte
+requires a third matching image. Null/malformed leases, extra or absent inputs,
+unknown operation IDs and invalid clocks reject before output or GPU allocation.
+Validation creates no copied plugin string or raster. No clipping, resizing,
+source advancement or implicit format conversion occurs in this primitive.
+
+The first input is A and the second B. Clock, start and duration are supplied
+integer nanoseconds, never a wall-clock read. Clock/start must be nonnegative;
+duration must be positive. Progress is clamped before/after the interval, then
+floored exactly to Q16: `floor((clock-start)*65536/duration)`, using bounded
+integer division without overflow or an overflowing start+duration addition.
+The plan owns leases and samples that progress once. Progress0 returns exact A;
+65536 returns exact B, including RGB under zero alpha. All intermediates use
+straight RGBA and no premultiplication or color-space conversion.
+
+Crossfade rounds each independent channel as
+`(A*(65536-progress)+B*progress+32768)>>16`. Wipes reveal B from the named
+left/right/up/down edge when `coordinate*65536 < progress*axis_extent`, with
+coordinate reversed for right/down. The luma matte uses encoded byte channels
+`Y=(77*R+150*G+29*B+128)>>8`, ignoring matte alpha. At interior progress it
+selects B when `Y*256 <= progress`, inclusively, else A. Endpoint overrides
+apply even to black/white matte pixels. Wipes/mattes copy the entire selected
+RGBA pixel, preserving hidden RGB and alpha exactly.
+
+The GPU entry point returns a submitted resource token; explicit consumers own
+release and optional validation download. Its fixed pipeline is cached once in
+DeviceOwner, reused for animated calls, and destroyed before that device.
+Retire/retry creates a fresh cache; stale generations and workers cannot use it.
+No second canvas target or display-only download is required for these kernels.
+
 ## Offscreen placement primitive
+
+The private linear dispatch table binds the actual registered callbacks and
+conservatively rejects native image-filter MMX arithmetic. Exhaustive byte
+pairs live in the regression test, keeping first-frame admission cheap. All four channels,
+including alpha, participate; destination reads use the existing bounded
+second target, never the active render attachment. ADD saturates source plus
+destination; SUB saturates source minus destination; ABSDIFF takes the absolute
+difference; MULT saturates the unnormalized product. Production MEAN is
+registered to the ADD callback, so it deliberately performs saturated addition.
+REDMASK ORs source red into destination red, then thresholds **every** destination
+channel (including alpha) using inclusive `>=`. Its threshold is the live first
+float converted to an unsigned byte; finite values in [0,256) are supported.
+The existing final layout opacity applies after each complete operation.
+Copy-only canvases reserve no second target. Opaque SDL copies draw directly
+into the current canvas; only destination-reading operations copy and swap
+targets. Copy-byte counters count the actual recorded texture copies.
+
+RGB, MULTNOR, DIV, MULTDIV2, MULTDIV4, AND, OR, XOR, RED, GREEN, BLUE,
+GREENMASK, BLUEMASK, NEG, ADDB, ADDBH, SUBB, SHL, SHLB, SHR, MULB and BIN
+remain on CPU with `unsupported-operation`, as do PAST/history callbacks and
+unknown types/names. Selected names with custom or unqualified native callbacks
+return `unqualified-linear-callback`; missing, extra or malformed parameters
+return `linear-parameter`, and undefined threshold conversions return
+`linear-conversion`. Admission happens before allocation or command recording.
+Existing transformation/layout rejection reasons still apply. No historical
+mode, frei0r identifier or public parameter contract is changed.
 
 `plan_placement` consumes frozen values before GPU admission. It reproduces
 live SDL_gfx nearest zoom/rotation as an integer inverse map on a bounding

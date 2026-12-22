@@ -3,6 +3,10 @@ set_target_properties(freej_movie_decoder PROPERTIES POSITION_INDEPENDENT_CODE O
 target_include_directories(freej_movie_decoder PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/media")
 target_link_libraries(freej_movie_decoder PRIVATE freej_movie_dependencies)
 
+add_library(freej_transition OBJECT gpu/transition.cpp)
+set_target_properties(freej_transition PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+target_include_directories(freej_transition PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(freej_transition PRIVATE cxx_std_20)
 add_library(freej_mixer OBJECT mixer.cpp)
 set_target_properties(freej_mixer PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(freej_mixer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -185,10 +189,11 @@ if(FREEJ_WITH_OPENGL)
 endif()
 
 add_executable(freej freej.cpp gpu/device_policy.cpp)
+target_link_libraries(freej PRIVATE freej_transition)
 target_compile_definitions(freej PRIVATE FREEJ_GPU_CLI_VULKAN=$<BOOL:${FREEJ_GPU_VULKAN_RESOLVED}>)
 if(FREEJ_GPU_VULKAN_RESOLVED)
     target_sources(freej PRIVATE gpu/device_probe.cpp gpu/device_owner.cpp gpu/resources.cpp gpu/upload.cpp
-        gpu/live.cpp gpu/replay.cpp gpu/history.cpp gpu/placement.cpp gpu/snapshot.cpp)
+        gpu/live.cpp gpu/replay.cpp gpu/history.cpp gpu/placement.cpp gpu/snapshot.cpp gpu/transition_gpu.cpp)
     target_include_directories(freej PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(freej PRIVATE freej_gpu PkgConfig::SDL)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)

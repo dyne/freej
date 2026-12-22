@@ -270,10 +270,12 @@ int main(int argc,char **argv) {
       DeviceOwner pressure_owner;auto pressure=pressure_owner.start(Mode::vulkan);require(pressure_owner.state()==DeviceState::ready,"pressure owner");
       pressure_owner.operate(pressure.generation,[&](auto*){pressure_owner.resources(pressure.generation,16);});
       HistoryCanvas canvas(pressure_owner,1,[](auto*){});
-      freej_engine::FrameStore source;const std::uint32_t pixel=0x12770044;
+      // Keep exercising scratch eviction for a destination-reading operation;
+      // opaque SDL copies now correctly reserve only twelve bytes.
+      freej_engine::FrameStore source;const std::uint32_t pixel=0xff770044;
       source.publish(source.prepare(&pixel,{1,1,4,freej_engine::FrameFormat::rgba32}));auto frame=source.acquire();
       FrozenDraw draw;draw.frame=frame;draw.image={frame->source_incarnation,pressure.generation,frame->generation,frame->layout};
-      draw.geometry.init(1,1,32);draw.blit_type=Blit::SDL;draw.blit_name="SDL";
+      draw.geometry.init(1,1,32);draw.blit_type=Blit::SDL;draw.blit_name="SRCALPHA";
       CanvasInput one;one.width=one.height=1;one.draws={draw};one.timestamp=std::chrono::nanoseconds(73);
       require(canvas.begin(one) && canvas.submit() && pressure_owner.resource_stats().bytes==16,"tight GPU history setup");
       auto recovered=canvas.cpu_base(one);

@@ -119,6 +119,39 @@ Run with `ctest --test-dir BUILD --no-tests=error --output-on-failure -R
 
 ## Live stacks and software editor
 
+`transition-scalar` is available with GPU OFF and with BUNDLE/strict profiles;
+`gpu-transition` adds Vulkan comparisons. Each executes 288 cases across three
+widths (1,17,31), asymmetric RGBA/alpha ramps, both input orders, all six native
+kernels and eight supplied clock positions, including progress0,0.5,1 and
+before/after interval handling. Python independently reconstructs all output
+bytes. Coloured matte vectors discriminate swapped red/blue coefficients,
+green-only and unweighted luma; grayscale127/128/129 discriminates inclusive
+midpoint thresholds. Four GPU mutations change clock, input order, direction
+or matte binding and must fail comparisons. Fifteen invalid requests select
+exact reasons with no allocation/submission, including an unexpected third
+image for a two-input kernel. Large-clock checks cover overflow-safe sampling.
+
+The real KIND2/MODEL0 fixture runs through FilterInstance's CPU mixer host in
+every process: native dynamic module in DIRECTORY, builtin descriptor in BUNDLE.
+Tests verify ordered channels, exact supplied double timestamp, caller-input
+isolation and init/construct/update2/destruct/deinit trace. Its pixels differ
+from native crossfade, and its plugin identity is rejected by native GPU
+admission. No substitution occurs. Device controls prove one pipeline build
+across the animated batch, a fresh build after retire/restart, worker rejection
+and no stale epoch use. Normal CPU/GPU captures stay independent; mutations
+retain every case hash/mismatch and their first differing frame.
+
+`gpu-linear` compares six production linear modes through the live CPU blitter
+with the Vulkan placement shader. Eleven 256x256 RGBA planes exhaust all byte
+pairs per channel, including six REDMASK thresholds (0,1,127,128,254,255).
+Asymmetric odd-width, negatively clipped tiles exercise final opacity
+0,1,127,254,255. Normal captures retain every independent CPU/GPU byte, mismatch count, maximum
+error and first coordinate. Exact rejection controls cover every remaining
+linear name, PAST/history, custom callbacks and undefined mask parameters with
+unchanged allocation/submission counters. Five deliberately wrong operations
+must produce mismatches: SUB instead of MEAN's registered ADD alias,
+absolute subtraction, add instead of MULT, shifted mask threshold and opacity.
+
 `gpu-cpu-reference` checks four synthetic stacks at 17 by 11 pixels:
 
 - One changing movie; ticks 2–4 hold its published generation and placement

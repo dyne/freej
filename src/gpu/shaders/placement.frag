@@ -30,7 +30,17 @@ void main() {
     }
     ivec4 before=ivec4(round(texelFetch(previous,ivec2(gl_FragCoord.xy),0)*255.0));
     ivec4 after=ivec4(sampleBytes.rgb,255);
-    if(placement.blend.x!=0) {
+    if(placement.blend.x>=3) {
+        // Historical LINEAR functions operate on all bytes, including alpha.
+        if(placement.blend.x==3) after=min(sampleBytes+before,ivec4(255));
+        if(placement.blend.x==4) after=max(sampleBytes-before,ivec4(0));
+        if(placement.blend.x==6) after=abs(sampleBytes-before);
+        if(placement.blend.x==7) after=min(sampleBytes*before,ivec4(255));
+        if(placement.blend.x==8) {
+            after=before;after.r=before.r|sampleBytes.r;
+            after=ivec4(greaterThanEqual(after,ivec4(placement.blend.y)))*255;
+        }
+    } else if(placement.blend.x!=0) {
         int alpha=placement.blend.x==1?placement.blend.y:sampleBytes.a;
         after=(after*alpha+before*(255-alpha))/255;
         if(placement.blend.x==1) {
