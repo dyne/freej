@@ -36,7 +36,7 @@ jobs:
           test "$(dpkg --print-architecture)" = "$ARCH"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake curl dpkg-dev ffmpeg libhtml-template-perl ninja-build pkg-config python3 \
+            build-essential cmake curl dpkg-dev ffmpeg glslang-tools spirv-tools libhtml-template-perl ninja-build pkg-config python3 \
             libmozjs-115-dev libavcodec-dev libavformat-dev libavutil-dev \
             libavfilter-dev libswscale-dev libswresample-dev libpipewire-0.3-dev \
             libogg-dev libvorbis-dev libtheora-dev libfftw3-dev libsamplerate0-dev \
@@ -51,7 +51,7 @@ jobs:
         run: |
           tests/sdl-linux-sdk.sh ubuntu "$RUNNER_TEMP/sdl"
           config="$RUNNER_TEMP/sdl/core/include-config-release/build_config/SDL_build_config.h"
-          for backend in VIDEO_DRIVER_X11 VIDEO_DRIVER_WAYLAND VIDEO_DRIVER_KMSDRM VIDEO_OPENGL VIDEO_VULKAN AUDIO_DRIVER_PIPEWIRE; do
+          for backend in VIDEO_DRIVER_X11 VIDEO_DRIVER_WAYLAND VIDEO_DRIVER_KMSDRM VIDEO_OPENGL VIDEO_VULKAN GPU_VULKAN AUDIO_DRIVER_PIPEWIRE; do
             grep -Fx "#define SDL_${backend} 1" "$config"
           done
           grep -E '^#define SDL_VIDEO_DRIVER_KMSDRM_DYNAMIC "libdrm\.so\.' "$config"
@@ -65,20 +65,34 @@ jobs:
             -DFREEJ_USE_SYSTEM_MOZJS=ON -DFREEJ_SYSTEM_MOZJS_PACKAGE=mozjs-115 \
             -DFREEJ_USE_SYSTEM_FFMPEG=ON -DFREEJ_FREI0R_BACKEND=DIRECTORY \
             -DFREEJ_WITH_OPENGL=ON -DFREEJ_WITH_PDF=ON -DFREEJ_SDL3_LINKAGE=STATIC \
+            -DFREEJ_GPU=ON -DFREEJ_GPU_VULKAN=ON \
+            -DFREEJ_INSTALLED_GPU_PROBE=ON \
+            "-DCMAKE_C_FLAGS=-ffile-prefix-map=$GITHUB_WORKSPACE=. -ffile-prefix-map=$RUNNER_TEMP=/build" \
+            "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=$GITHUB_WORKSPACE=. -ffile-prefix-map=$RUNNER_TEMP=/build" \
             "-DCMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl/sdk" \
             -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib/freej
           cmake --build "$build" --parallel "$FREEJ_CI_JOBS" \
-            --target freej freej-jsdoc freej-script-test movie-replay-test mixer-reference-driver
+            --target freej freej-jsdoc freej-script-test movie-replay-test mixer-reference-driver ubuntu-vulkan-observe
           ctest --test-dir "$build" --output-on-failure --no-tests=error \
             -R '^(freej-script-(scheduling|show-unload|show-reload|running-stop)|svg-js-(lifetime|animation)|movie-replay-test|mixer-reference|windows-show)$'
       - name: Package the runtime
         run: |
           bash .github/scripts/package-ubuntu-dynamic.sh "$FREEJ_BUILD_VERSION" \
             "$RUNNER_TEMP/build" "$RUNNER_TEMP/sdl/sdk" "$RUNNER_TEMP"
+          python3 tests/ubuntu-package.py \
+            "$RUNNER_TEMP/freej-ubuntu-24.04-$ARCH-dynamic.deb" --arch "$ARCH" \
+            --forbid-prefix "$GITHUB_WORKSPACE" --forbid-prefix "$RUNNER_TEMP"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: candidate-ubuntu-dynamic-${{ matrix.arch }}
           path: ${{ runner.temp }}/freej-ubuntu-24.04-${{ matrix.arch }}-dynamic.deb
+          if-no-files-found: error
+          overwrite: true
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: candidate-ubuntu-probe-${{ matrix.arch }}
+          path: ${{ runner.temp }}/build/tests/libubuntu-vulkan-observe.so
           if-no-files-found: error
           overwrite: true
 
@@ -109,6 +123,10 @@ jobs:
         with:
           name: candidate-ubuntu-dynamic-${{ matrix.arch }}
           path: ubuntu-package
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: candidate-ubuntu-probe-${{ matrix.arch }}
+          path: ${{ runner.temp }}/installed-probe
       - name: Install with APT and run the installed show
         working-directory: ubuntu-package
         run: |
@@ -122,11 +140,30 @@ jobs:
           for library in mozjs-115 avcodec avformat avfilter fftw3 pipewire-0.3 OpenGL; do
             grep -E "lib${library}\.so[^ ]* => /(usr/)?lib/[^ ]+-linux-gnu/" "$RUNNER_TEMP/installed-ldd.txt"
           done
+          env SDL_VULKAN_LIBRARY=/nonexistent/freej-vulkan.so \
+            VK_ICD_FILENAMES=/nonexistent/freej-icd.json VK_DRIVER_FILES=/nonexistent/freej-icd.json \
+            /usr/bin/freej --gpu off --gpu-info 2>&1 | tee "$RUNNER_TEMP/installed-gpu-off.txt"
+          grep -F 'GPU compiled=vulkan requested=off probed=not-run' "$RUNNER_TEMP/installed-gpu-off.txt"
+          grep -F 'used=cpu reason=off' "$RUNNER_TEMP/installed-gpu-off.txt"
           python3 "$GITHUB_WORKSPACE/tests/windows/show.py" --freej /usr/bin/freej \
             --platform linux --backend DIRECTORY --ffmpeg /usr/bin/ffmpeg \
             --scratch "$RUNNER_TEMP/installed-show"
-          xvfb-run -a env SDL_VIDEO_DRIVER=x11 python3 "$GITHUB_WORKSPACE/tests/ubuntu-vulkan.py"
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test "${#icds[@]}" = 1
+          test -f "${icds[0]}"
+          xvfb-run -a env SDL_VIDEO_DRIVER=x11 FREEJ_GPU_TEST_ICD="${icds[0]}" \
+            python3 "$GITHUB_WORKSPACE/tests/ubuntu-vulkan.py" \
+            --freej /usr/bin/freej --observer "$RUNNER_TEMP/installed-probe/libubuntu-vulkan-observe.so" \
+            --scratch "$RUNNER_TEMP/installed-gpu"
           sha256sum -- "$asset" > "$asset.sha256"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: ubuntu-gpu-evidence-${{ matrix.arch }}
+          path: ${{ runner.temp }}/installed-gpu/
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: release-ubuntu-dynamic-${{ matrix.arch }}
