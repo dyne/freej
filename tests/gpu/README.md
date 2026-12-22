@@ -1,5 +1,45 @@
 # CPU replay oracle
 
+`gpu-fusion` compares all observable outputs of 40 ordered scalar/fused/unfused
+cases against an independent byte oracle. It checks a three-op chain (draw 1/3),
+even parity (1/2), nine-op split (2/9), observed intermediates (3/3), asymmetric
+soft key (3/7), and real plugin/temporal/branch/spatial/alpha barriers (2/6).
+Exact observation indices and split positions are asserted independently, and
+barriers must remain 3/1/3 after observation flags are cleared. The real frei0r
+mixer trace requires exactly one update per invocation and protects immutable
+input bytes; plugin cases obey its native multiple-of-eight contract, while
+native kernels retain odd geometries. Order/plugin substitutions and dropped
+quantization/clamping controls discriminate. Invalid later steps and target 0
+cannot execute earlier callbacks. Failed outputs, exceptions and post-plugin
+GPU submission failure never replay callbacks. Tests also retain another token
+on the same output through a chain, preserve fresh frame identities/timestamps,
+measure pipeline reuse/retry and require zero display-only downloads.
+
+`gpu-spatial` checks an independent exponential Gaussian kernel derivation and
+576 exact byte fixtures: constant, impulse, border, hidden RGB, odd and thin
+geometry, every radius 0–8 and the supplied-time/seed generator. Held clocks,
+INT64_MAX clock and seek returns use fixed independent expected pixels. Four
+driver mutations (radius, clock, seed, hidden RGB) and three oracle alternatives
+(transparent-black edges, missing vertical pass, incorrect normalization) must
+change bytes. Sixteen invalid requests reject before allocation. A separate
+513-frame GPU-only blur run measures two allocations/1224 payload bytes, zero
+uploads/downloads and fixed residency; held real-fence completion prevents early
+scratch retirement. Budget rejection, scratch allocation rollback, worker
+admission and owner retry/pixel identity also run with actual counters.
+
+`gpu-color` runs an independent Python code-value oracle against the native
+scalar twin in every native profile. With the GPU backend built, it also tests
+explicit disabled admission or actual Vulkan output, as selected by
+`FREEJ_GPU_EFFECTS`. Captures identify the path and driver. The 135 fixtures
+cover neutral/extreme color parameters, 1/17/257-wide ramps, transparent RGB,
+green and asymmetric keys, inclusive thresholds and soft edges. Forty-one
+invalid requests reject before allocation. Neutralized parameters, shifted
+threshold, swapped key channels and zeroed hidden RGB must each differ from
+the independent expected bytes. Enabled checks require exact bytes, one pipeline
+across parameter changes, worker rejection, a fresh cache after owner retry and
+zero display-only downloads. Software Vulkan establishes correctness, not
+hardware acceleration. Default effects remain off.
+
 ## Runtime selection
 
 Native startup defaults to CPU (`--gpu off`). `--gpu auto` requests safe
