@@ -94,7 +94,8 @@ bool SdlScreen::_init() {
 
     SDL_SetSurfaceBlendMode(sdl_screen, SDL_BLENDMODE_NONE);
     try {
-      freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::attach,window);
+      freej_engine::LiveAttachV1 attachment{window,freej_engine::picture_state(*this)};
+      freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::attach,&attachment);
     } catch (const std::exception &failure) {
       error("Can't initialize GPU viewport: %s",failure.what());
       SDL_DestroyWindow(window);window=nullptr;
@@ -223,6 +224,8 @@ void SdlScreen::resize(int resize_w, int resize_h) {
     SDL_DestroySurface(sdl_screen);
     sdl_screen = surface;
     geo.init(resize_w, resize_h, 32);
+    if(auto picture=freej_engine::picture_state(*this,false))picture->retire({});
+    freej_engine::FrameAccess::clear_legacy_picture(*this);
     freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::resize);
   });
 }

@@ -1,5 +1,7 @@
+#include "picture_operation.h"
 #include "color_gpu.h"
 #include "shader_registry.h"
+#include "picture_render.h"
 #include <stdexcept>
 namespace freej_gpu {
 class ColorRenderer {
@@ -43,6 +45,15 @@ public:
     SDL_BindGPUFragmentSamplers(pass,0,&binding,1);SDL_DrawGPUPrimitives(pass,6,1,0,0);SDL_EndGPURenderPass(pass);
   }
 };
+bool encode_picture_color(DeviceOwner &owner,FrameToken token,const ColorPlan &plan,const std::vector<GraphTextureInput> &inputs) {
+  bool submitted=false;
+  picture_operation(owner,token.epoch,[&](auto *device) {
+    if(!owner.color_renderer_){owner.color_renderer_=std::make_shared<ColorRenderer>(device);++owner.color_pipeline_builds_;}
+    submitted=owner.resources(token.epoch).submit_graph(token,inputs,[&](auto *command,auto *target,auto*,const auto &textures){
+      owner.color_renderer_->encode(command,target,plan,textures);
+    });
+  });return submitted;
+}
 FrameAdmission render_color(DeviceOwner &owner,std::uint64_t output,const ColorInput &input,bool download) {
   const auto plan=plan_color(input);if(!plan)return {{},plan.reason};
   if(!FREEJ_NATIVE_GPU_EFFECTS)return {{},"gpu-effects-disabled"};

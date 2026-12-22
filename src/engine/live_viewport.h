@@ -1,5 +1,6 @@
 #pragma once
 #include "frame_storage.h"
+#include "picture_owner.h"
 #include <algorithm>
 #include <stdexcept>
 class ViewPort;
@@ -7,11 +8,16 @@ namespace freej_engine {
 // Private executable/library bridge. Installed SDK layouts and vtables do not
 // depend on it. Registration precedes Context creation; the table has static
 // process lifetime and is never replaced while a viewport exists.
-enum class LiveViewportOp { attach, detach, clear, compose, present, composed, snapshot, expose, resize, check, presented_cpu, failure };
+enum class LiveViewportOp { attach, detach, clear, compose, present, composed, snapshot, expose, resize, check, presented_cpu, failure, picture_graph };
 struct LiveComposeV1 {
   FrameLease picture;
   std::chrono::nanoseconds timestamp{};
 };
+struct
+#if defined(__GNUC__)
+__attribute__((visibility("hidden")))
+#endif
+LiveAttachV1 {void *window=nullptr;std::shared_ptr<PictureScreenState> picture;};
 struct LiveSnapshotV1 { FrameLease frame; };
 struct LiveViewportHooksV1 {
   bool (*call)(ViewPort&,LiveViewportOp,void*);
@@ -62,7 +68,8 @@ inline bool live_viewport(ViewPort &screen,LiveViewportOp op,void *arg=nullptr) 
   const auto *hooks=live_viewport_hooks();
   if(!hooks || (op!=LiveViewportOp::attach && !live_viewport_attached(screen)))return false;
   if(hooks && !live_cpu_access.empty() &&
-     (op==LiveViewportOp::snapshot || op==LiveViewportOp::compose || op==LiveViewportOp::present))
+     (op==LiveViewportOp::snapshot || op==LiveViewportOp::compose || op==LiveViewportOp::present ||
+      op==LiveViewportOp::picture_graph))
     throw std::logic_error("GPU operation while a viewport surface is locked");
   const bool handled=hooks->call(screen,op,arg);
   if(handled && op==LiveViewportOp::attach)mark_live_viewport(screen,true);

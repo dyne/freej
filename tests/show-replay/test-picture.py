@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import zlib
+import importlib.util
 
 HERE = Path(__file__).resolve().parent
 WIDTH, HEIGHT = 32, 16
@@ -72,6 +73,9 @@ def invert(frame):
 
 def exercise(args, root):
     root.mkdir(parents=True, exist_ok=True)
+    spec = importlib.util.spec_from_file_location('native_picture', HERE / 'test-native-picture.py')
+    native = importlib.util.module_from_spec(spec); spec.loader.exec_module(native)
+    native.check(args.cli, args.helper.resolve(), root / 'native')
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', HOME=str(root / 'empty-home'))
     (root / 'empty-home').mkdir(exist_ok=True)
     caps = json.loads(run([args.cli, 'edit', 'capabilities', '--json'], root, env))

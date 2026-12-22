@@ -44,6 +44,11 @@ if(FREEJ_WINDOWS_LITE)
     return()
 endif()
 
+add_library(freej_picture_sources OBJECT gpu/snapshot.cpp gpu/replay.cpp)
+set_target_properties(freej_picture_sources PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+target_include_directories(freej_picture_sources PRIVATE "${PROJECT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}" include)
+target_link_libraries(freej_picture_sources PRIVATE freej_dependencies)
+
 # Embed the same contracts installed for SDK consumers in the standalone CLI.
 set(editor_schema_entries "")
 foreach(name IN ITEMS project sequence patch title control analysis react boundaries words suggestions layout geometry-cue vector-cue)
@@ -89,13 +94,14 @@ add_library(libfreej ${engine_library_type}
     controller.cpp kbd_ctrl.cpp mouse_ctrl.cpp vimo_ctrl.cpp
     joy_ctrl.cpp midi_ctrl.cpp trigger_ctrl.cpp osc_ctrl.cpp wiimote_ctrl.cpp sdl_controller.cpp
     sdl_blits.cpp sdl_screen.cpp sdlgl_screen.cpp gl_screen.cpp soft_screen.cpp aa_screen.cpp
-    context_js.cpp parameter_js.cpp layer_js.cpp filter_js.cpp screen_js.cpp
+    context_js.cpp parameter_js.cpp layer_js.cpp filter_js.cpp screen_js.cpp picture_graph.cpp picture_owner.cpp
     jsparser.cpp script_thread.cpp callbacks_js.cpp script_values.cpp show_contract.cpp video_encoder_js.cpp cam_layer_js.cpp image_layer_js.cpp
     text_layer_js.cpp geo_layer_js.cpp geo_path_js.cpp generator_layer_js.cpp video_layer_js.cpp
     cairo_layer_js.cpp vector_draw_js.cpp audio_collector_js.cpp beat_source_js.cpp kbd_ctrl_js.cpp)
 set_target_properties(libfreej PROPERTIES OUTPUT_NAME freej
     VERSION "${FREEJ_LIBRARY_ABI}.0.0" SOVERSION "${FREEJ_LIBRARY_ABI}")
 target_include_directories(libfreej PUBLIC "${PROJECT_BINARY_DIR}" include)
+target_include_directories(libfreej PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 if(FREEJ_FREI0R_BUNDLED)
     target_include_directories(libfreej BEFORE PUBLIC "${FREEJ_FREI0R_INCLUDE}")
     target_include_directories(freej_editor BEFORE PRIVATE "${FREEJ_FREI0R_INCLUDE}")
@@ -122,7 +128,7 @@ if(FREEJ_WITH_BLENDER)
 endif()
 target_link_libraries(libfreej
     PUBLIC freej_dependencies
-    PRIVATE freej_ccvt freej_sdl_gfx freej_movie_decoder freej_mixer freej_editor)
+    PRIVATE freej_ccvt freej_sdl_gfx freej_movie_decoder freej_mixer freej_editor freej_transition freej_picture_sources)
 freej_add_gpu_backend(libfreej)
 if(FREEJ_STRICT_STATIC)
     # The static profile resolves FFTW and libsamplerate from its archive group.
@@ -189,11 +195,13 @@ if(FREEJ_WITH_OPENGL)
 endif()
 
 add_executable(freej freej.cpp gpu/device_policy.cpp)
-target_link_libraries(freej PRIVATE freej_transition)
+if(NOT FREEJ_STRICT_STATIC)
+    target_link_libraries(freej PRIVATE freej_transition)
+endif()
 target_compile_definitions(freej PRIVATE FREEJ_GPU_CLI_VULKAN=$<BOOL:${FREEJ_GPU_VULKAN_RESOLVED}>)
 if(FREEJ_GPU_VULKAN_RESOLVED)
     target_sources(freej PRIVATE gpu/device_probe.cpp gpu/device_owner.cpp gpu/resources.cpp gpu/upload.cpp
-        gpu/live.cpp gpu/replay.cpp gpu/history.cpp gpu/placement.cpp gpu/snapshot.cpp gpu/transition_gpu.cpp gpu/color_gpu.cpp gpu/spatial_gpu.cpp gpu/fusion_gpu.cpp)
+        gpu/live.cpp gpu/replay.cpp gpu/history.cpp gpu/placement.cpp gpu/snapshot.cpp gpu/transition_gpu.cpp gpu/color_gpu.cpp gpu/spatial_gpu.cpp gpu/fusion_gpu.cpp gpu/picture_graph.cpp picture_graph.cpp)
     target_compile_definitions(freej PRIVATE FREEJ_NATIVE_GPU_EFFECTS=$<BOOL:${FREEJ_GPU_EFFECTS_RESOLVED}>)
     target_include_directories(freej PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(freej PRIVATE freej_gpu PkgConfig::SDL)

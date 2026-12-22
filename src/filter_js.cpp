@@ -42,24 +42,37 @@ $Id: $
 #include <cstring>
 #include <unordered_map>
 #include "show_contract.h"
+#include "picture_native.h"
+#include "engine/picture_graph.h"
+#include "engine/live_viewport.h"
 
 
 DECLARE_CLASS("Filter", filter_class);
 
 namespace {
-struct PictureOperation {
-  freej_edit::Effect effect;
+struct PicturePlacement {
   std::unique_ptr<FilterInstance> instance;
-  unsigned arity=0,width=0,height=0;
+  unsigned width=0,height=0;
+};
+struct PictureOperation {
+  std::string native_id;
+  freej_edit::Json native_params;
+  freej_edit::Effect effect;
+  std::shared_ptr<PicturePlacement> placement=std::make_shared<PicturePlacement>();
+  unsigned arity=0;
   bool disposed=false;
   std::weak_ptr<void> lifetime;
+  std::shared_ptr<freej_engine::PictureOwner> owner=std::make_shared<freej_engine::PictureOwner>();
 };
+std::atomic<std::uint64_t> picture_finalized{0};
 void picture_finalize(JS::GCContext *,JSObject *object) {
+  ++picture_finalized;
   delete JS::GetMaybePtrFromReservedSlot<PictureOperation>(object,0);
 }
 const JSClassOps picture_ops={nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,picture_finalize,nullptr,nullptr,nullptr};
-const JSClass picture_class={"PictureOperation",JSCLASS_HAS_RESERVED_SLOTS(2),&picture_ops};
+const JSClass picture_class={"PictureOperation",JSCLASS_HAS_RESERVED_SLOTS(2)|JSCLASS_FOREGROUND_FINALIZE,&picture_ops};
 using PictureFrame=freej_engine::Frame;
+thread_local freej_edit::Json last_picture_trace=freej_edit::Json::Object{};
 
 PictureOperation *operation(JS::Value value) {
   return value.isObject() && JS::GetClass(&value.toObject())==&picture_class ?
@@ -96,42 +109,29 @@ void check_picture_input(JSContext *cx,JS::Value value) {
 }
 // JS traversal stays on the owning thread. Native surface work runs on the host.
 // One evaluation memoizes shared nodes so a temporal placement ticks only once.
-std::shared_ptr<PictureFrame> picture_evaluate(JSContext *cx,JS::HandleValue value,double seconds,
-    std::unordered_map<const void *,std::shared_ptr<PictureFrame>> &cache,unsigned depth=0) {
-  if(depth>64) picture_error("picture graph exceeds 64 operations");
+unsigned picture_height(JSContext *cx,JS::HandleValue value,
+    std::unordered_map<const void *,unsigned> &heights,unsigned depth=0) {
   check_picture_input(cx,value);
-  // Native identities remain stable across a moving JS collection and also
-  // coalesce different wrappers for the same source.
-  const void *key=operation(value);
-  if(!key) key=js_get_native(cx,value,&layer_class);
-  if(!key) key=js_get_native(cx,value,&screen_class);
-  if(auto found=cache.find(key);found!=cache.end()) return found->second;
+  auto *node=operation(value);if(!node)return 0;
+  if(depth>=64)picture_error("picture graph exceeds 64 operations");
+  if(auto found=heights.find(node);found!=heights.end()) {
+    if(depth+found->second>64)picture_error("picture graph exceeds 64 operations");
+    return found->second;
+  }
+  JS::RootedObject inputs(cx,&JS::GetReservedSlot(&value.toObject(),1).toObject());
+  unsigned height=1;
+  for(unsigned n=0;n<node->arity;++n) {
+    JS::RootedValue input(cx);
+    if(!JS_GetElement(cx,inputs,n,&input))throw std::runtime_error("cannot read picture input");
+    height=std::max(height,1+picture_height(cx,input,heights,depth+1));
+  }
+  heights.emplace(node,height);return height;
+}
+std::shared_ptr<PictureFrame> picture_source(JSContext *cx,JS::HandleValue value) {
+  check_picture_input(cx,value);
+  if(operation(value))picture_error("expected a layer or screen source");
   auto out=std::make_shared<PictureFrame>();
-  if(auto *node=operation(value)) {
-    JS::RootedObject inputs(cx,&JS::GetReservedSlot(&value.toObject(),1).toObject());
-    std::vector<std::shared_ptr<PictureFrame>> frames;
-    std::vector<Frei0rFrame> native;
-    for(unsigned n=0;n<node->arity;++n) {
-      JS::RootedValue input(cx);
-      if(!JS_GetElement(cx,inputs,n,&input)) return {};
-      auto frame=picture_evaluate(cx,input,seconds,cache,depth+1);
-      if(!frame) return {};
-      frames.push_back(frame);
-      native.push_back({frame->pixels.data(),frame->layout.width,frame->layout.height});
-    }
-    const auto layout=frames.front()->layout;
-    for(const auto &frame:frames) if(frame->layout.width!=layout.width || frame->layout.height!=layout.height)
-      picture_error("picture inputs must have identical geometry");
-    if(!node->instance || node->width!=layout.width || node->height!=layout.height) {
-      auto instance=freej_edit::effect_instance(node->effect,layout.width,layout.height);
-      if(!instance) picture_error("plugin construction failed; geometry must be 8..2048 and a multiple of 8");
-      node->instance=std::move(instance);node->width=layout.width;node->height=layout.height;
-    }
-    freej_edit::effect_parameters(node->effect,*node->instance,{});
-    auto *pixels=node->instance->process_frames_at(seconds,native.data(),native.size());
-    if(!pixels) picture_error("native frame dispatch failed for "+node->effect.plugin);
-    out->layout=layout;out->pixels.assign(pixels,pixels+size_t(layout.width)*layout.height);
-  } else if(auto *layer=static_cast<Layer *>(js_get_native(cx,value,&layer_class))) {
+  if(auto *layer=static_cast<Layer *>(js_get_native(cx,value,&layer_class))) {
     std::lock_guard<Layer> lock(*layer);
     auto frame=freej_engine::FrameAccess::layer(*layer);
     if(!frame) picture_error("layer has no published frame; start it and allow one source tick");
@@ -144,6 +144,9 @@ std::shared_ptr<PictureFrame> picture_evaluate(JSContext *cx,JS::HandleValue val
     }
   } else {
     auto *screen=static_cast<ViewPort *>(js_get_native(cx,value,&screen_class));
+    freej_engine::LiveSnapshotV1 ordinary;
+    script_thread::on_host([&]{ordinary.frame=freej_engine::ordinary_picture(*screen);});
+    if(ordinary.frame) {*out=*ordinary.frame;out->layout.format=freej_engine::FrameFormat::bgra32;return out;}
     script_thread::on_host([&] {
       screen->clear();
       {
@@ -169,13 +172,89 @@ std::shared_ptr<PictureFrame> picture_evaluate(JSContext *cx,JS::HandleValue val
     });
   }
   out->layout.format=freej_engine::FrameFormat::bgra32;
-  cache.emplace(key,out);return out;
+  return out;
+}
+// Freeze the entire graph and validate geometry before constructing/processing
+// placements. All JS values remain rooted here; none enters the host packet.
+unsigned picture_freeze(JSContext *cx,JS::HandleValue value,freej_engine::PictureGraph &graph,
+    std::unordered_map<const void*,unsigned> &indices,std::vector<PictureOperation*> &owners,
+    std::map<std::pair<unsigned,unsigned>,freej_engine::FrameLease> &shapes) {
+  check_picture_input(cx,value);auto *node=operation(value);
+  const void *key=node;if(!key)key=js_get_native(cx,value,&layer_class);if(!key)key=js_get_native(cx,value,&screen_class);
+  if(auto found=indices.find(key);found!=indices.end())return found->second;
+  freej_engine::PictureGraphNode frozen;
+  if(node) {
+    JS::RootedObject inputs(cx,&JS::GetReservedSlot(&value.toObject(),1).toObject());
+    for(unsigned n=0;n<node->arity;++n) {
+      JS::RootedValue input(cx);if(!JS_GetElement(cx,inputs,n,&input))picture_error("cannot read picture input");
+      frozen.inputs.push_back(picture_freeze(cx,input,graph,indices,owners,shapes));
+    }
+    frozen.kind=node->native_id.empty()?freej_engine::PictureGraphNode::plugin:freej_engine::PictureGraphNode::native;
+    frozen.id=node->native_id.empty()?node->effect.plugin:node->native_id;frozen.parameters=node->native_params;
+    if(!node->arity) {
+      frozen.layout={unsigned(freej_picture::number(node->native_params.at("width"),"width",1,8192)),
+        unsigned(freej_picture::number(node->native_params.at("height"),"height",1,8192)),0,freej_engine::FrameFormat::rgba32};
+    } else frozen.layout=graph.nodes.at(frozen.inputs[0]).layout;
+    for(auto input:frozen.inputs) {
+      const auto &layout=graph.nodes.at(input).layout;
+      if(layout.width!=frozen.layout.width || layout.height!=frozen.layout.height)picture_error("picture inputs must have identical geometry");
+    }
+    if(frozen.kind==freej_engine::PictureGraphNode::plugin &&
+       (frozen.layout.width<8 || frozen.layout.height<8 || frozen.layout.width>2048 || frozen.layout.height>2048 ||
+        frozen.layout.width%8 || frozen.layout.height%8))picture_error("plugin construction failed; geometry must be 8..2048 and a multiple of 8");
+  } else {
+    auto frame=picture_source(cx,value);if(!frame)picture_error("picture source failed");
+    frozen.frame=frame;frozen.layout=frame->layout;frozen.id="source";
+  }
+  frozen.layout.stride_bytes=std::size_t(frozen.layout.width)*4;frozen.layout.format=freej_engine::FrameFormat::rgba32;
+  if(frozen.kind==freej_engine::PictureGraphNode::native) {
+    std::vector<freej_engine::FrameLease> inputs;
+    for(auto input:frozen.inputs) {
+      const auto &layout=graph.nodes.at(input).layout;const auto size=std::make_pair(layout.width,layout.height);
+      auto &shape=shapes[size];if(!shape) {
+        auto f=std::make_shared<PictureFrame>();f->layout=layout;f->pixels.resize(std::size_t(layout.width)*layout.height);
+        f->source_incarnation=f->generation=1;shape=f;
+      }
+      inputs.push_back(shape);
+    }
+    frozen.plan=freej_picture::plan(frozen.id,frozen.parameters,inputs,graph.seconds);
+  }
+  unsigned index=graph.nodes.size();indices.emplace(key,index);graph.nodes.push_back(std::move(frozen));owners.push_back(node);return index;
+}
+freej_engine::PictureGraph picture_graph(JSContext *cx,JS::HandleValue value,double seconds) {
+  freej_engine::PictureGraph graph;graph.seconds=seconds;
+  std::unordered_map<const void*,unsigned> indices;std::vector<PictureOperation*> owners;
+  std::map<std::pair<unsigned,unsigned>,freej_engine::FrameLease> shapes;
+  picture_freeze(cx,value,graph,indices,owners,shapes);graph.placements.resize(graph.nodes.size());
+  for(unsigned i=0;i<graph.nodes.size();++i) {
+    const auto &frozen=graph.nodes[i];auto *node=owners[i];
+    if(frozen.kind!=freej_engine::PictureGraphNode::plugin)continue;
+    auto placement=node->placement;
+    graph.placements[i]=[placement,effect=node->effect,seconds,layout=frozen.layout](const std::vector<freej_engine::FrameLease> &inputs) {
+      if(!placement->instance || placement->width!=layout.width || placement->height!=layout.height) {
+        placement->instance=freej_edit::effect_instance(effect,layout.width,layout.height);
+        if(!placement->instance)throw std::runtime_error("plugin construction failed");
+        placement->width=layout.width;placement->height=layout.height;
+      }
+      freej_edit::effect_parameters(effect,*placement->instance,{});
+      std::vector<Frei0rFrame> frames;for(const auto &frame:inputs)frames.push_back({frame->pixels.data(),frame->layout.width,frame->layout.height});
+      auto *pixels=placement->instance->process_frames_at(seconds,frames.data(),frames.size());
+      if(!pixels)throw std::runtime_error("picture plugin dispatch failed");
+      freej_engine::FrameStore store;auto frame=store.prepare(pixels,layout);frame->timestamp=freej_picture::timestamp(seconds);
+      store.publish(std::move(frame));return store.acquire();
+    };
+  }
+  return graph;
 }
 }
 
 JS(picture_catalog) {
   return picture_call(cx,[&] {return picture_json(cx,freej_edit::edit_capabilities(),rval);});
 }
+#if defined(__GNUC__)
+__attribute__((visibility("hidden")))
+#endif
+JS(picture_trace) {return picture_call(cx,[&]{auto trace=last_picture_trace;std::get<freej_edit::Json::Object>(trace.value)["finalizedOperations"]=std::int64_t(picture_finalized.load());return picture_json(cx,trace,rval);});}
 JS(picture_create) {
   JS_CHECK_ARGC(3);
   return picture_call(cx,[&] {
@@ -185,11 +264,15 @@ JS(picture_create) {
     JS::RootedObject source(cx,&argv[2].toObject());bool array=false;uint32_t count=0;
     if(!JS::IsArrayObject(cx,source,&array) || !array || !JS::GetArrayLength(cx,source,&count))
       picture_error("expected explicit ordered inputs array");
-    if(count<1 || count>3) picture_error("wrong arity: expected one to three inputs");
+    const bool native=argc>3 && argv[3].isBoolean() && argv[3].toBoolean();
+    if(native ? count!=freej_picture::arity(id) : count<1 || count>3)
+      picture_error("wrong arity for picture operation: "+id);
     auto node=std::make_unique<PictureOperation>();
     auto *execution=js_execution(cx);if(!execution) picture_error("picture requires an active show");
-    node->lifetime=execution->picture_lifetime();
-    node->effect=freej_edit::script_effect(id,freej_edit::Json::parse(parameters),count);node->arity=count;
+    node->lifetime=execution->picture_lifetime();node->owner->execution=node->lifetime;
+    if(native) {node->native_id=id;node->native_params=freej_picture::parameters(id,freej_edit::Json::parse(parameters));}
+    else node->effect=freej_edit::script_effect(id,freej_edit::Json::parse(parameters),count);
+    node->arity=count;
     JS::RootedObject inputs(cx,JS::NewArrayObject(cx,count));
     if(!inputs) return false;
     for(uint32_t n=0;n<count;++n) {
@@ -211,16 +294,19 @@ JS(picture_update) {
     auto *node=operation(argv[0]);
     if(!node) picture_error("expected picture operation");
     if(argv[1].isNull()) {
-      node->instance.reset();node->disposed=true;
+      node->placement=std::make_shared<PicturePlacement>();node->disposed=true;node->owner->alive=false;
       JS::SetReservedSlot(&argv[0].toObject(),1,JS::UndefinedValue());return true;
     }
     if(node->disposed) picture_error("disposed picture operation; create a new node to re-enter");
-    if(argv[1].isUndefined()) {node->instance.reset();return true;}
+    if(argv[1].isUndefined()) {node->placement=std::make_shared<PicturePlacement>();return true;}
     std::string parameters;if(!js_get_string(cx,argv[1],parameters)) return false;
+    if(!node->native_id.empty()) {
+      node->native_params=freej_picture::parameters(node->native_id,freej_edit::Json::parse(parameters));return true;
+    }
     auto old=node->effect.parameters;
     freej_edit::script_parameters(node->effect,freej_edit::Json::parse(parameters));
     // Omitted overrides return to descriptor defaults rather than stale values.
-    for(const auto &[id,control]:old) if(!node->effect.parameters.count(id)) {node->instance.reset();break;}
+    for(const auto &[id,control]:old) if(!node->effect.parameters.count(id)) {node->placement=std::make_shared<PicturePlacement>();break;}
     return true;
   });
 }
@@ -229,8 +315,42 @@ JS(picture_sample) {
   return picture_call(cx,[&] {
     double seconds;if(!js_get_double(cx,argv[1],seconds)) return false;
     if(!std::isfinite(seconds) || seconds<0) picture_error("clock must be finite nonnegative seconds");
-    std::unordered_map<const void *,std::shared_ptr<PictureFrame>> cache;
-    auto frame=picture_evaluate(cx,argv[0],seconds,cache);if(!frame) return false;
+    std::unordered_map<const void *,unsigned> heights;picture_height(cx,argv[0],heights);
+    std::shared_ptr<PictureFrame> frame;
+    if(auto *node=operation(argv[0])) {
+      auto graph=picture_graph(cx,argv[0],seconds);graph.owner=node->owner;
+      graph.render=argc>2 && !argv[2].isUndefined();
+      auto *screen=graph.render?static_cast<ViewPort*>(js_get_native(cx,argv[2],&screen_class)):js_get_owner(cx)->screens.selected();
+      if(graph.render && (!screen || !screen->initialized))picture_error("expected initialized output screen");
+      if(graph.render && (graph.nodes.back().layout.width!=screen->geo.w || graph.nodes.back().layout.height!=screen->geo.h))
+        picture_error("output screen geometry differs from picture");
+      if(graph.render){graph.output=freej_engine::picture_state(*screen);graph.publication=graph.output->issue();}
+      try {script_thread::on_host([&] {
+        if(graph.render && (graph.nodes.back().layout.width!=screen->geo.w || graph.nodes.back().layout.height!=screen->geo.h))
+          picture_error("output screen geometry differs from picture");
+        const bool handled=screen && freej_engine::live_viewport(*screen,freej_engine::LiveViewportOp::picture_graph,&graph);
+        if(!handled) {
+          freej_engine::picture_graph_cpu(graph,"cpu-owner");
+          if(graph.render && freej_engine::live_viewport_attached(*screen)) {
+            graph.output->queue({graph.owner,graph.result,graph.publication,graph.result->layout.width,graph.result->layout.height,false});graph.deferred=true;
+          }
+        }
+      });}catch(...){last_picture_trace=std::move(graph.trace);throw;}
+      last_picture_trace=std::move(graph.trace);
+      if(graph.presented || graph.deferred){rval.setBoolean(true);return true;}
+      if(graph.render) {
+        script_thread::on_host([&]{
+          if(graph.result->layout.width!=screen->geo.w || graph.result->layout.height!=screen->geo.h)
+            picture_error("output screen geometry differs from picture");
+          graph.output->commit({graph.owner,graph.result,graph.publication,graph.result->layout.width,graph.result->layout.height,false});
+          if(graph.output->clear_legacy)graph.output->clear_legacy(*screen);
+          screen->blit_layers();
+        });rval.setBoolean(true);return true;
+      }
+      if(!graph.result)picture_error("picture graph has no CPU result");
+      frame=std::make_shared<PictureFrame>(*graph.result);
+    } else frame=picture_source(cx,argv[0]);
+    if(!frame)return false;
     if(argc>2 && !argv[2].isUndefined()) {
       auto *screen=static_cast<ViewPort *>(js_get_native(cx,argv[2],&screen_class));
       if(!screen || !screen->initialized) picture_error("expected initialized output screen");
@@ -258,10 +378,10 @@ JS(picture_clear) {
   auto *screen=static_cast<ViewPort *>(js_get_native(cx,argv[0],&screen_class));
   if(!screen) JS_ERROR("expected initialized output screen");
   auto *node=argc>1 ? operation(argv[1]):nullptr;
-  script_thread::on_host([&] {
-    if(node) screen->clear_picture_frame(node);
-    else screen->picture_frame({},0,0);
-  });return true;
+  if(auto state=freej_engine::picture_state(*screen,false))state->retire(node?node->owner:nullptr);
+  if(node)screen->clear_picture_frame(node);
+  else screen->picture_frame({},0,0);
+  return true;
 }
 
 JSFunctionSpec filter_methods[] = {

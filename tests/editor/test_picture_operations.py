@@ -29,6 +29,8 @@ def check(cli,evidence,require_mixers):
         else:assert p.returncode==0 and value['ok'],(args,value,p.stderr)
         return value
     installed=direct('capabilities');effects={e['id']:e for e in installed['effects']}
+    # Native live graph operations must never hijack saved frei0r dispatch.
+    assert not any(key.startswith('native:') for key in effects)
     assert installed['saved_picture_operations']['replay_frame_limit']==100000
     sequence=direct('schema','sequence')['schema'];patch=direct('schema','patch')['schema']
     assert {'transitions','composites','master_effects'}<=sequence['properties'].keys()

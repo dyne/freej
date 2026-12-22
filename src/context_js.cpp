@@ -39,6 +39,10 @@
 #include <jsparser.h>
 #include <video_encoder.h>
 #include <controller.h>
+#if defined(__GNUC__)
+__attribute__((visibility("hidden")))
+#endif
+JS(picture_trace);
 //#include <fps.h>
 
 JS(show_time);
@@ -93,6 +97,7 @@ JSFunctionSpec global_functions[] = {
     JS_FN("exec", js_method<system_exec>, 1, 0),
     JS_FN("list_filters", js_method<list_filters>, 0, 0),
     JS_FN("picture_catalog", js_method<picture_catalog>, 0, 0),
+    JS_FN("picture_trace", js_method<picture_trace>, 0, 0),
     JS_FN("picture_create", js_method<picture_create>, 3, 0),
     JS_FN("picture_sample", js_method<picture_sample>, 3, 0),
     JS_FN("picture_update", js_method<picture_update>, 2, 0),
@@ -103,9 +108,8 @@ JSFunctionSpec global_functions[] = {
 };
 
 JS(js_gc) {
-	//JS_GC(cx);
-	return true;
-    //    env->js->gc();
+  JS_GC(cx);
+  return true;
 }
 
 JS(cafudda) {
