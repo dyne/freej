@@ -36,6 +36,8 @@ public:
   freej_engine::FrameLease cpu_base(const CanvasInput&); // Exactly one materialization per revision.
   freej_engine::FrameLease retained_cpu() const; // Known CPU bytes only; never initiates a readback.
   bool commit_cpu(freej_engine::FrameLease,bool picture_presented=false);
+  bool commit_picture(FrameToken source,FrameToken reserved,unsigned,unsigned,std::chrono::nanoseconds);
+  bool commit_picture(GraphTextureInput source,FrameToken reserved,unsigned,unsigned,std::chrono::nanoseconds);
   void close();
   FrameToken committed() const { return committed_; }
   std::uint64_t revision() const { return revision_; }

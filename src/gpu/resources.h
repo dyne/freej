@@ -11,6 +11,7 @@ struct FrameToken {
   explicit operator bool() const { return serial!=0; }
 };
 struct FrameAdmission { FrameToken token; const char *reason="none"; };
+struct GraphTextureInput {FrameToken resident;FrozenDraw cpu;};
 
 // DeviceOwner owns this entire graph. Methods run only inside admitted native
 // operations; returned tokens carry identities, never borrowed handles.
@@ -19,10 +20,14 @@ public:
   ResourcePool(SDL_GPUDevice*,std::uint64_t,ResourceStats&,std::function<void()> lost,std::function<bool()> alive);
   ~ResourcePool();
   FrameAdmission begin(std::uint64_t output,unsigned width,unsigned height,bool download,
-                       const std::vector<FrozenDraw>& sources,bool scratch=false);
+                       const std::vector<FrozenDraw>& sources,bool scratch=false,unsigned slots=2);
   using Encode=std::function<void(SDL_GPUCommandBuffer*,SDL_GPUTexture*,const std::vector<SDL_GPUTexture*>&)>;
   bool submit(FrameToken,const Encode&);
   using CompositeEncode=std::function<void(SDL_GPUCommandBuffer*,SDL_GPUTexture*,SDL_GPUTexture*,const std::vector<SDL_GPUTexture*>&)>;
+  // Bounded graph arena; all parents stay pinned through the consuming fence.
+  bool submit_graph(FrameToken,const std::vector<GraphTextureInput>&,const CompositeEncode&);
+  void trim_graph(std::uint64_t output,unsigned reusable);
+  bool graph_upload_budget(std::uint64_t bytes,unsigned additions);
   bool submit_composite(FrameToken,const CompositeEncode&);
   using HistoryEncode=std::function<void(SDL_GPUCommandBuffer*,SDL_GPUTexture*,SDL_GPUTexture*,SDL_GPUTexture*,const std::vector<SDL_GPUTexture*>&)>;
   bool submit_history(FrameToken,FrameToken previous,const HistoryEncode&);

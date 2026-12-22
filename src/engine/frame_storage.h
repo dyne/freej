@@ -68,6 +68,10 @@ struct FrameAccess {
   static FramePlacement placement(const Blitter &blitter);
   static FrameLease layer(const Layer &layer);
   static FrameLease viewport(const ViewPort &viewport);
+#if defined(__GNUC__)
+  __attribute__((visibility("hidden")))
+#endif
+  static void clear_legacy_picture(ViewPort &viewport);
   static void capture(ViewPort &viewport);
   static void capture(ViewPort &viewport, bool force);
 };

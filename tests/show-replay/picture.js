@@ -97,6 +97,13 @@ insist(closeA.num / closeA.den === closeB.num / closeB.den, "fixture keys round 
 var defaults = Picture.filter(a, "builtin:brightness", {p1: .75}); defaults.sample(0);
 defaults.set({}); insist(JSON.stringify(defaults.sample(0)) === JSON.stringify(evidence.samples[0].frame), "omitted controls restore defaults"); defaults.dispose();
 var rgb = Picture.mix("builtin:RGB", [a, b, c], {}); evidence.rgb = rgb.sample(0); rgb.dispose();
+// CPU native adapters compose with third-party catalog dispatch in both orders.
+var nativeGrade = Picture.native('native:brightness',[a],{amount:0});
+var pluginAfterNative = Picture.filter(nativeGrade,'builtin:invert0r',{});
+var freshInvert = Picture.filter(a,'builtin:invert0r',{});
+var pluginBeforeNative = Picture.native('native:brightness',[freshInvert],{amount:0});
+insist(JSON.stringify(pluginAfterNative.sample(0)) === JSON.stringify(pluginBeforeNative.sample(0)), 'native/plugin CPU boundaries');
+pluginAfterNative.dispose(); pluginBeforeNative.dispose(); nativeGrade.dispose(); freshInvert.dispose();
 var text = Picture.filter(a, "builtin:colortap", {p1: "esses"}); text.sample(0); text.set({p1: "butter"}); text.sample(0); text.dispose();
 var chroma = Picture.filter(a, "builtin:bluescreen0r", {p1: [160/255, 20/255, 30/255], p2: .01, p3: false});
 insist((chroma.sample(0).pixels[0] >>> 24) === 0, "typed color components");

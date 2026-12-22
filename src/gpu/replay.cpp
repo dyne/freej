@@ -21,6 +21,8 @@ struct Raster:Layer {
     rotate=draw.angle;zoom_x=draw.zoom_x;zoom_y=draw.zoom_y;bgcolor=draw.background;need_crop=true;
   }
   void *feed()override{throw std::logic_error("GPU live frozen source reevaluation");}
+  int start()override{throw std::logic_error("GPU live frozen source start");}
+  bool audio_format(int&,int&)const override{return false;}
 };
 }
 freej_engine::FrameLease replay_cpu(const CanvasInput &input,const freej_engine::FrameLease &base) {
@@ -30,7 +32,7 @@ freej_engine::FrameLease replay_cpu(const CanvasInput &input,const freej_engine:
         frame->pixels.size()==std::size_t(input.width)*input.height;
   };
   if(!input.width || !input.height || input.width>8192 || input.height>8192 ||
-     std::uint64_t(input.width)*input.height*4>64*1024*1024 || input.draws.size()>256 ||
+     std::uint64_t(input.width)*input.height*4>64*1024*1024 ||
      (base&&!valid_canvas(base)) || (input.picture&&!valid_canvas(input.picture)))
     throw std::runtime_error("GPU live unsupported CPU canvas extent");
   for(const auto &draw:input.draws) {
@@ -58,6 +60,21 @@ freej_engine::FrameLease replay_cpu(const CanvasInput &input,const freej_engine:
        std::abs(std::int64_t(draw.placement.x))>std::numeric_limits<int>::max()-8192 ||
        std::abs(std::int64_t(draw.placement.y))>std::numeric_limits<int>::max()-8192))
       throw std::runtime_error("GPU live unsupported CPU layout extent");
+  }
+  if(input.draws.size()>256) {
+    // Validate the entire frozen stack first, then carry each bounded batch's
+    // owned pixels forward. Every contribution draws once; no source is fed.
+    // GPU admission and the aggregate raw-snapshot budget remain unchanged.
+    auto accumulated=base;
+    for(std::size_t first=0;first<input.draws.size();first+=256) {
+      const auto end=std::min(first+256,input.draws.size());
+      CanvasInput batch;batch.width=input.width;batch.height=input.height;
+      batch.clear=first==0 && input.clear;batch.timestamp=input.timestamp;
+      if(end==input.draws.size())batch.picture=input.picture;
+      batch.draws.assign(input.draws.begin()+first,input.draws.begin()+end);
+      accumulated=replay_cpu(batch,accumulated);
+    }
+    return accumulated;
   }
   SdlScreen cpu(true);
   cpu.geo.init(input.width,input.height,32);

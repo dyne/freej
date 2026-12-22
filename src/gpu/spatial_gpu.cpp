@@ -1,5 +1,7 @@
+#include "picture_operation.h"
 #include "spatial_gpu.h"
 #include "shader_registry.h"
+#include "picture_render.h"
 #include <algorithm>
 #include <stdexcept>
 namespace freej_gpu {
@@ -61,6 +63,17 @@ public:
     } else draw(command,target,source,1,uniform,sizeof(uniform),recorded);
   }
 };
+bool encode_picture_spatial(DeviceOwner &owner,FrameToken token,const SpatialPlan &plan,const std::vector<GraphTextureInput> &inputs) {
+  bool submitted=false;
+  picture_operation(owner,token.epoch,[&](auto *device) {
+    if(!owner.spatial_renderer_){owner.spatial_renderer_=std::make_shared<SpatialRenderer>(device);owner.spatial_stats_.pipeline_builds+=2;}
+    SpatialStats recorded;
+    submitted=owner.resources(token.epoch).submit_graph(token,inputs,[&](auto *command,auto *target,auto *scratch,const auto &textures){
+      owner.spatial_renderer_->encode(command,target,scratch,plan,textures,recorded);
+    });
+    if(submitted){owner.spatial_stats_.draws+=recorded.draws;owner.spatial_stats_.generations+=recorded.generations;}
+  });return submitted;
+}
 FrameAdmission render_spatial(DeviceOwner &owner,std::uint64_t output,const SpatialInput &input,bool download) {
   const auto plan=plan_spatial(input);if(!plan)return {{},plan.reason};
   if(!FREEJ_NATIVE_GPU_EFFECTS)return {{},"gpu-effects-disabled"};

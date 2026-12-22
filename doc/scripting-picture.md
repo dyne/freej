@@ -1,5 +1,100 @@
 # Picture operations in JavaScript
 
+`Picture.native(id, inputs, params)` opts into FreeJ's private native operations.
+It also runs on CPU-only builds, without a GPU or a frei0r provider. Plugin
+selection through `Picture.filter`, `Picture.mix` and `Picture.transition`
+continues to use the exact catalog IDs. Native IDs are separate from that catalog.
+
+| ID | Ordered inputs | Parameters (defaults) |
+| --- | --- | --- |
+| `native:source` | `[]` | Required integer `width`, `height`; uint32 `seed` (4278190080) |
+| `native:brightness` | `[A]` | `amount` in [-1,1] (0) |
+| `native:contrast`, `native:saturation` | `[A]` | `amount` in [0,2] (1) |
+| `native:chroma-key` | `[A]` | RGB `key` ([0,1,0]), `threshold`, `softness` in [0,1] (0) |
+| `native:gaussian-blur` | `[A]` | Integer `radius` in [0,8] (0) |
+| `native:crossfade`, `native:wipe-left`, `native:wipe-right`, `native:wipe-up`, `native:wipe-down` | `[A,B]` | `progress` in [0,1] (0) |
+| `native:luma-matte` | `[A,B,matte]` | `progress` in [0,1] (0) |
+
+Native inputs must have identical dimensions, each axis 1..8192, with at most
+64 MiB of packed pixels per image. They do not inherit frei0r's multiple-of-eight
+or 2048-pixel limits. Source dimensions are independent of any input. The source
+uses the supplied sample clock and seed, never wall time. It emits R from x,
+G from y, a blue checker and alpha from the seed's high byte. Its millisecond
+phase wraps at 256. Native clocks must fit signed 64-bit nanoseconds.
+
+Parameters use the same live functions and typed saved keys as plugins; unknown
+names, invalid types, ranges and future key values fail explicitly. Functions
+are evaluated once per shared node per sample, on the JS owner. Source dimensions
+must be supplied at construction (constants or saved keys). `set` replaces the
+map; omitted optional parameters return to defaults. `progress(value)` replaces
+a native mixer's progress. `sample`, `render`, `reset` and `dispose` have the
+same lifetime contract described below. A graph may contain at most 64 operations
+on any path, including a generator; cycles fail before control evaluation.
+
+Native crossfade uses rounded Q16 mixing and exact endpoints. Wipes select
+discrete pixels; matte uses encoded RGB luma. Color math preserves straight
+alpha and hidden RGB; chroma key changes alpha only. Blur uses a finite separable
+Gaussian with clamped edges, rounding after each axis on all four channels.
+With explicit Vulkan selected, a live native output can execute eligible native
+regions on resident GPU textures. Controls resolve once on the JS owner before
+the graph is handed to the native host. Plugins always receive owned CPU bytes.
+A shared node executes once per sample; a GPU result needed by multiple CPU
+nodes is materialized once. Contiguous native regions keep their intermediate
+pixels on the device. A lone native operation immediately followed by a CPU
+consumer stays on CPU; a visible native output can remain on GPU. Native color,
+source and spatial execution additionally requires the GPU effects build switch.
+L9 transitions retain their independent capability.
+
+Before processing a plugin, the implementation validates the complete graph,
+chooses regions, reserves bounded GPU targets and accounts for future uploads.
+Resource pressure, unavailable native ownership and graphs beyond the GPU arena's
+256-node capacity select CPU execution before processing. The existing limit of
+64 operations on any path also applies to CPU graphs; their total node count
+is not limited by the GPU arena. A failure after a plugin propagates without
+evaluating that plugin again. Native GPU rendering performs no full-frame
+download unless a CPU consumer explicitly needs those pixels. GPU texture results
+are copied into the owned logical canvas for presentation, never read from a
+swapchain. A screen used as input freshly composes only its ordinary layers. Broad ordinary
+stacks replay on CPU in ordered batches of at most 256 contributions, carrying
+owned pixels forward without feeding a source again. The existing aggregate
+64 MiB raw-snapshot budget and native image limits still apply.
+
+A successful `render(screen, clock)` publishes an owned full-canvas override.
+Ordinary clear and presentation ticks retain it without a CPU shadow or readback.
+`sample(clock)` evaluates once at the requested clock and returns packed CPU
+pixels; GPU regions synchronize only where that CPU consumer requires them.
+A failed replacement leaves the previous successful override visible. Disposal,
+actual garbage collection, execution unload and successful resize retire the
+owner. Retirement composes the current ordinary layers once from blank, including
+an empty stack. An older owner's disposal cannot clear a newer publication.
+A worker without native GPU ownership evaluates on CPU and hands off owned bytes;
+only the native owner publishes them. A newer publication supersedes older
+pending work. If the already evaluated CPU result cannot be admitted for upload,
+that output uses the existing CPU window presentation path. There is no stateful retry after a GPU submission failure.
+
+The private diagnostic `picture_trace()` reports the last graph's planned and
+executed order, CPU/plugin/GPU counts, and measured graph upload/download counts
+and bytes. It excludes the separate ordinary compositor's presentation of a CPU
+result. On a device observation failure, transfer fields are null instead of
+claiming zero work. Graph preparation and validation failures precede execution;
+the diagnostic is not an installed SDK interface. Its `finalizedOperations`
+counter records actual Picture native-object finalizers; `gc()` requests a full
+collection on the JS owner.
+Plugin-only graphs preserve the original finite double clock range; internal
+nanosecond publication metadata saturates for larger clocks.
+
+This example runs with no plugin dependencies. From the JavaScript directory,
+run `freej --gpu off -c -s 17x9 -j examples/native-picture.js`.
+
+```js
+include("lib/picture.js");
+var source = Picture.native("native:source", [], {width:17, height:9, seed:0xff102030});
+var grade = Picture.native("native:brightness", [source], {amount:0.1});
+var frame = grade.sample({frame:12, cadence:{num:25, den:1}});
+echo(JSON.stringify(frame));
+grade.dispose(); source.dispose();
+```
+
 Start with `doc/editing-guide.md` in Git or `examples/editing-guide.md` in the static archive to run a saved wipe and the corresponding live fader.
 
 Include `lib/picture.js` from the installed JavaScript directory. `Picture.catalog()`

@@ -20,10 +20,10 @@ struct ResourcePool::Slot {
   bool completed=false,released=false,cancel_requested=false;
   bool download_queued=false;
   unsigned pins=0;
-  FrameToken parent;
+  std::vector<FrameToken> parents;
   std::vector<UploadResult> sources;
 };
-struct ResourcePool::Output { std::array<Slot,2> slots; bool detached=false; };
+struct ResourcePool::Output { std::vector<Slot> slots;bool detached=false;explicit Output(unsigned count=2):slots(count){} };
 struct ResourcePool::Presentation {
   SDL_GPUDevice *device;
   SDL_GPUTextureFormat format;
@@ -95,11 +95,11 @@ ResourcePool::Slot *ResourcePool::locate(FrameToken token) {
   return nullptr;
 }
 void ResourcePool::unpin_parent(Slot &slot) {
-  if(auto *parent=locate(slot.parent)) {
+  for(auto token:slot.parents)if(auto *parent=locate(token)) {
     if(!parent->pins)std::terminate();
     --parent->pins;
   }
-  slot.parent={};
+  slot.parents.clear();
 }
 void ResourcePool::poll() {
   if (!DeviceOwner::is_native_thread() || lost_ || encoding_ || !alive_()) return;
@@ -149,9 +149,10 @@ bool ResourcePool::available(std::uint64_t output) {
   for(const auto &slot:it->second->slots)if(slot.state==Slot::idle)return true;
   return false;
 }
-FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned height,bool download,const std::vector<FrozenDraw> &sources,bool scratch) {
+FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned height,bool download,const std::vector<FrozenDraw> &sources,bool scratch,unsigned slots) {
   if (!DeviceOwner::is_native_thread() || lost_ || !alive_()) return {{},"owner-unavailable"};
   if (encoding_) return {{},"encode-reentry"};
+  if(slots<2 || slots>512)return {{},"slot-limit"};
 #ifdef FREEJ_GPU_TESTING
   if(pressure_){--pressure_;return {{},pressure_budget_?"byte-budget":"queue-full"};}
 #endif
@@ -164,7 +165,7 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
   const bool new_output=it==outputs_.end();
   if (new_output) {
     if (outputs_.size()>=16) return {{},"output-limit"};
-    it=outputs_.emplace(output,std::make_unique<Output>()).first;
+    it=outputs_.emplace(output,std::make_unique<Output>(slots)).first;
   }
   OnExit rollback{[&] { if (new_output) {
     for (auto &candidate:it->second->slots) reset(candidate);
@@ -293,11 +294,47 @@ bool ResourcePool::submit_history(FrameToken token,FrameToken previous,const His
     parent=find(previous);
     if(!parent || parent==slot || parent->state!=Slot::submitted || parent->released ||
        parent->width!=slot->width || parent->height!=slot->height)return false;
-    ++parent->pins;slot->parent=previous;
+    slot->parents.push_back(previous);++parent->pins;
   }
   return submit(token,[&](auto *command,auto *target,const auto &sources) {
     encode(command,target,slot->scratch,parent?parent->target:nullptr,sources);
   });
+}
+bool ResourcePool::submit_graph(FrameToken token,const std::vector<GraphTextureInput> &inputs,const CompositeEncode &encode) {
+  if(!DeviceOwner::is_native_thread() || encoding_)return false;
+  auto *slot=find(token);if(!slot || slot->state!=Slot::recording || inputs.size()>3)return false;
+  std::vector<SDL_GPUTexture*> textures;
+  try {
+    for(const auto &input:inputs) {
+      if(input.resident) {
+        auto *parent=find(input.resident);
+        if(!parent || parent==slot || parent->state!=Slot::submitted || parent->released ||
+           parent->width!=slot->width || parent->height!=slot->height) {cancel(token);return false;}
+        slot->parents.push_back(input.resident);++parent->pins;textures.push_back(parent->target);
+      } else {
+        auto image=uploads_.get(input.cpu);
+        if(!image){
+          if(std::string(image.reason)=="submit"){abandon();lost_callback_();}
+          else cancel(token);
+          return false;
+        }
+        textures.push_back(image.texture);slot->sources.push_back(std::move(image));
+      }
+    }
+    return submit(token,[&](auto *command,auto *target,const auto&) {encode(command,target,slot->scratch,textures);});
+  }catch(...){cancel(token);throw;}
+}
+void ResourcePool::trim_graph(std::uint64_t output,unsigned reusable) {
+  if(!DeviceOwner::is_native_thread() || lost_ || encoding_ || !alive_())return;
+  poll();auto it=outputs_.find(output);if(it==outputs_.end())return;
+  for(auto &slot:it->second->slots)if(slot.state==Slot::idle && slot.target) {
+    if(reusable)--reusable;else reset(slot);
+  }
+}
+bool ResourcePool::graph_upload_budget(std::uint64_t bytes,unsigned additions) {
+  if(!DeviceOwner::is_native_thread() || lost_ || encoding_ || !alive_())return false;
+  poll();if(fits(stats_,bytes) && uploads_.capacity(additions))return true;
+  uploads_.evict_idle();return fits(stats_,bytes) && uploads_.capacity(additions);
 }
 bool ResourcePool::release(FrameToken token) {
   if (!DeviceOwner::is_native_thread() || encoding_) return false;
