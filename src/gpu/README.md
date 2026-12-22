@@ -1,5 +1,61 @@
 # Native device lifetime
 
+## Multiple live outputs
+
+Live viewports share a ready native device and its bounded upload cache. Each
+attachment receives a monotonic output identity, independent of the viewport
+address and SDL window pointer. The owner outlives every attached canvas; each
+borrowed window claim is released before its window is destroyed. Detaching or
+selecting a CPU window releases only that output, including an output that never
+admitted a frame. The final owner releases resources and all remaining claims
+before device destruction. Device loss still belongs to the whole device epoch.
+
+Immutable uploads are keyed by source incarnation, generation, layout and device
+epoch. Cloned lease consumers share texture storage, while distinct sources
+with the same generation remain separate. Mutable Layer ownership is unchanged.
+The private native `compose_live_picture` entry accepts an immutable whole-canvas
+lease and uses the same planning, submission and recovery as the viewport hook.
+
+Logical targets remain RGBA8 and are keyed by device epoch, output lifetime and
+logical dimensions. History tokens cannot cross outputs, even at equal size.
+Presentation additionally binds a token's output to one SDL window lifetime.
+No swapchain texture is cached: every present reads that window's current pixel
+dimensions and drawable format, selects a format-compatible pipeline and records
+fresh scaling uniforms. A drawable resize therefore changes only that window's
+presentation, while a logical resize selects a correctly sized independent
+target. Other output history, clip bounds and uniforms remain independent.
+
+The existing byte/source/output limits and fence retirement still apply; cache
+eviction under pressure may require a later re-upload. Sharing does not promise
+unbounded residency. Captures are explicit validation downloads, separate from
+display-only work. Software Vulkan coverage establishes pixel behavior only.
+
+When multiple GPU outputs share the device, a full output ring skips that
+output's composition and presentation before CPU history materialization. The
+latest frozen input and pending clear/resize survive until admission resumes;
+its old committed serial, frame ID and presentation fence stay unchanged.
+Other outputs still compose and present, while Context advances controllers,
+the show callback and queued audio once per tick. The single-output pressure
+policy remains unchanged.
+
+An explicit CPU snapshot or mutable observation during a skipped tick resolves
+that tick from its frozen inputs using the existing CPU fallback. A no-clear
+consumer may explicitly materialize prior GPU history; clear/resize requires no
+old history. This does not reevaluate a producer or advance the show. CPU demand
+is distinct from a display-only skip.
+
+FreeJ polls ring capacity and uses `SDL_AcquireGPUSwapchainTexture`, deferring
+when it returns a null texture or the window is minimized or has zero size.
+Pinned SDL 3.4.20 Vulkan still passes an unlimited image-acquisition timeout on
+this path. Its default VSYNC mode may wait on vblank, and window release or
+swapchain recreation can also wait internally. FreeJ preserves that mode and
+the required release protocol; it does not promise a driver latency bound.
+MAILBOX/IMMEDIATE are optional modes, change presentation/tearing behavior and
+offer no general wait guarantee. Test-only per-output holds delay publication
+of real fence completions, not the driver's execution; detach ends the injected
+hold while actual fences continue gating resource retirement. Hardware stall
+behavior remains unqualified.
+
 ## Live observations
 
 The private executable runtime registers one versioned callback table before
@@ -51,8 +107,8 @@ result is uploaded once for presentation, preserving Picture and no-clear
 history. Mutable surface consumers retain their conservative CPU route.
 
 Queue and byte pressure select CPU before recording instead of becoming forced
-driver errors. If the CPU result cannot be uploaded under the bound, the owner
-retires and releases its window claim before the same window uses a surface.
+driver errors. If the CPU result cannot be uploaded under the bound, that output
+releases its window claim before the same window uses a surface.
 Auto device failures similarly retain usable committed pixels, or apply the L6
 single warned complete-loss reset when no CPU snapshot survives. A failure after
 successful submission recovers that committed frame rather than blending it a

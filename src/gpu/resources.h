@@ -3,6 +3,7 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <set>
 
 namespace freej_gpu {
 struct FrameToken {
@@ -31,6 +32,8 @@ public:
   bool materialize(FrameToken,std::vector<unsigned char>&); // Explicit CPU consumer, may wait.
   enum class Present { failed, deferred, submitted };
   Present present(FrameToken,SDL_Window*);
+  bool bind_window(std::uint64_t output,SDL_Window*);
+  bool available(std::uint64_t output); // Poll only; never materialize or wait.
   void detach(std::uint64_t output);
   void poll();
   bool drain();
@@ -49,6 +52,9 @@ public:
   void throw_present_for_test() { throw_present_=true; }
   void throw_read_for_test() { throw_read_=true; }
   bool held_for_test() const { return hold_; }
+  void hold_output_for_test(std::uint64_t output,bool value) {
+    if(value)held_outputs_.insert(output);else held_outputs_.erase(output);
+  }
 #endif
 private:
   struct Slot;
@@ -68,10 +74,13 @@ private:
   UploadCounters upload_counters_;
   UploadCache uploads_;
   std::map<std::uint64_t,std::unique_ptr<Output>> outputs_;
+  struct WindowBinding { SDL_Window *window; SDL_WindowID lifetime; };
+  std::map<std::uint64_t,WindowBinding> windows_;
   bool lost_=false,encoding_=false,destroying_=false;
 #ifdef FREEJ_GPU_TESTING
   int defer_present_=0;
   bool hold_=false;
+  std::set<std::uint64_t> held_outputs_;
   int fail_after_=-1;
   bool fail_submit_=false,fail_wait_=false;
   unsigned abort_submits_=0;

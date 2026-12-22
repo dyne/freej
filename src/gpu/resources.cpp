@@ -110,8 +110,9 @@ void ResourcePool::poll() {
     if(slot.fence && !slot.completed) {
       const bool signalled=SDL_QueryGPUFence(device_,slot.fence);++stats_.completion_queries;
 #ifdef FREEJ_GPU_TESTING
-      if(signalled && hold_)++stats_.held_signals;
-      if(signalled && !hold_)slot.completed=true;
+      const bool held=hold_ || held_outputs_.contains(id);
+      if(signalled && held)++stats_.held_signals;
+      if(signalled && !held)slot.completed=true;
 #else
       if(signalled)slot.completed=true;
 #endif
@@ -139,6 +140,14 @@ bool ResourcePool::allowed_allocation() {
   if (fail_after_>0) --fail_after_;
 #endif
   return true;
+}
+bool ResourcePool::available(std::uint64_t output) {
+  if(!DeviceOwner::is_native_thread() || lost_ || encoding_ || !alive_())return false;
+  poll();auto it=outputs_.find(output);
+  if(it==outputs_.end())return true;
+  if(it->second->detached)return false;
+  for(const auto &slot:it->second->slots)if(slot.state==Slot::idle)return true;
+  return false;
 }
 FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned height,bool download,const std::vector<FrozenDraw> &sources,bool scratch) {
   if (!DeviceOwner::is_native_thread() || lost_ || !alive_()) return {{},"owner-unavailable"};
@@ -280,6 +289,7 @@ bool ResourcePool::submit_history(FrameToken token,FrameToken previous,const His
   auto *slot=find(token);if(!slot || slot->state!=Slot::recording)return false;
   Slot *parent=nullptr;
   if(previous) {
+    if(previous.output!=token.output)return false;
     parent=find(previous);
     if(!parent || parent==slot || parent->state!=Slot::submitted || parent->released ||
        parent->width!=slot->width || parent->height!=slot->height)return false;
@@ -296,6 +306,9 @@ bool ResourcePool::release(FrameToken token) {
 }
 ResourcePool::Present ResourcePool::present(FrameToken token,SDL_Window *window) {
   if(!DeviceOwner::is_native_thread() || encoding_)return Present::failed;
+  const auto window_binding=windows_.find(token.output);
+  if(window_binding==windows_.end() || window_binding->second.window!=window ||
+     window_binding->second.lifetime!=SDL_GetWindowID(window))return Present::failed;
   auto *slot=find(token);
   if(!slot || slot->state!=Slot::submitted || slot->released)return Present::failed;
   if(slot->width>8192 || slot->height>8192)return Present::failed;
@@ -418,8 +431,19 @@ bool ResourcePool::materialize(FrameToken token,std::vector<unsigned char> &byte
 #endif
   slot->completed=true;poll();return read(token,bytes);
 }
+bool ResourcePool::bind_window(std::uint64_t output,SDL_Window *window) {
+  if(!DeviceOwner::is_native_thread() || lost_ || !alive_() || !output || !window)return false;
+  for(const auto &[id,bound]:windows_)if(bound.window==window && id!=output)return false;
+  const auto lifetime=SDL_GetWindowID(window);if(!lifetime)return false;
+  const auto [it,inserted]=windows_.emplace(output,WindowBinding{window,lifetime});
+  return inserted || (it->second.window==window && it->second.lifetime==lifetime);
+}
 void ResourcePool::detach(std::uint64_t output) {
   if (!DeviceOwner::is_native_thread() || lost_ || !alive_()) return;
+  windows_.erase(output);
+#ifdef FREEJ_GPU_TESTING
+  held_outputs_.erase(output); // Detach ends the injected delay; real fences still gate retirement.
+#endif
   auto it=outputs_.find(output);if (it==outputs_.end()) return;
   it->second->detached=true;
   for (auto &slot:it->second->slots) {
