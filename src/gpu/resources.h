@@ -33,6 +33,7 @@ public:
   bool submit_history(FrameToken,FrameToken previous,const HistoryEncode&);
   bool cancel(FrameToken);
   bool release(FrameToken);
+  bool retain_admission(FrameToken,std::shared_ptr<const void>);
   bool read(FrameToken,std::vector<unsigned char>&);
   bool materialize(FrameToken,std::vector<unsigned char>&); // Explicit CPU consumer, may wait.
   enum class Present { failed, deferred, submitted };
