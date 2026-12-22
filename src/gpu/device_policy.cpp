@@ -60,6 +60,7 @@ std::string describe(Mode mode, bool compiled, const Observation &observation,
         " used=cpu reason=" + decision.reason +
         " loader=" + (observation.loader_loaded ? "loaded" : "unverified") +
         " hardware-required=" + (observation.hardware_required ? "yes" : "no") +
+        " video=" + (observation.video_driver.empty()?"unknown":observation.video_driver) +
         " generation=" + std::to_string(observation.generation) +
         " adapter-source=" + (observation.adapter == Adapter::software ? "known-driver" :
             observation.adapter == Adapter::hardware && observation.hardware_required ? "sdl-hardware-filter" : "unknown") +

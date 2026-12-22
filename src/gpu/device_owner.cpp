@@ -52,7 +52,7 @@ void DeviceOwner::close_native() noexcept {
     if (active_) return;
     resources_.reset(); // Fences/resources retire before their SDL device.
     if (claimed_) { SDL_ReleaseWindowFromGPUDevice(device_,window_); claimed_=false; }
-    if (window_) { SDL_DestroyWindow(window_); window_=nullptr; }
+    if (window_) { if(owns_window_)SDL_DestroyWindow(window_); window_=nullptr;owns_window_=false; }
     if (device_) { SDL_DestroyGPUDevice(device_); device_=nullptr; }
     if (video_) { SDL_QuitSubSystem(SDL_INIT_VIDEO); video_=false; }
     if (loader_) { SDL_UnloadObject(loader_); loader_=nullptr; }
@@ -121,6 +121,7 @@ Observation DeviceOwner::start(Mode mode) {
     if (!SDL_LoadFunction(loader_,"vkGetInstanceProcAddr")) return reject("loader-entrypoint",ProbeState::missing_loader);
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return reject("video-init",ProbeState::no_device);
     video_=true;
+    if(const char *driver=SDL_GetCurrentVideoDriver())observation.video_driver=driver;
     props_=SDL_CreateProperties();
     if (!props_) return reject("create-properties",ProbeState::failed);
     observation.hardware_required=mode==Mode::automatic;
@@ -132,6 +133,8 @@ Observation DeviceOwner::start(Mode mode) {
         return reject("set-properties",ProbeState::failed);
     device_=SDL_CreateGPUDeviceWithProperties(props_);
     if (!device_) return reject("device-create",ProbeState::no_device);
+    observation.driver=detail(SDL_GetGPUDeviceDriver(device_));
+    if(observation.driver!="vulkan")return reject("wrong-driver",ProbeState::failed);
     generation_=next_generation.fetch_add(1);
     observation.generation=generation_;
     state_=DeviceState::ready;
@@ -155,6 +158,7 @@ bool DeviceOwner::claim_window(std::uint64_t generation,int width,int height) {
     const bool admitted=operate(generation,[&](SDL_GPUDevice *device) {
         if (window_) return;
         window_=SDL_CreateWindow("FreeJ GPU validation",width,height,SDL_WINDOW_HIDDEN);
+        owns_window_=true;
         if (!window_) { failure_stage_="window-create"; fail(); return; }
 #ifdef FREEJ_GPU_TESTING
         if (fail_claim_) SDL_SetError("injected window claim failure");
@@ -165,6 +169,14 @@ bool DeviceOwner::claim_window(std::uint64_t generation,int width,int height) {
         claimed=true;
     });
     return admitted && claimed;
+}
+bool DeviceOwner::claim_borrowed(std::uint64_t generation,SDL_Window *window) {
+    bool result=false;
+    operate(generation,[&](auto *device) {
+        if(window_ || !window)return;
+        if(SDL_ClaimWindowForGPUDevice(device,window)){window_=window;claimed_=true;owns_window_=false;result=true;}
+    });
+    return result;
 }
 #ifdef FREEJ_GPU_TESTING
 void DeviceOwner::cancel_dispatch_for_test(bool value) { cancel_dispatch=value; }

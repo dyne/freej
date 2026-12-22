@@ -37,6 +37,10 @@ using FrameLease = std::shared_ptr<const Frame>;
 class FrameStore {
 public:
   FrameStore();
+#if defined(__GNUC__)
+  __attribute__((visibility("hidden")))
+#endif
+  ~FrameStore()=default;
   FrameStore(const FrameStore &) = delete;
   FrameStore &operator=(const FrameStore &) = delete;
   std::shared_ptr<Frame> prepare(const void *pixels, FrameLayout layout);
@@ -45,10 +49,12 @@ public:
   void clear();
 
 private:
+  friend struct FrameAccess;
   std::shared_ptr<Frame> current_;
   std::shared_ptr<Frame> reusable_;
   std::uint64_t generation_ = 0;
   const std::uint64_t incarnation_;
+  std::uint64_t observed_incarnation_=0,observed_generation_=0;
 };
 
 struct FramePlacement {

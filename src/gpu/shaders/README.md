@@ -14,6 +14,14 @@ are needed by an installed executable.
 | solid.frag | RGBA output at 0 | set 3 binding 0 Solid | 0 samplers, 1 uniform buffer |
 | placement.frag | UV input at 0 (unused); RGBA output at 0 | set 2 bindings 0 source and 1 previous sampler2D, set 3 binding 0 Placement | 2 samplers, 1 uniform buffer |
 | placement.vert | procedural six-vertex quad, no vertex buffers; UV output at 0 | set 1 binding 0 Transform | 0 samplers, 1 uniform buffer |
+| present.frag | RGBA output at 0 | set 2 binding 0 canvas sampler2D, set 3 binding 0 Scale | 1 sampler, 1 uniform buffer |
+
+Presentation uses the procedural placement vertex shader and a 16-byte ivec4
+uniform. Its first two values are floor(source extent × 65536 / acquired
+drawable extent). It samples with texelFetch at (step/2 + pixel × step) >> 16,
+matching the pinned SDL nearest surface scale, including truncated steps at
+odd ratios. The pipeline uses the actual swapchain format with blending
+disabled. The logical target remains straight RGBA; alpha is not applied twice.
 
 Vertex input stride is 16 bytes: position at offset 0, UV at offset 8, both
 `SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2`. The quad shader transforms input position

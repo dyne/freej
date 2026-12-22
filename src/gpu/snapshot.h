@@ -5,8 +5,12 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <SDL3/SDL_rect.h>
+#include <SDL3/SDL_surface.h>
 
 class ViewPort;
+class Parameter;
+template<class T> class Linklist;
 
 namespace freej_gpu {
 
@@ -26,11 +30,15 @@ struct FrozenParameter {
   int type = 0;
   float multiplier = 1;
   std::vector<unsigned char> value;
+  std::vector<unsigned char> minimum,maximum;
 };
 
 struct FrozenDraw {
   ImageKey image;
   freej_engine::FrameLease frame;
+  freej_engine::FrameLease cpu_frame;
+  void (*cpu_fun)(void*,void*,int,Linklist<Parameter>*)=nullptr;
+  const char *(*cpu_sdl_fun)(void*,SDL_Rect*,SDL_Surface*,SDL_Rect*,Geometry*,Linklist<Parameter>*)=nullptr;
   Geometry geometry, transformed_geometry;
   freej_engine::FramePlacement placement;
   bool hidden = false, antialias = false, zooming = false, rotating = false;
@@ -48,6 +56,6 @@ struct FrozenDraw {
 
 // Freeze only: no dispatch, driver calls, surface locks, or source advancement.
 // The returned values own everything they need, including parameter bytes.
-std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch);
+std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch,bool cpu_snapshot=false);
 
 }

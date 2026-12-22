@@ -23,8 +23,9 @@ FramePlacement FrameAccess::placement(const Blitter &blitter) {
 
 namespace freej_gpu {
 
-std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch) {
+std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch,bool cpu_snapshot) {
   std::vector<FrozenDraw> result;
+  std::uint64_t cpu_copy_bytes=0;
   std::lock_guard<Linklist<Layer>> list_lock(viewport.layers);
   for (auto *layer = viewport.layers.end(); layer; layer = static_cast<Layer *>(layer->prev)) {
     std::lock_guard<Layer> layer_lock(*layer);
@@ -42,6 +43,15 @@ std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch) {
     draw.background = layer->bgcolor;
     if (layer->blitter) draw.placement = freej_engine::FrameAccess::placement(*layer->blitter);
     if (auto *blit = layer->current_blit) {
+      draw.cpu_fun=blit->fun;draw.cpu_sdl_fun=blit->sdl_fun;
+      if(cpu_snapshot && (std::string(blit->name)=="SDL" || std::string(blit->name)=="ALPHA" || std::string(blit->name)=="SRCALPHA")) {
+        static Blitter builtins;
+        static const bool initialized=[] {setup_linear_blits(&builtins);setup_sdl_blits(&builtins);return true;}();
+        (void)initialized;
+        auto *known=static_cast<Blit*>(builtins.blitlist.search(blit->name));
+        if(!known || known->type!=blit->type || known->fun!=blit->fun || known->sdl_fun!=blit->sdl_fun)
+          draw.cpu_reason="custom-blit";
+      }
       draw.blit_name = blit->name;
       draw.blit_type = blit->type;
       draw.blit_value = blit->value;
@@ -68,6 +78,8 @@ std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch) {
         if (param->value && param->value_size) {
           const auto *bytes = static_cast<const unsigned char *>(param->value);
           frozen.value.assign(bytes, bytes + param->value_size);
+          if(param->min_value){auto *p=static_cast<const unsigned char*>(param->min_value);frozen.minimum.assign(p,p+param->value_size);}
+          if(param->max_value){auto *p=static_cast<const unsigned char*>(param->max_value);frozen.maximum.assign(p,p+param->value_size);}
         }
         draw.parameters.push_back(std::move(frozen));
       }
@@ -88,6 +100,24 @@ std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch) {
       else {
         draw.frame = frame;
         draw.image = {frame->source_incarnation, epoch, frame->generation, layout};
+      }
+    }
+    if(cpu_snapshot) {
+      draw.cpu_frame=draw.frame;
+      const auto address=reinterpret_cast<std::uintptr_t>(layer->buffer);
+      const auto frame_begin=frame?reinterpret_cast<std::uintptr_t>(frame->pixels.data()):0;
+      const auto frame_end=frame_begin+(frame?frame->pixels.size()*sizeof(std::uint32_t):0);
+      const bool within_publication=frame && address>=frame_begin && address<frame_end;
+      if(!draw.cpu_frame && !within_publication && layer->geo.bpp==32 && layer->geo.w && layer->geo.h &&
+         std::uint64_t(layer->geo.w)*layer->geo.h*4<=64*1024*1024 &&
+         std::uint64_t(layer->geo.bytewidth)*layer->geo.h<=64*1024*1024 &&
+         std::uint64_t(layer->geo.w)*layer->geo.h*4<=64*1024*1024-cpu_copy_bytes &&
+         layer->geo.bytewidth>=layer->geo.w*4) {
+        freej_engine::FrameStore owned;
+        owned.publish(owned.prepare(layer->buffer,
+            {layer->geo.w,layer->geo.h,layer->geo.bytewidth,freej_engine::FrameFormat::rgba32}));
+        draw.cpu_frame=owned.acquire();
+        if(draw.cpu_frame)cpu_copy_bytes+=draw.cpu_frame->pixels.size()*sizeof(std::uint32_t);
       }
     }
     result.push_back(std::move(draw));

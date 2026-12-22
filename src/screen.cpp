@@ -28,6 +28,7 @@
 #endif
 #include <ringbuffer.h>
 #include "engine/frame_storage.h"
+#include "engine/live_viewport.h"
 #include "engine/surface_lock.h"
 #include "engine/composition_tick.h"
 #include <cstring>
@@ -278,6 +279,7 @@ void ViewPort::remove_encoder(VideoEncoder *encoder) {
   encoder->rem();
   encoder->stop();
   delete encoder;
+  if(!encoders.len()){frames_->clear();capture_active_=false;}
 }
 
 bool ViewPort::add_encoder(VideoEncoder *enc) {
@@ -317,23 +319,22 @@ bool ViewPort::add_encoder(VideoEncoder *enc) {
 
 #ifdef WITH_GD
 void ViewPort::save_frame(char *file) {
-  FILE *fp;
-  gdImagePtr im;
-  int *src;
-  int x,y;
-
-  im = gdImageCreateTrueColor(geo.w, geo.h);
-  src = (int*)coords(0,0);
-  for(y=0; y < geo.h; y++) {
-    for (x=0; x < geo.w; x++) {
-      gdImageSetPixel(im, x, y, src[x] & 0x00FFFFFF);
-      //im->tpixels[y][x] = src[x] & 0x00FFFFFF;
+  freej_engine::LiveSnapshotV1 snapshot;
+  const bool live=freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::snapshot,&snapshot);
+  if(live && !snapshot.frame){error("No current GPU frame to save");return;}
+  const auto *src=live?snapshot.frame->pixels.data():static_cast<const uint32_t*>(coords(0,0));
+  if(!src){error("No current frame to save");return;}
+  std::unique_ptr<gdImage,decltype(&gdImageDestroy)> im(gdImageCreateTrueColor(geo.w,geo.h),gdImageDestroy);
+  if(!im){error("Could not allocate screenshot");return;}
+  for(unsigned y=0;y<geo.h;++y) {
+    for(unsigned x=0;x<geo.w;++x) {
+      gdImageSetPixel(im.get(),x,y,src[x]&0x00ffffff);
     }
     src += geo.w;
   }
-  fp = fopen(file, "wb");
-  gdImagePng(im,fp);
-  fclose(fp);
+  std::unique_ptr<FILE,decltype(&fclose)> fp(fopen(file,"wb"),fclose);
+  if(!fp){error("Could not open screenshot: %s",strerror(errno));return;}
+  gdImagePng(im.get(),fp.get());
 }
 #endif
 
@@ -341,6 +342,26 @@ void ViewPort::save_frame(char *file) {
 void ViewPort::blit_layers() { blit_layers(true); }
 
 void ViewPort::blit_layers(bool picture) {
+  if(freej_engine::live_viewport_attached(*this)) {
+    freej_engine::LiveComposeV1 input;
+    input.timestamp=std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch());
+    {
+      std::lock_guard<std::mutex> sample_lock(picture_mutex_);
+      if(picture_owner_ && picture_lifetime_.expired()){picture_pixels_.clear();picture_owner_=nullptr;}
+      if(picture && !picture_pixels_.empty() && picture_width_==geo.w && picture_height_==geo.h) {
+        freej_engine::FrameStore store;
+        store.publish(store.prepare(picture_pixels_.data(),
+            {geo.w,geo.h,std::size_t(geo.w)*4,freej_engine::FrameFormat::rgba32}));
+        input.picture=store.acquire();
+      }
+    }
+    if(freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::compose,&input)) {
+      picture_presented_=bool(input.picture);return;
+    }
+  }
+  {
+  freej_engine::LiveCpuAccess cpu_access(*this);
   std::lock_guard<Linklist<Layer>> list_lock(layers);
   std::lock_guard<std::mutex> sample_lock(picture_mutex_);
   if (picture_owner_ && picture_lifetime_.expired()) {
@@ -379,6 +400,8 @@ void ViewPort::blit_layers(bool picture) {
       picture_presented_ = true;
     }
   }
+  }
+  freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::composed);
 }
 
 bool ViewPort::picture_frame(std::vector<uint32_t> pixels, unsigned width, unsigned height,

@@ -102,17 +102,26 @@ int main(int argc, char **argv) {
       auto next = freeze_layers(screen, 17);
       require(next[0].cpu_reason == "buffer-lease-mismatch" && !next[0].frame &&
           !next[0].image.incarnation, "borrowed buffer admitted");
+      auto copied=freeze_layers(screen,17,true);
+      require(!copied[0].frame && copied[0].cpu_frame &&
+          copied[0].cpu_frame->pixels.front()==first->input.front(),"owned CPU-only source snapshot");
       first->buffer = saved;
       first->geo.bytewidth += 4;
       require(freeze_layers(screen, 17)[0].cpu_reason == "buffer-lease-mismatch", "stride mismatch admitted");
+      require(!freeze_layers(screen,17,true)[0].cpu_frame,"invalid publication stride was reread");
       first->geo.bytewidth -= 4;
       ++first->geo.w;
       require(freeze_layers(screen, 17)[0].cpu_reason == "buffer-lease-mismatch", "size mismatch admitted");
+      require(!freeze_layers(screen,17,true)[0].cpu_frame,"invalid publication extent was reread");
       --first->geo.w;
+      first->buffer=static_cast<std::uint32_t*>(saved)+1;
+      require(!freeze_layers(screen,17,true)[0].cpu_frame,"interior publication pointer was reread");
+      first->buffer=saved;
       first->invalidate();
       first->buffer = first->input.data();
       auto missing = freeze_layers(screen, 17);
       require(missing[0].cpu_reason == "missing-lease" && !missing[0].frame, "missing lease admitted");
+      require(freeze_layers(screen,17,true)[0].cpu_frame!=nullptr,"missing lease CPU snapshot unavailable");
       first->active = false;
       require(freeze_layers(screen, 17).empty(), "inactive source captured");
       first->active = true;

@@ -1,16 +1,38 @@
 #include "frame_storage.h"
 #include "surface_lock.h"
+#include "live_viewport.h"
 
 #include <cstring>
 #include <limits>
 #include <utility>
 #include <atomic>
 #include <stdexcept>
+#include <mutex>
 
 #include <layer.h>
 #include <screen.h>
 
 namespace freej_engine {
+
+namespace { std::atomic<const LiveViewportHooksV1*> live_hooks{nullptr}; }
+namespace { std::mutex live_mutex;std::vector<LiveCpuEntry> live_screens; }
+void register_live_viewport_v1(const LiveViewportHooksV1 *hooks) {
+  const LiveViewportHooksV1 *expected=nullptr;
+  if (!live_hooks.compare_exchange_strong(expected,hooks) && expected!=hooks)
+    throw std::logic_error("live viewport hooks cannot be replaced");
+}
+const LiveViewportHooksV1 *live_viewport_hooks() { return live_hooks.load(); }
+bool live_viewport_attached(const ViewPort &screen) {
+  if(!live_hooks.load())return false;
+  std::lock_guard lock(live_mutex);
+  return std::find_if(live_screens.begin(),live_screens.end(),[&](auto entry){return entry.screen==&screen;})!=live_screens.end();
+}
+void mark_live_viewport(const ViewPort &screen,bool attached) {
+  std::lock_guard lock(live_mutex);
+  auto it=std::find_if(live_screens.begin(),live_screens.end(),[&](auto entry){return entry.screen==&screen;});
+  if(attached){if(it==live_screens.end())live_screens.push_back({&screen});}
+  else if(it!=live_screens.end())live_screens.erase(it);
+}
 
 namespace {
 std::uint64_t next_incarnation() {
@@ -51,6 +73,7 @@ std::shared_ptr<Frame> FrameStore::prepare(const void *pixels, FrameLayout layou
 }
 
 void FrameStore::publish(std::shared_ptr<Frame> frame) {
+  observed_incarnation_=observed_generation_=0;
   if (frame) {
     frame->source_incarnation = incarnation_;
     frame->generation = ++generation_;
@@ -85,6 +108,25 @@ void FrameAccess::capture(ViewPort &viewport, bool force) {
       viewport.frames_->clear();
       viewport.capture_active_ = false;
     }
+    return;
+  }
+  LiveSnapshotV1 snapshot;
+  if(live_viewport(viewport,LiveViewportOp::snapshot,&snapshot)) {
+    if(!snapshot.frame) {viewport.frames_->clear();viewport.capture_active_=false;return;}
+    const auto &source=*snapshot.frame;
+    if(viewport.frames_->observed_incarnation_==source.source_incarnation &&
+       viewport.frames_->observed_generation_==source.generation)
+      return;
+    const auto format=viewport.get_pixel_format()==ViewPort::BGRA32?FrameFormat::bgra32:
+        viewport.get_pixel_format()==ViewPort::ARGB32?FrameFormat::argb32:FrameFormat::rgba32;
+    auto frame=std::make_shared<Frame>(source);
+    frame->layout.format=format;
+    frame->generation=++viewport.frames_->generation_;
+    frame->source_incarnation=viewport.frames_->incarnation_;
+    viewport.frames_->reusable_=std::atomic_exchange(&viewport.frames_->current_,std::move(frame));
+    viewport.frames_->observed_incarnation_=source.source_incarnation;
+    viewport.frames_->observed_generation_=source.generation;
+    viewport.capture_active_=true;
     return;
   }
   const SurfaceLock display(viewport);
