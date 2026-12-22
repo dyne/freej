@@ -4,11 +4,27 @@
 #include <cstring>
 #include <limits>
 #include <utility>
+#include <atomic>
+#include <stdexcept>
 
 #include <layer.h>
 #include <screen.h>
 
 namespace freej_engine {
+
+namespace {
+std::uint64_t next_incarnation() {
+  static std::atomic<std::uint64_t> next{0};
+  auto value = next.load();
+  do {
+    if (value == std::numeric_limits<std::uint64_t>::max())
+      throw std::overflow_error("frame source incarnation exhausted");
+  } while (!next.compare_exchange_weak(value, value + 1));
+  return value + 1;
+}
+}
+
+FrameStore::FrameStore() : incarnation_(next_incarnation()) {}
 
 std::shared_ptr<Frame> FrameStore::prepare(const void *pixels, FrameLayout layout) {
   constexpr std::size_t pixel_bytes = sizeof(std::uint32_t);
@@ -36,6 +52,7 @@ std::shared_ptr<Frame> FrameStore::prepare(const void *pixels, FrameLayout layou
 
 void FrameStore::publish(std::shared_ptr<Frame> frame) {
   if (frame) {
+    frame->source_incarnation = incarnation_;
     frame->generation = ++generation_;
     frame->timestamp = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch());

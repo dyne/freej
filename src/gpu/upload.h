@@ -1,0 +1,73 @@
+#pragma once
+
+#include "snapshot.h"
+#include "cpu_replay.h"
+#include "resource_budget.h"
+#include <SDL3/SDL.h>
+#include <memory>
+#include <vector>
+
+namespace freej_gpu {
+
+// Explicit byte encodings. native_argb_word is the historical layer convention,
+// independent of host endianness and the misleading historical rgba32 tag.
+enum class PixelEncoding { native_argb_word, rgba_bytes, bgra_bytes, argb_bytes };
+
+struct PixelRows {
+  // Extent begins at data; first_row is a byte offset to logical top-left.
+  // A negative byte stride walks toward lower addresses, within this extent.
+  const void *data = nullptr;
+  std::size_t size = 0, first_row = 0;
+  std::int64_t stride = 0;
+  PixelEncoding encoding = PixelEncoding::native_argb_word;
+};
+
+struct UploadCounters {
+  CpuReplay::Counter upload_record;
+  std::uint64_t upload_bytes = 0, cache_hits = 0;
+  std::uint64_t texture_allocations = 0, transfer_allocations = 0;
+};
+
+struct UploadResult {
+  SDL_GPUTexture *texture = nullptr; // Borrowed from cache, never a layer pointer.
+  const char *reason = "none";
+  std::shared_ptr<void> lifetime; // Pins an image through all frame consumers.
+  explicit operator bool() const { return texture != nullptr; }
+};
+
+// Native-only, inside one DeviceOwner::operate callback. Input bytes are borrowed
+// only during get(); the immutable image key promises identical logical pixels.
+// It also promises one encoding: rgba32 permits native words or explicit RGBA
+// bytes (fixed per key); bgra32/argb32 require their explicit byte encodings.
+// A conflicting encoding for a cached key is rejected rather than reinterpreted.
+// Every new image gets distinct storage; no in-flight transfer/texture is mapped
+// or overwritten. The caller must drain its own draw/download commands before
+// destroying this cache. Lifetime tokens must be released before its owner.
+// ResourcePool supplies the managed budget and pins images across operations;
+// only its completed, consumer-free entries may recycle physical storage.
+class UploadCache final {
+public:
+  UploadCache(SDL_GPUDevice *device, std::uint64_t epoch, UploadCounters &counters,
+              ResourceStats *budget = nullptr);
+  ~UploadCache();
+  UploadCache(const UploadCache &) = delete;
+  UploadCache &operator=(const UploadCache &) = delete;
+  UploadResult get(const ImageKey &key, PixelRows rows);
+  UploadResult get(const FrozenDraw &draw);
+  bool drain(); // Wait on actual upload fences at the operation boundary only.
+  void poll();
+  void abandon();
+  void evict_idle(const std::vector<FrozenDraw> &preserve = {});
+  UploadResult lookup(const FrozenDraw &draw);
+  struct Estimate { std::uint64_t bytes = 0; const char *reason = "none"; };
+  Estimate estimate(const std::vector<FrozenDraw> &draws);
+private:
+  struct Entry;
+  SDL_GPUDevice *device_;
+  std::uint64_t epoch_;
+  UploadCounters &counters_;
+  ResourceStats *budget_;
+  std::vector<std::shared_ptr<Entry>> entries_;
+};
+
+}

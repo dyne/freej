@@ -1,0 +1,97 @@
+#include "snapshot.h"
+#include <blitter.h>
+#include <layer.h>
+#include <screen.h>
+#include <limits>
+#include <mutex>
+
+namespace freej_engine {
+FramePlacement FrameAccess::placement(const Blitter &blitter) {
+  FramePlacement result;
+  result.enabled = bool(blitter.placement_);
+  if (blitter.placement_) {
+    result.x = blitter.placement_->x;
+    result.y = blitter.placement_->y;
+    result.width = blitter.placement_->w;
+    result.height = blitter.placement_->h;
+  }
+  result.fit = static_cast<int>(blitter.fit_);
+  result.opacity = blitter.opacity_;
+  return result;
+}
+}
+
+namespace freej_gpu {
+
+std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch) {
+  std::vector<FrozenDraw> result;
+  std::lock_guard<Linklist<Layer>> list_lock(viewport.layers);
+  for (auto *layer = viewport.layers.end(); layer; layer = static_cast<Layer *>(layer->prev)) {
+    std::lock_guard<Layer> layer_lock(*layer);
+    if (!layer->active || !layer->opened || !layer->buffer) continue;
+    FrozenDraw draw;
+    draw.geometry = layer->geo;
+    draw.transformed_geometry = layer->geo_rotozoom;
+    draw.hidden = layer->hidden;
+    draw.antialias = layer->antialias;
+    draw.zooming = layer->zooming;
+    draw.rotating = layer->rotating;
+    draw.angle = layer->rotate;
+    draw.zoom_x = layer->zoom_x;
+    draw.zoom_y = layer->zoom_y;
+    draw.background = layer->bgcolor;
+    if (layer->blitter) draw.placement = freej_engine::FrameAccess::placement(*layer->blitter);
+    if (auto *blit = layer->current_blit) {
+      draw.blit_name = blit->name;
+      draw.blit_type = blit->type;
+      draw.blit_value = blit->value;
+      draw.screen_stride = blit->scr_stride;
+      draw.screen_offset = blit->scr_offset;
+      draw.layer_bytepitch = blit->lay_bytepitch;
+      draw.layer_stride = blit->lay_stride;
+      draw.layer_height = blit->lay_height;
+      draw.layer_offset = blit->lay_offset;
+      draw.source_rect[0] = blit->sdl_rect.x;
+      draw.source_rect[1] = blit->sdl_rect.y;
+      draw.source_rect[2] = blit->sdl_rect.w;
+      draw.source_rect[3] = blit->sdl_rect.h;
+      draw.destination_rect[0] = blit->sdl_destination.x;
+      draw.destination_rect[1] = blit->sdl_destination.y;
+      draw.destination_rect[2] = blit->sdl_destination.w;
+      draw.destination_rect[3] = blit->sdl_destination.h;
+      std::lock_guard<Linklist<Parameter>> parameters_lock(blit->parameters);
+      for (auto *param = blit->parameters.begin(); param; param = static_cast<Parameter *>(param->next)) {
+        FrozenParameter frozen;
+        frozen.name = param->name;
+        frozen.type = param->type;
+        frozen.multiplier = param->multiplier;
+        if (param->value && param->value_size) {
+          const auto *bytes = static_cast<const unsigned char *>(param->value);
+          frozen.value.assign(bytes, bytes + param->value_size);
+        }
+        draw.parameters.push_back(std::move(frozen));
+      }
+    } else draw.cpu_reason = "missing-blit";
+    const auto frame = freej_engine::FrameAccess::layer(*layer);
+    if (!frame) draw.cpu_reason = "missing-lease";
+    else {
+      const auto &layout = frame->layout;
+      const bool valid = layout.width && layout.height && frame->source_incarnation &&
+          layout.width <= std::numeric_limits<std::size_t>::max() / 4 &&
+          layout.stride_bytes == std::size_t(layout.width) * 4 &&
+          layout.width <= std::numeric_limits<std::size_t>::max() / layout.height &&
+          frame->pixels.size() == std::size_t(layout.width) * layout.height;
+      if (!valid || layer->buffer != frame->pixels.data() || layer->geo.bpp != 32 ||
+          layer->geo.w != layout.width || layer->geo.h != layout.height ||
+          layer->geo.bytewidth != layout.stride_bytes)
+        draw.cpu_reason = "buffer-lease-mismatch";
+      else {
+        draw.frame = frame;
+        draw.image = {frame->source_incarnation, epoch, frame->generation, layout};
+      }
+    }
+    result.push_back(std::move(draw));
+  }
+  return result;
+}
+}
