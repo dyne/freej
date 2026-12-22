@@ -17,7 +17,7 @@ add_test(NAME gpu-probe COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_
 set_tests_properties(gpu-probe PROPERTIES TIMEOUT 60)
 if(FREEJ_GPU_VULKAN_RESOLVED)
     add_executable(gpu-offscreen-driver gpu/offscreen.cpp "${PROJECT_SOURCE_DIR}/src/gpu/device_probe.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp"
-        "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
+        "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp")
     target_compile_definitions(gpu-offscreen-driver PRIVATE FREEJ_GPU_TESTING)
     target_include_directories(gpu-offscreen-driver PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/include")
     target_link_libraries(gpu-offscreen-driver PRIVATE freej_gpu PkgConfig::SDL)
@@ -25,7 +25,8 @@ if(FREEJ_GPU_VULKAN_RESOLVED)
         "$<TARGET_FILE:gpu-offscreen-driver>" "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-offscreen")
     set_tests_properties(gpu-offscreen PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     add_executable(gpu-lifetime-driver gpu/lifetime.cpp "${PROJECT_SOURCE_DIR}/src/gpu/device_probe.cpp"
-        "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
+        "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp")
     target_compile_definitions(gpu-lifetime-driver PRIVATE FREEJ_GPU_TESTING)
     target_include_directories(gpu-lifetime-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(gpu-lifetime-driver PRIVATE libfreej freej_gpu)
@@ -35,6 +36,37 @@ if(FREEJ_GPU_VULKAN_RESOLVED)
     endif()
     add_test(NAME gpu-lifetime COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/lifetime.py" "$<TARGET_FILE:gpu-lifetime-driver>")
     set_tests_properties(gpu-lifetime PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+    add_executable(gpu-upload-driver gpu/upload.cpp "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/snapshot.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp")
+    target_include_directories(gpu-upload-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(gpu-upload-driver PRIVATE libfreej freej_gpu)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)
+        target_link_libraries(gpu-upload-driver PRIVATE "-Wl,--push-state,--no-as-needed"
+            "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+    endif()
+    foreach(upload_case one-pixel padded changed-row sources motion invalid)
+        add_test(NAME gpu-upload-${upload_case} COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gpu/upload.py" "$<TARGET_FILE:gpu-upload-driver>"
+            ${upload_case} "${CMAKE_CURRENT_BINARY_DIR}/gpu-upload")
+        set_tests_properties(gpu-upload-${upload_case} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+    endforeach()
+    add_executable(gpu-retire-driver gpu/retire.cpp "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
+    target_compile_definitions(gpu-retire-driver PRIVATE FREEJ_GPU_TESTING)
+    target_include_directories(gpu-retire-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(gpu-retire-driver PRIVATE libfreej freej_gpu)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)
+        target_link_libraries(gpu-retire-driver PRIVATE "-Wl,--push-state,--no-as-needed"
+            "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+    endif()
+    foreach(retire_case ring shared mixed draw-limit source-limit consumer budget allocation callbacks detach loss thread submit-failure wait-failure plateau long)
+        add_test(NAME gpu-retire-${retire_case} COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gpu/retire.py" "$<TARGET_FILE:gpu-retire-driver>"
+            ${retire_case} "${CMAKE_CURRENT_BINARY_DIR}/gpu-retire")
+        set_tests_properties(gpu-retire-${retire_case} PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77)
+    endforeach()
 endif()
 add_test(NAME gpu-configure COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpu/configure.py")
@@ -606,6 +638,18 @@ freej_engine_test(frei0r-policy-test editor/frei0r-policy-test.cpp)
 target_include_directories(frei0r-policy-test PRIVATE "${PROJECT_SOURCE_DIR}/src")
 set_tests_properties(edit-clock PROPERTIES TIMEOUT 20 ENVIRONMENT "SDL_VIDEODRIVER=dummy")
 freej_engine_test(lifetime-test show-replay/lifetime-test.cpp)
+add_executable(gpu-snapshot-driver gpu/snapshot.cpp "${PROJECT_SOURCE_DIR}/src/gpu/snapshot.cpp")
+target_include_directories(gpu-snapshot-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+if(FREEJ_STRICT_STATIC)
+    freej_link_static_profile(gpu-snapshot-driver)
+else()
+    target_link_libraries(gpu-snapshot-driver PRIVATE libfreej)
+endif()
+foreach(snapshot_case generation-reuse detach-reattach deletion-before-submit params-only buffer-mismatch)
+    add_test(NAME gpu-snapshot-${snapshot_case} COMMAND gpu-snapshot-driver ${snapshot_case})
+    set_tests_properties(gpu-snapshot-${snapshot_case} PROPERTIES TIMEOUT 20
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+endforeach()
 if(FREEJ_WITH_PDF)
     add_executable(pdf-layer-native pdf/layer-native.cpp)
     target_include_directories(pdf-layer-native PRIVATE "${PROJECT_SOURCE_DIR}/src/engine")

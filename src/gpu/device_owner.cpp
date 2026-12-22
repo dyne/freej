@@ -1,4 +1,5 @@
 #include "device_owner.h"
+#include "resources.h"
 #include "../sdl_video_thread.h"
 #include <exception>
 #include <stdexcept>
@@ -49,6 +50,7 @@ DeviceOwner::~DeviceOwner() {
 }
 void DeviceOwner::close_native() noexcept {
     if (active_) return;
+    resources_.reset(); // Fences/resources retire before their SDL device.
     if (claimed_) { SDL_ReleaseWindowFromGPUDevice(device_,window_); claimed_=false; }
     if (window_) { SDL_DestroyWindow(window_); window_=nullptr; }
     if (device_) { SDL_DestroyGPUDevice(device_); device_=nullptr; }
@@ -73,6 +75,25 @@ void DeviceOwner::fail() {
     if (!is_native_thread()) throw std::logic_error("GPU failure must be recorded on native owner");
     failed_=true; request_stop(generation());
     if (!active_) close_native();
+}
+void DeviceOwner::lose() {
+    if (!is_native_thread()) throw std::logic_error("GPU loss requires the native SDL thread");
+    if (resources_) resources_->abandon();
+    fail();
+}
+ResourcePool &DeviceOwner::resources(std::uint64_t generation,std::uint64_t byte_limit) {
+    if (!is_native_thread() || !active_ || state()!=DeviceState::ready || generation!=generation_)
+        throw std::logic_error("GPU resources require a current admitted operation");
+    if (!resources_) {
+        resource_stats_=std::make_shared<ResourceStats>();
+        if (byte_limit) resource_stats_->limit=byte_limit;
+        resources_=std::make_unique<ResourcePool>(device_,generation,*resource_stats_,[this] { fail(); },[this] { return active_ && state()==DeviceState::ready; });
+    } else if (byte_limit && byte_limit!=resource_stats_->limit) throw std::logic_error("live GPU budget cannot change");
+    return *resources_;
+}
+ResourceStats DeviceOwner::resource_stats() const {
+    if (!is_native_thread()) throw std::logic_error("GPU accounting requires native observation");
+    return resource_stats_ ? *resource_stats_:ResourceStats{};
 }
 Observation DeviceOwner::start(Mode mode) {
     Observation observation;

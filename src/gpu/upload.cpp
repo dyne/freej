@@ -1,0 +1,274 @@
+#include "upload.h"
+#include "device_owner.h"
+#include <chrono>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+
+namespace freej_gpu {
+namespace {
+struct ValidRows {
+  std::size_t pitch = 0;
+  Uint32 bytes = 0;
+};
+
+const char *validate(const ImageKey &key, PixelRows rows, ValidRows &valid) {
+  const auto width = std::uint64_t(key.layout.width), height = std::uint64_t(key.layout.height);
+  if (!key.incarnation || !key.generation || !width || !height || !rows.data)
+    return "invalid-image";
+  // Both the SDL transfer allocation size and packed byte count must fit Uint32.
+  if (width > std::numeric_limits<Uint32>::max() / 4 ||
+      height > std::numeric_limits<Uint32>::max() / (width * 4)) return "size-overflow";
+  switch (key.layout.format) {
+    case freej_engine::FrameFormat::rgba32:
+    case freej_engine::FrameFormat::bgra32:
+    case freej_engine::FrameFormat::argb32: break;
+    default: return "invalid-format";
+  }
+  const std::uint64_t pitch = rows.stride < 0 ?
+      std::uint64_t(-(rows.stride + 1)) + 1 : std::uint64_t(rows.stride);
+  if (pitch > std::numeric_limits<std::size_t>::max()) return "row-overflow";
+  if (pitch < width * 4 || pitch != key.layout.stride_bytes) return "invalid-stride";
+  if (height - 1 > std::numeric_limits<std::size_t>::max() / pitch) return "row-overflow";
+  const auto delta = std::size_t(height - 1) * std::size_t(pitch);
+  std::size_t last = rows.first_row;
+  if (rows.stride < 0) {
+    if (rows.first_row < delta) return "row-bounds";
+  } else {
+    if (rows.first_row > std::numeric_limits<std::size_t>::max() - delta) return "row-overflow";
+    last += delta;
+  }
+  if (last > rows.size || width * 4 > rows.size - last) return "row-bounds";
+  switch (rows.encoding) {
+    case PixelEncoding::native_argb_word:
+    case PixelEncoding::rgba_bytes:
+      if (key.layout.format != freej_engine::FrameFormat::rgba32) return "format-encoding-mismatch";
+      break;
+    case PixelEncoding::bgra_bytes:
+      if (key.layout.format != freej_engine::FrameFormat::bgra32) return "format-encoding-mismatch";
+      break;
+    case PixelEncoding::argb_bytes:
+      if (key.layout.format != freej_engine::FrameFormat::argb32) return "format-encoding-mismatch";
+      break;
+    default: return "invalid-encoding";
+  }
+  valid = {std::size_t(pitch), Uint32(width * height * 4)};
+  return nullptr;
+}
+
+void pack(void *destination, const ImageKey &key, PixelRows rows, ValidRows valid) {
+  auto *output = static_cast<unsigned char *>(destination);
+  const auto *input = static_cast<const unsigned char *>(rows.data);
+  for (unsigned y = 0; y < key.layout.height; ++y) {
+    const auto offset = rows.stride < 0 ? rows.first_row - std::size_t(y) * valid.pitch :
+        rows.first_row + std::size_t(y) * valid.pitch;
+    const auto *row = input + offset;
+    for (unsigned x = 0; x < key.layout.width; ++x, output += 4, row += 4) {
+      if (rows.encoding == PixelEncoding::native_argb_word) {
+        std::uint32_t word;
+        std::memcpy(&word, row, sizeof word);
+        output[0] = (word >> 16) & 255; output[1] = (word >> 8) & 255;
+        output[2] = word & 255; output[3] = word >> 24;
+      } else if (rows.encoding == PixelEncoding::rgba_bytes) std::memcpy(output, row, 4);
+      else if (rows.encoding == PixelEncoding::bgra_bytes) {
+        output[0] = row[2]; output[1] = row[1]; output[2] = row[0]; output[3] = row[3];
+      } else {
+        output[0] = row[1]; output[1] = row[2]; output[2] = row[3]; output[3] = row[0];
+      }
+    }
+  }
+}
+}
+
+struct UploadCache::Entry {
+  ImageKey key;
+  PixelEncoding encoding;
+  SDL_GPUDevice *device = nullptr;
+  SDL_GPUTexture *texture = nullptr;
+  SDL_GPUTransferBuffer *transfer = nullptr;
+  SDL_GPUCommandBuffer *command = nullptr;
+  SDL_GPUFence *fence = nullptr;
+  ResourceStats *budget = nullptr;
+  std::uint64_t bytes = 0;
+  bool abandoned = false;
+  ~Entry() {
+    if (command) SDL_CancelGPUCommandBuffer(command);
+    if (fence) {
+      if (!abandoned) SDL_WaitForGPUFences(device, true, &fence, 1);
+      SDL_ReleaseGPUFence(device, fence);
+      if (budget) ++budget->fence_releases;
+    }
+    // SDL releases the underlying allocation once all submitted references end.
+    if (transfer) { SDL_ReleaseGPUTransferBuffer(device, transfer); if (budget) released(*budget, bytes); }
+    if (texture) { SDL_ReleaseGPUTexture(device, texture); if (budget) released(*budget, bytes); }
+  }
+};
+
+UploadCache::UploadCache(SDL_GPUDevice *device, std::uint64_t epoch, UploadCounters &counters, ResourceStats *budget)
+    : device_(device), epoch_(epoch), counters_(counters), budget_(budget) {
+  if (!device || !epoch || !DeviceOwner::is_native_thread())
+    throw std::logic_error("upload cache requires an admitted native GPU operation");
+}
+UploadCache::~UploadCache() {
+  if (!DeviceOwner::is_native_thread()) std::terminate();
+  for (const auto &entry : entries_) if (entry.use_count()!=1) std::terminate();
+}
+
+bool UploadCache::drain() {
+  if (!DeviceOwner::is_native_thread()) return false;
+  for (const auto &entry : entries_) if (entry->fence) {
+    if (!SDL_WaitForGPUFences(device_, true, &entry->fence, 1)) return false;
+    SDL_ReleaseGPUFence(device_, entry->fence);
+    if (budget_) ++budget_->fence_releases;
+    entry->fence = nullptr;
+  }
+  return true;
+}
+
+void UploadCache::poll() {
+  if (!DeviceOwner::is_native_thread()) return;
+  for (const auto &entry : entries_) if (entry->fence && SDL_QueryGPUFence(device_, entry->fence)) {
+    SDL_ReleaseGPUFence(device_, entry->fence); entry->fence=nullptr;
+    if (budget_) ++budget_->fence_releases;
+  }
+}
+void UploadCache::abandon() {
+  if (!DeviceOwner::is_native_thread()) throw std::logic_error("native resource abandonment required");
+  for (const auto &entry : entries_) entry->abandoned=true;
+}
+void UploadCache::evict_idle(const std::vector<FrozenDraw> &preserve) {
+  if (!DeviceOwner::is_native_thread()) return;
+  for (auto it=entries_.begin(); it!=entries_.end();) {
+    bool keep=false;
+    for (const auto &draw : preserve) if (draw.image==(*it)->key) keep=true;
+    if (!keep && it->use_count()==1 && !(*it)->fence) it=entries_.erase(it); else ++it;
+  }
+}
+UploadResult UploadCache::lookup(const FrozenDraw &draw) {
+  if (!DeviceOwner::is_native_thread()) return {nullptr,"owner-thread"};
+  if (!draw.frame || !draw.cpu_reason.empty()) return {nullptr,"cpu-only-snapshot"};
+  const auto &f=*draw.frame;
+  if (!(draw.image==ImageKey{f.source_incarnation,epoch_,f.generation,f.layout})) return {nullptr,"snapshot-key-mismatch"};
+  if (f.pixels.size()>std::numeric_limits<std::size_t>::max()/4 ||
+      f.layout.stride_bytes>std::uint64_t(std::numeric_limits<std::int64_t>::max())) return {nullptr,"size-overflow"};
+  ValidRows valid;
+  if (const auto *reason=validate(draw.image,{f.pixels.data(),f.pixels.size()*4,0,std::int64_t(f.layout.stride_bytes),PixelEncoding::native_argb_word},valid)) return {nullptr,reason};
+  for (const auto &entry : entries_) if (entry->key==draw.image) {
+    if (entry->encoding!=PixelEncoding::native_argb_word) return {nullptr,"encoding-key-conflict"};
+    ++counters_.cache_hits; return {entry->texture,"none",entry};
+  }
+  return {nullptr,"cache-miss"};
+}
+UploadCache::Estimate UploadCache::estimate(const std::vector<FrozenDraw> &draws) {
+  if (!DeviceOwner::is_native_thread()) return {0,"owner-thread"};
+  if (draws.size()>256) return {0,"draw-limit"};
+  std::vector<Entry*> claimed;
+  std::vector<ImageKey> requested;
+  Estimate result;
+  std::size_t additions=0;
+  for (const auto &draw : draws) for (const auto &entry : entries_)
+    if (entry->key==draw.image) claimed.push_back(entry.get());
+  for (const auto &draw : draws) {
+    bool duplicate=false; for (const auto &k : requested) if (k==draw.image) duplicate=true;
+    if (duplicate) continue;
+    requested.push_back(draw.image);
+    bool found=false; for (const auto &entry : entries_) if (entry->key==draw.image) found=true;
+    if (found) continue;
+    for (const auto &entry : entries_) {
+      bool used=false; for (auto *p : claimed) if (p==entry.get()) used=true;
+      if (!used && entry.use_count()==1 && !entry->fence && entry->key.layout.width==draw.image.layout.width && entry->key.layout.height==draw.image.layout.height) {
+        claimed.push_back(entry.get()); found=true; break;
+      }
+    }
+    if (!found) {
+      if (entries_.size()+ ++additions>256) return {0,"source-limit"};
+      const auto bytes=std::uint64_t(draw.image.layout.width)*draw.image.layout.height*8;
+      if (bytes>std::numeric_limits<std::uint64_t>::max()-result.bytes) return {0,"size-overflow"};
+      result.bytes+=bytes;
+    }
+  }
+  return result;
+}
+
+UploadResult UploadCache::get(const FrozenDraw &draw) {
+  if (!draw.cpu_reason.empty() || !draw.frame) return {nullptr, "cpu-only-snapshot"};
+  const auto &frame = *draw.frame;
+  const ImageKey expected{frame.source_incarnation, draw.image.epoch, frame.generation, frame.layout};
+  if (!(draw.image == expected) || frame.layout.format != freej_engine::FrameFormat::rgba32)
+    return {nullptr, "snapshot-key-mismatch"};
+  if (frame.pixels.size() > std::numeric_limits<std::size_t>::max() / 4 ||
+      frame.layout.stride_bytes > std::uint64_t(std::numeric_limits<std::int64_t>::max()))
+    return {nullptr, "size-overflow"};
+  return get(draw.image, {frame.pixels.data(), frame.pixels.size() * 4, 0,
+      std::int64_t(frame.layout.stride_bytes), PixelEncoding::native_argb_word});
+}
+
+UploadResult UploadCache::get(const ImageKey &key, PixelRows rows) {
+  if (!DeviceOwner::is_native_thread()) return {nullptr, "owner-thread"};
+  if (key.epoch != epoch_) return {nullptr, "stale-epoch"};
+  ValidRows valid;
+  if (const auto *reason = validate(key, rows, valid)) return {nullptr, reason};
+  for (const auto &entry : entries_) if (entry->key == key) {
+    if (entry->encoding != rows.encoding) return {nullptr, "encoding-key-conflict"};
+    ++counters_.cache_hits;
+    return {entry->texture, "none", entry};
+  }
+  // Reserve host bookkeeping before making driver allocations or submitting.
+  std::shared_ptr<Entry> entry;
+  if (budget_) {
+    poll();
+    for (auto it=entries_.begin(); it!=entries_.end(); ++it) {
+      if (it->use_count()==1 && !(*it)->fence && (*it)->key.layout.width==key.layout.width && (*it)->key.layout.height==key.layout.height) {
+        entry=std::move(*it); entries_.erase(it); break;
+      }
+    }
+    if (!entry && !fits(*budget_,std::uint64_t(valid.bytes)*2)) return {nullptr,"byte-budget"};
+    if (!entry && entries_.size()>=256) return {nullptr,"source-limit"};
+  }
+  try {
+    if (!entry) entry = std::make_shared<Entry>();
+    entries_.reserve(entries_.size() + 1);
+  } catch (const std::bad_alloc &) { return {nullptr, "host-allocation"}; }
+  entry->key = key; entry->encoding = rows.encoding; entry->device = device_;
+  entry->budget=budget_; entry->bytes=valid.bytes;
+  SDL_GPUTextureCreateInfo texture{};
+  texture.type = SDL_GPU_TEXTURETYPE_2D;
+  texture.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+  texture.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+  texture.width = key.layout.width; texture.height = key.layout.height;
+  texture.layer_count_or_depth = 1; texture.num_levels = 1;
+  const auto start = std::chrono::steady_clock::now();
+  const bool new_texture=!entry->texture, new_transfer=!entry->transfer;
+  if (new_texture) entry->texture = SDL_CreateGPUTexture(device_, &texture);
+  if (!entry->texture) return {nullptr, "texture-create"};
+  if (new_texture) { ++counters_.texture_allocations; if (budget_) allocated(*budget_,valid.bytes); }
+  const SDL_GPUTransferBufferCreateInfo transfer{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, valid.bytes, 0};
+  if (new_transfer) entry->transfer = SDL_CreateGPUTransferBuffer(device_, &transfer);
+  if (!entry->transfer) return {nullptr, "transfer-create"};
+  if (new_transfer) { ++counters_.transfer_allocations; if (budget_) allocated(*budget_,valid.bytes); }
+  void *mapped = SDL_MapGPUTransferBuffer(device_, entry->transfer, false);
+  if (!mapped) return {nullptr, "upload-map"};
+  pack(mapped, key, rows, valid);
+  SDL_UnmapGPUTransferBuffer(device_, entry->transfer);
+  entry->command = SDL_AcquireGPUCommandBuffer(device_);
+  if (!entry->command) return {nullptr, "command-acquire"};
+  auto *copy = SDL_BeginGPUCopyPass(entry->command);
+  if (!copy) return {nullptr, "copy-begin"};
+  const SDL_GPUTextureTransferInfo source{entry->transfer, 0, key.layout.width, key.layout.height};
+  const SDL_GPUTextureRegion destination{entry->texture, 0, 0, 0, 0, 0, key.layout.width, key.layout.height, 1};
+  SDL_UploadToGPUTexture(copy, &source, &destination, false);
+  SDL_EndGPUCopyPass(copy);
+  auto *submitted = entry->command;
+  entry->command = nullptr; // Submit consumes even on failure.
+  entry->fence = SDL_SubmitGPUCommandBufferAndAcquireFence(submitted);
+  if (!entry->fence) return {nullptr, "submit"};
+  if (budget_) ++budget_->fences;
+  const auto result = UploadResult{entry->texture, "none", entry};
+  entries_.push_back(std::move(entry));
+  ++counters_.upload_record.calls;
+  counters_.upload_record.ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now() - start).count();
+  counters_.upload_bytes += valid.bytes;
+  return result;
+}
+}
