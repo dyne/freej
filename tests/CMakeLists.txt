@@ -192,7 +192,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         else()
             add_library(editor-startup-barrier MODULE editor/startup-barrier.cpp)
             target_include_directories(editor-startup-barrier PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_BINARY_DIR}")
-            target_link_libraries(editor-startup-barrier PRIVATE freej_dependencies ${CMAKE_DL_LIBS})
+            # The preload hooks resolve the application's SDL/FFmpeg at runtime.
+            # Linking SDL archives here pulls in a second copy of their exports.
+            target_include_directories(editor-startup-barrier SYSTEM PRIVATE
+                "$<TARGET_PROPERTY:freej_dependencies,INTERFACE_INCLUDE_DIRECTORIES>")
+            target_compile_options(editor-startup-barrier PRIVATE
+                "$<TARGET_PROPERTY:freej_dependencies,INTERFACE_COMPILE_OPTIONS>")
+            target_compile_definitions(editor-startup-barrier PRIVATE
+                "$<TARGET_PROPERTY:freej_dependencies,INTERFACE_COMPILE_DEFINITIONS>")
+            target_link_libraries(editor-startup-barrier PRIVATE ${CMAKE_DL_LIBS})
             set(startup_barrier "$<TARGET_FILE:editor-startup-barrier>" preload)
         endif()
         add_test(NAME edit-play-progress COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_play_progress.py"
