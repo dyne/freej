@@ -3,7 +3,7 @@ set_target_properties(freej_movie_decoder PROPERTIES POSITION_INDEPENDENT_CODE O
 target_include_directories(freej_movie_decoder PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/media")
 target_link_libraries(freej_movie_decoder PRIVATE freej_movie_dependencies)
 
-add_library(freej_transition OBJECT gpu/transition.cpp)
+add_library(freej_transition OBJECT gpu/transition.cpp gpu/color.cpp gpu/spatial.cpp gpu/fusion.cpp)
 set_target_properties(freej_transition PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
 target_include_directories(freej_transition PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(freej_transition PRIVATE cxx_std_20)
@@ -193,7 +193,8 @@ target_link_libraries(freej PRIVATE freej_transition)
 target_compile_definitions(freej PRIVATE FREEJ_GPU_CLI_VULKAN=$<BOOL:${FREEJ_GPU_VULKAN_RESOLVED}>)
 if(FREEJ_GPU_VULKAN_RESOLVED)
     target_sources(freej PRIVATE gpu/device_probe.cpp gpu/device_owner.cpp gpu/resources.cpp gpu/upload.cpp
-        gpu/live.cpp gpu/replay.cpp gpu/history.cpp gpu/placement.cpp gpu/snapshot.cpp gpu/transition_gpu.cpp)
+        gpu/live.cpp gpu/replay.cpp gpu/history.cpp gpu/placement.cpp gpu/snapshot.cpp gpu/transition_gpu.cpp gpu/color_gpu.cpp gpu/spatial_gpu.cpp gpu/fusion_gpu.cpp)
+    target_compile_definitions(freej PRIVATE FREEJ_NATIVE_GPU_EFFECTS=$<BOOL:${FREEJ_GPU_EFFECTS_RESOLVED}>)
     target_include_directories(freej PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(freej PRIVATE freej_gpu PkgConfig::SDL)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)

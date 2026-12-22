@@ -16,6 +16,31 @@ are needed by an installed executable.
 | placement.vert | procedural six-vertex quad, no vertex buffers; UV output at 0 | set 1 binding 0 Transform | 0 samplers, 1 uniform buffer |
 | present.frag | RGBA output at 0 | set 2 binding 0 canvas sampler2D, set 3 binding 0 Scale | 1 sampler, 1 uniform buffer |
 | transition.frag | RGBA output at 0 | set 2 bindings 0 A, 1 B, 2 matte sampler2D; set 3 binding 0 Transition | 3 samplers, 1 uniform buffer |
+| color.frag | RGBA output at 0 | set 2 binding 0 source sampler2D; set 3 binding 0 Color | 1 sampler, 1 uniform buffer |
+| generate.frag | RGBA output at 0 | set 3 binding 0 Generate | 0 samplers, 1 uniform buffer |
+| blur.frag | RGBA output at 0 | set 2 binding 0 source sampler2D; set 3 binding 0 Blur | 1 sampler, 1 uniform buffer |
+| fusion.frag | RGBA output at 0 | set 2 binding 0 source sampler2D; set 3 binding 0 Fusion | 1 sampler, 1 uniform buffer |
+
+Fusion uses a 272-byte std140 block: ivec4(count,zero,zero,zero) followed by
+eight 32-byte color-operation records, identical to Color's mode/amount/key
+layout. Count is 1–8 after host preflight. Each loop iteration retains integer
+rounding and channel clamping, then feeds those bytes to the next operation.
+Alpha-dependent keying is admitted only as a single operation. Unfused mode
+pushes count 1 for every actual draw and alternates target/scratch with parity
+chosen to finish in the final target. Both paths reuse placement.vert.
+
+Generate uses a 16-byte uvec4 (phase, seed, zero, zero). Blur uses a 64-byte
+std140 block: ivec4(axis=0 horizontal/1 vertical,radius,width,height), followed by
+three ivec4s of weights (center, distances 1..8, three reserved zeros). Separate
+fragment pipelines avoid binding an uninitialized sampled texture during source
+generation. Both reuse placement.vert. Integer texelFetch and explicit clamping
+implement the finite kernel/byte quantization described in ../README.md.
+
+Color reuses placement.vert and a std140 32-byte pair of ivec4s at offsets
+0 and 16. The first is kind (brightness 0, contrast 1, saturation 2, key 3), quantized
+amount, threshold and softness; the second is key RGB and reserved zero.
+Integer code-value math, inclusive key threshold and alpha rules are specified
+in ../README.md. Host preflight bounds every intermediate to signed 32-bit.
 
 Transition uses the existing procedural placement vertex shader and one
 16-byte ivec4 containing kind (crossfade0, left/right/up/down wipes1–4, luma5),

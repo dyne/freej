@@ -29,7 +29,11 @@ std::span<const ShaderAsset> shader_assets() noexcept {
         {"placement.frag", info(embedded::shader_3, sizeof(embedded::shader_3), SDL_GPU_SHADERSTAGE_FRAGMENT, 2)},
         {"placement.vert", info(embedded::shader_4, sizeof(embedded::shader_4), SDL_GPU_SHADERSTAGE_VERTEX, 0)},
         {"present.frag", info(embedded::shader_5, sizeof(embedded::shader_5), SDL_GPU_SHADERSTAGE_FRAGMENT, 1)},
-        {"transition.frag", info(embedded::shader_6, sizeof(embedded::shader_6), SDL_GPU_SHADERSTAGE_FRAGMENT, 3)}
+        {"transition.frag", info(embedded::shader_6, sizeof(embedded::shader_6), SDL_GPU_SHADERSTAGE_FRAGMENT, 3)},
+        {"color.frag", info(embedded::shader_7, sizeof(embedded::shader_7), SDL_GPU_SHADERSTAGE_FRAGMENT, 1)},
+        {"generate.frag", info(embedded::shader_8, sizeof(embedded::shader_8), SDL_GPU_SHADERSTAGE_FRAGMENT, 0)},
+        {"blur.frag", info(embedded::shader_9, sizeof(embedded::shader_9), SDL_GPU_SHADERSTAGE_FRAGMENT, 1)},
+        {"fusion.frag", info(embedded::shader_10, sizeof(embedded::shader_10), SDL_GPU_SHADERSTAGE_FRAGMENT, 1)}
     };
     return assets;
 }

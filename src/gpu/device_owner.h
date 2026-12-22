@@ -1,11 +1,13 @@
 #pragma once
 #include "device_policy.h"
+#include "engine/frame_storage.h"
 #include <SDL3/SDL.h>
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <set>
+#include <vector>
 
 namespace freej_gpu {
 enum class DeviceState { uninitialized, ready, retiring, failed };
@@ -14,6 +16,13 @@ struct ResourceStats;
 struct FrameAdmission;
 struct TransitionInput;
 class TransitionRenderer;
+struct ColorInput;
+class ColorRenderer;
+struct SpatialInput;
+class SpatialRenderer;
+struct SpatialStats { std::uint64_t pipeline_builds=0,draws=0,generations=0; };
+struct FusionStats { std::uint64_t pipeline_builds=0,draws=0; };
+class FusionRenderer;
 
 // Private executable-side owner. Construct/destroy on the native SDL thread.
 // All resource work stays on that thread; request_stop never waits or calls SDL.
@@ -39,6 +48,9 @@ public:
     ResourcePool &resources(std::uint64_t generation,std::uint64_t byte_limit=0);
     ResourceStats resource_stats() const;
     std::uint64_t transition_pipeline_builds() const;
+    std::uint64_t color_pipeline_builds() const;
+    SpatialStats spatial_stats() const;
+    FusionStats fusion_stats() const;
     DeviceState state() const noexcept {
         const auto value=state_.load();
         return value==DeviceState::ready && stopping() ? DeviceState::retiring : value;
@@ -57,6 +69,9 @@ public:
 #endif
 private:
     friend FrameAdmission render_transition(DeviceOwner&,std::uint64_t,const TransitionInput&,bool);
+    friend FrameAdmission render_color(DeviceOwner&,std::uint64_t,const ColorInput&,bool);
+    friend FrameAdmission render_spatial(DeviceOwner&,std::uint64_t,const SpatialInput&,bool);
+    friend FrameAdmission render_color_run(DeviceOwner&,std::uint64_t,const freej_engine::FrameLease&,const std::vector<ColorInput>&,bool,bool);
     void close_native() noexcept;
     std::atomic<DeviceState> state_{DeviceState::uninitialized};
     std::atomic<std::uint64_t> generation_{0};
@@ -69,6 +84,12 @@ private:
     std::unique_ptr<ResourcePool> resources_;
     std::shared_ptr<TransitionRenderer> transition_renderer_;
     std::uint64_t transition_pipeline_builds_=0;
+    std::shared_ptr<ColorRenderer> color_renderer_;
+    std::uint64_t color_pipeline_builds_=0;
+    std::shared_ptr<SpatialRenderer> spatial_renderer_;
+    SpatialStats spatial_stats_;
+    std::shared_ptr<FusionRenderer> fusion_renderer_;
+    FusionStats fusion_stats_;
     SDL_Window *window_=nullptr;
     std::set<SDL_Window*> borrowed_windows_;
     bool owns_window_=false;

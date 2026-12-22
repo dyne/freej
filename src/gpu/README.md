@@ -132,6 +132,141 @@ committed content. Snapshot and mutable exposure failures either publish current
 recovered pixels or report an explicit forced error; they never silently publish
 an absent/stale encoder frame.
 
+## Native color effects
+
+`color.h` defines explicit private brightness, contrast, saturation and chroma
+key operations, with an independent CPU evaluator available in every native
+profile, including `FREEJ_GPU=OFF` and `FREEJ_GPU_EFFECTS=OFF`.
+`render_color` rejects valid GPU requests with `gpu-effects-disabled` when the
+effects switch is off, before device/resource use. No frei0r identity is mapped
+to these operations; plugin-bearing inputs reject with `unsupported-effect-plugin`.
+Existing plugin results and public bindings are unchanged.
+
+Inputs have the same immutable packed native ARGB-word lease, dimensions and
+64 MiB image limit as native transitions. Invalid operation IDs, malformed
+images, nonfinite or out-of-range parameters reject before output allocation.
+All parameter fields are validated, including fields unused by that operation.
+Each operation works on encoded 8-bit RGB code values, with no linear-light,
+sRGB or premultiplication conversion. Hidden RGB is processed even at alpha zero.
+Brightness, contrast and saturation preserve alpha exactly. Their neutral
+values are exact identity, including transparent pixels.
+
+Brightness accepts [-1,1], neutral 0, and adds `floor(amount*255+0.5)` to RGB.
+Contrast and saturation accept [0,2], neutral 1, quantized once to
+`q=floor(amount*256+0.5)`. Contrast computes
+`128+floor(((channel-128)*q+128)/256)`. Saturation first computes
+`Y=floor((77*R+150*G+29*B+128)/256)` and then
+`Y+floor(((channel-Y)*q+128)/256)`. Clamp each resulting RGB channel to [0,255].
+Division in these definitions is mathematical floor, including negative values;
+half ties round toward positive infinity.
+
+Key RGB, threshold and softness accept [0,1] and are quantized to bytes with
+`floor(value*255+0.5)`. Distance is the maximum absolute RGB channel difference
+from the key, in code values. Pixels at or inside the threshold have coverage
+zero. Outside, zero softness gives coverage 255; otherwise coverage is
+`min(255,floor(((distance-threshold)*255+floor(softness/2))/softness))`.
+Output alpha is `floor((input_alpha*coverage+127)/255)`; RGB is preserved even
+when output alpha is zero. Threshold plus softness may exceed 255; the reachable
+part of that ramp is used. There is no spill suppression or temporal state.
+
+The shader uses integer texelFetch and the same bounded integer rules, writing
+straight RGBA8 without fixed-function blending. One device-bound pipeline and
+32-byte uniform layout serve every operation/parameter value. Parameter changes
+do not rebuild pipelines. Owner retirement destroys the cache before the device;
+retry creates a fresh cache. Display-only calls perform no downloads. Resources
+and immutable uploads use the existing bounded owner ledger and consumer tokens.
+These primitives do not change live rendering defaults or wire public bindings.
+
+## Native spatial effects
+
+`spatial.h` supplies a CPU twin for a bounded separable Gaussian blur and a
+deterministic procedural source. These private operations never replace frei0r
+plugins. `render_spatial` observes the same effects switch, ownership, explicit
+consumer and validation-download rules as `render_color`.
+
+Blur radius is an integer in [0,8]; larger values reject before allocation.
+Radius zero is an exact copy. For radius r>0, sigma=max(r/2,0.5). The finite
+one-dimensional kernel samples `exp(-d*d/(2*sigma*sigma))` for distances 0..r.
+Normalize over -r..r to 16384, round each off-center coefficient to nearest
+integer, then set the center coefficient to 16384 minus twice the off-center
+sum. The checked table is symmetric, nonnegative and sums exactly to 16384.
+Each axis computes `floor((sum(channel*weight)+8192)/16384)`, with horizontal
+before vertical and a byte quantization between axes. Clamp every sample
+coordinate to the nearest edge pixel, even when radius exceeds image size.
+Filter straight RGBA channels independently, including RGB under zero alpha.
+There is no premultiplication or transparent-black extension: edge alpha is
+clamped along with RGB. This policy can reveal hidden color, deliberately.
+
+The procedural source accepts positive arbitrary canvas extents through 8192
+per axis and the same 64 MiB image bound; it accepts no CPU frame. A blur of an
+immutable frame instead obtains its dimensions from that frame, with generator
+dimensions required to be zero. Both reject malformed sources and negative
+clocks. The supplied nonnegative nanosecond clock gives
+`phase=floor(clock/1000000) modulo 256`. The full unsigned 32-bit seed supplies
+four byte lanes. At pixel (x,y), R=(x+phase+seed.byte0) modulo 256,
+G=(y+phase+seed.byte1) modulo 256,
+B=((floor(x/8)+floor(y/8)+phase+seed.byte2) modulo 2)*255 and A=seed.byte3.
+No wall clock, random state or source callback is read. Held clocks and seek
+returns reproduce bytes; a submillisecond clock change is intentionally held.
+
+The generated blur chain draws the procedural source into the output target,
+horizontal blur into the existing scratch texture, then vertical blur back
+into the output. A frame-backed blur samples its immutable upload instead of
+drawing a source. Zero radius needs one draw and no scratch. Both pipelines
+are cached once per device epoch; parameter changes only replace uniforms.
+The existing ResourcePool admits and charges target, scratch, optional download
+and any source uploads before recording. Scratch remains charged while reusable
+or in flight and is released on completed detach/retirement. No GPU-generated
+source bytes are uploaded. Display-only chains download no bytes. Draw and
+generation counters count recorded draws published after successful submission;
+failed/cancelled submissions do not publish their local recording counts.
+
+## Ordered color fusion
+
+`fusion.h` plans at most 64 explicitly declared private chain steps. Consecutive
+brightness/contrast/saturation operations combine in source order into runs of
+at most 8. Longer sequences split at that bound. Chroma key, plugin, temporal,
+branch, spatial and alpha boundaries stop runs on both sides. A requested
+observable intermediate also ends its run. No plugin identity is inferred from
+a color name, and no existing frei0r path is replaced.
+
+The shader applies each operation's integer code-value math, including luma
+rounding and RGB clamping, before proceeding to the next. Thus it preserves the
+quantized intermediate values even when no intermediate texture is stored.
+An eligible three-op run records one draw. Unfused test mode uses the same
+per-operation shader rules with one operation per draw, ping-ponging the existing
+target/scratch pair; even and odd pass counts both finish in the output target.
+The single pipeline accepts a bounded operation list, so parameter changes do
+not rebuild it. Actual draw sites count locally and publish after successful
+submission; cancelled recordings do not change the published draw total.
+
+Every step, source and parameter is validated before any evaluator or stateful
+CPU callback executes. Explicit boundary callbacks run synchronously exactly once
+in declared order, receiving an immutable frame. The callback owns its plugin,
+history, branch or spatial operation. Its original callable identity is used,
+including mutable closure state. Outputs must be valid immutable packed native
+frames with the same dimensions and timestamp. Materialization copies them into
+fresh process-unique FrameStore publications before reuse, preserving timestamp
+and preventing GPU cache collisions even if a callback returns an input lease.
+
+`chain_scalar` independently evaluates every color operation. `chain_gpu` returns
+explicit CPU final/observed frames, materializing only its own submitted token
+at declared run boundaries, including bound-induced splits. It releases that
+token without detaching the caller's output/window, releasing sibling tokens or
+waiting for unrelated output fences. `render_color_run` is the lower submitted
+primitive and supports display-only tokens with no download. Unfused mode needs
+one charged scratch target when a run has multiple operations; fused mode needs
+only its target. The existing L5 upload, byte and fence limits still govern both.
+
+A disabled effects build selects the complete CPU evaluation before stateful
+work. Target validation precedes callbacks; GPU evaluation additionally requires
+a ready native owner before callbacks. Failures
+after a callback stop the chain without CPU fallback, replay or reordering;
+GPU submission/materialization reasons are preserved, and callback exceptions
+propagate once. A failed returned result retains completed observations and
+callback counts; exceptions never trigger replay. No L12 public
+binding or live-rendering default is introduced here.
+
 ## Native transitions
 
 `transition.h` is a private CPU-only contract, compiled in `freej_transition`

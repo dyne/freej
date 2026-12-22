@@ -52,6 +52,9 @@ void DeviceOwner::close_native() noexcept {
     if (active_) return;
     resources_.reset(); // Fences/resources retire before their SDL device.
     transition_renderer_.reset(); // Device-bound pipeline never survives an epoch.
+    color_renderer_.reset();
+    spatial_renderer_.reset();
+    fusion_renderer_.reset();
     for(auto *window:borrowed_windows_)SDL_ReleaseWindowFromGPUDevice(device_,window);
     borrowed_windows_.clear();
     if (claimed_) { SDL_ReleaseWindowFromGPUDevice(device_,window_); claimed_=false; }
@@ -101,6 +104,18 @@ ResourceStats DeviceOwner::resource_stats() const {
 std::uint64_t DeviceOwner::transition_pipeline_builds() const {
     if(!is_native_thread())throw std::logic_error("native transition accounting required");
     return transition_pipeline_builds_;
+}
+std::uint64_t DeviceOwner::color_pipeline_builds() const {
+    if(!is_native_thread())throw std::logic_error("native color accounting required");
+    return color_pipeline_builds_;
+}
+SpatialStats DeviceOwner::spatial_stats() const {
+    if(!is_native_thread())throw std::logic_error("native spatial accounting required");
+    return spatial_stats_;
+}
+FusionStats DeviceOwner::fusion_stats() const {
+    if(!is_native_thread())throw std::logic_error("native fusion accounting required");
+    return fusion_stats_;
 }
 Observation DeviceOwner::start(Mode mode) {
     Observation observation;

@@ -65,6 +65,38 @@
       "uniform_buffers": 1,
       "source_sha256": "52f057584006a70a3c8cebab4b189784e6e655cad943731a6e14239c16c91c99",
       "artifact_sha256": "0303832f1db07a91db4d9e7f5d041b9a8e81c87ccfdfba7c86f4d750fff56fd1"
+    },
+    {
+      "source": "color.frag",
+      "stage": "fragment",
+      "samplers": 1,
+      "uniform_buffers": 1,
+      "source_sha256": "9dd044232849cb48811462ff038d1b6c5802c98635b19c16f3d1cf4704e5728e",
+      "artifact_sha256": "13ec7c1ad286be9ddb697e2d1ef8dfa82e8954c54bfa139d4a3a7a3a75a1993e"
+    },
+    {
+      "source": "generate.frag",
+      "stage": "fragment",
+      "samplers": 0,
+      "uniform_buffers": 1,
+      "source_sha256": "1625cbd1a7e0148f3bf1001456f9018253a59dc2b5d68419f4064cc74aa6c7cd",
+      "artifact_sha256": "3d3cdc40ec5efc0d40241cc9f649c4d4fa4719f9d76c00f78930f04c3121d9a2"
+    },
+    {
+      "source": "blur.frag",
+      "stage": "fragment",
+      "samplers": 1,
+      "uniform_buffers": 1,
+      "source_sha256": "6fdbf624ff6222d03bdd48a56903ba277294f3ad824f87da926757e79805faab",
+      "artifact_sha256": "8b487714f7bd2ed9f3fe4d2b77a24de690b3467e26af0716f0be7e0ce1d1b6fd"
+    },
+    {
+      "source": "fusion.frag",
+      "stage": "fragment",
+      "samplers": 1,
+      "uniform_buffers": 1,
+      "source_sha256": "4389f80b4798bf4291d72f92ad91cedf89137a2e97db1f037afa045a72f0a4ca",
+      "artifact_sha256": "a7d4b4f5dec1f7907d53967d85d541eeb900ef97ef0f4fd1eefd461015e2c03e"
     }
   ]
 }
