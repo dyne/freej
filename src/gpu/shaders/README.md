@@ -1,0 +1,63 @@
+# Private SDL GPU shaders
+
+These are build inputs, not an installed SDK interface. All entry points are
+`main`, GLSL 450 compiled to SPIR-V 1.0 for Vulkan 1.0. SDL 3.4.20
+`SDL_GPUShaderCreateInfo` receives embedded bytes, byte count, `main`, SPIR-V
+format, vertex/fragment stage and the resource counts below. Storage texture
+and storage buffer counts and `props` are zero. No compiler or shader files
+are needed by an installed executable.
+
+| Shader | Vertex inputs / fragment output | Resources | SDL counts |
+| --- | --- | --- | --- |
+| quad.vert | location 0 position vec2, location 1 UV vec2; UV output at 0 | set 1 binding 0 Transform | 0 samplers, 1 uniform buffer |
+| texture.frag | UV input at 0; RGBA output at 0 | set 2 binding 0 combined sampler2D, set 3 binding 0 Modulation | 1 sampler, 1 uniform buffer |
+| solid.frag | RGBA output at 0 | set 3 binding 0 Solid | 0 samplers, 1 uniform buffer |
+
+Vertex input stride is 16 bytes: position at offset 0, UV at offset 8, both
+`SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2`. The quad shader transforms input position
+by `position * scale_offset.xy + scale_offset.zw`; z=0, w=1. It accepts a
+six-vertex triangle-list quad. Each uniform block is std140 with one vec4 at
+offset 0, 16-byte alignment and 16-byte size. Transform holds scale x/y then
+offset x/y. Modulation and Solid hold RGBA floats. Texture output multiplies
+sampled straight RGBA by modulation; Solid writes the provided color. Values
+target an `SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM` render target. Texture filtering
+and blending are pipeline/sampler state, not baked into shaders. These seeds
+are not a claim of pixel parity or a rendered frame.
+
+SDL's SPIR-V convention reserves set 0 for vertex sampled/storage resources,
+set 1 for vertex uniforms, set 2 for fragment sampled/storage resources and
+set 3 for fragment uniforms. Binding indices in each used set start at zero.
+The contract was checked against pinned SDL 3.4.20 SDL_gpu.h and
+[SDL_CreateGPUShader](https://wiki.libsdl.org/SDL3/SDL_CreateGPUShader).
+
+Regenerate offline from the repository root:
+
+```sh
+python3 tools/gpu/shaders.py --regenerate \
+  --compiler /path/to/glslangValidator --validator /path/to/spirv-val
+python3 tools/gpu/shaders.py
+```
+
+The compiler must report exactly `Glslang Version: 11:15.2.0`; validation uses
+SPIRV-Tools v2025.1 and `--target-env vulkan1.0`. Fixed compiler arguments are
+tracked in manifest.json. The reference Linux amd64 tools come from signed
+Debian trixie packages `glslang-tools=15.1.0+1.4.309.0-1` (the executable reports
+15.2.0) and `spirv-tools=2025.1~rc1-1`. Tool and package identities are recorded
+in tools/gpu/toolchain.json. Versions are checked before regeneration; the
+generated manifest and paired-build test establish exact output identity.
+Other tool builds require matching regenerated hashes rather than presumed
+equivalence. The generated artifacts do not contain temporary absolute paths.
+
+glslang uses BSD-3-Clause with MIT and parser/debian component notices;
+SPIRV-Tools uses Apache-2.0. Complete recorded package license notices are in
+tools/gpu/licenses. Compilers, validators and their support files are development
+tools only and are excluded from installation rules.
+
+CMake checks source/artifact SHA256, SPIR-V header/instruction bounds and
+entry-point stage before embedding. Every source, binary and manifest is a
+tracked custom-command dependency. Build logs print source/artifact hashes.
+Source changes require explicit regeneration; stale artifacts stop a build.
+ELF builds mark arrays `used,retain` when supported, retaining private bytes
+under section garbage collection without exporting symbols. Linked tests check
+the private registry, stage and alignment; release gates inspect staged library
+bytes directly. Strict-static and portable graphs omit the target entirely.
