@@ -677,6 +677,12 @@ LiveStats live_stats(ViewPort &screen) {
     stats.device_epoch=out.owner.generation();stats.output_identity=out.identity;
     stats.committed_serial=out.canvas->committed().serial;
     stats.held_signals=out.owner.resource_stats().held_signals;
+    if(!out.cpu_device)out.owner.operate(out.owner.generation(),[&](auto*){
+      const auto& uploads=out.owner.resources(out.owner.generation()).uploads();
+      stats.upload_record_ns=uploads.upload_record.ns;
+      stats.upload_calls=uploads.upload_record.calls;
+      stats.upload_cache_hits=uploads.cache_hits;
+    });
   }});
   return stats;
 }

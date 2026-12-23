@@ -52,6 +52,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include(cmake/NativeProfile.cmake)
+include(cmake/RayCapabilities.cmake)
 option(FREEJ_USE_SYSTEM_MOZJS "Use shared SpiderMonkey from pkg-config" OFF)
 option(FREEJ_USE_SYSTEM_FFMPEG "Allow the FFmpeg 6.1 system libraries in compatibility builds" OFF)
 

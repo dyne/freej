@@ -4,6 +4,7 @@
 #include "media/blender_transport_clock.hpp"
 #include "blender_layer_test.h"
 #include "blender_layer_js.h"
+#include "engine/plane_access.h"
 #include <factory.h>
 #include <condition_variable>
 #include <thread>
@@ -61,6 +62,8 @@ struct BlenderLayer::State {
     Statistics stats;
     std::string error,renderer;
     std::vector<std::uint32_t> filter_input;
+    std::weak_ptr<const freej_engine::Frame> unchanged;
+    BlenderLayerTestAccess::BackendCosts backend_costs;
     std::function<void()> after_render;
     std::function<void()> before_open_commit,before_resize_commit;
 
@@ -118,6 +121,10 @@ struct BlenderLayer::State {
                 if(hook) hook(); // delayed result, no graphics/Layer locks
                 {
                     std::lock_guard lock(mutex);
+                    ++backend_costs.reads;
+                    backend_costs.bytes+=result.pixels.size()*sizeof(std::uint32_t);
+                    backend_costs.read_ms+=result.readback_ms;
+                    backend_costs.render_and_pose_ms+=std::max(0.,request.info.render_ms-result.readback_ms);
                     ++stats.rendered;
                     if(epoch!=request.info.epoch || session!=request.session || changing) { ++stats.stale; continue; }
                     ready=std::make_shared<Ready>(Ready{request,std::move(result)});
@@ -167,7 +174,16 @@ bool BlenderLayer::open(const char* path) {
         if(!session->open(path?path:"",diagnostic)) { std::lock_guard lock(state_->mutex); if(still_current())state_->error=diagnostic; return false; }
         std::vector<Part> parts; std::vector<Clip> clips; std::vector<CameraDefinition> cameras;
         session->edit([&](Scene& scene){parts=scene.parts();clips=scene.clips();cameras=scene.cameras();});
+        const auto started=Clock::now();
         auto frame=session->render(0); auto renderer=session->renderer_name();
+        const auto render_ms=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
+        {
+            std::lock_guard lock(state_->mutex);
+            ++state_->backend_costs.reads;
+            state_->backend_costs.bytes+=frame.pixels.size()*sizeof(std::uint32_t);
+            state_->backend_costs.read_ms+=frame.readback_ms;
+            state_->backend_costs.render_and_pose_ms+=std::max(0.,render_ms-frame.readback_ms);
+        }
         // Allocate publication storage before replacing the active source.
         auto candidate=std::make_shared<State::Ready>();
         candidate->frame=std::move(frame);
@@ -202,6 +218,7 @@ void BlenderLayer::close() {
         ++state_->epoch; opened=false; state_->changing=false; state_->pending.reset(); state_->ready.reset();
         retired=std::move(state_->session); state_->parts.clear(); state_->clips.clear(); state_->cameras.clear();
         state_->generation=0;
+        state_->unchanged.reset();
         state_->overrides.clear(); state_->clip.reset(); state_->camera.reset(); state_->clock={};
         clear_frame(); state_->changed.notify_all();
     }
@@ -261,6 +278,25 @@ void BlenderLayer::publishReady() {
     std::shared_ptr<const State::Ready> ready;
     { std::lock_guard lock(state_->mutex); ready=state_->ready; }
     if(!ready) return;
+    {
+        std::lock_guard<Layer> layer(*this);
+        std::lock_guard lock(state_->mutex);
+        std::lock_guard filters_lock(filters);
+        const auto& info=ready->request.info;
+        const auto frame=freej_engine::FrameAccess::raw_layer(*this);
+        // A held source remains the same immutable generation. Filters still
+        // execute on every tick. After filter removal verify the current bytes
+        // once before retaining identity, so filtered output cannot be reused.
+        if(opened && !state_->changing && info.epoch==state_->epoch &&
+           info.request==state_->published.request && info.width==geo.w && info.height==geo.h &&
+           !filters.len() && frame && buffer==frame->pixels.data()) {
+            if(state_->unchanged.lock()==frame || frame->pixels==ready->frame.pixels) {
+                state_->unchanged=frame;
+                return;
+            }
+        }
+        state_->unchanged.reset();
+    }
     state_->filter_input=ready->frame.pixels;
     publish_frame_if(state_->filter_input.data(),[&] {
         std::lock_guard lock(state_->mutex);
@@ -330,6 +366,9 @@ bool BlenderLayer::seek(double seconds) {
 }
 BlenderLayer::FrameInfo BlenderLayer::frameInfo() const {std::lock_guard lock(state_->mutex);return state_->published;}
 BlenderLayer::Statistics BlenderLayer::statistics() const {std::lock_guard lock(state_->mutex);return state_->stats;}
+BlenderLayerTestAccess::BackendCosts BlenderLayerTestAccess::costs(BlenderLayer& layer) {
+    std::lock_guard lock(layer.state_->mutex);return layer.state_->backend_costs;
+}
 std::string BlenderLayer::lastError() const {std::lock_guard lock(state_->mutex);return state_->error;}
 std::string BlenderLayer::rendererName() const {std::lock_guard lock(state_->mutex);return state_->renderer;}
 void BlenderLayerTestAccess::afterRender(BlenderLayer& layer,std::function<void()> hook) {std::lock_guard lock(layer.state_->mutex);layer.state_->after_render=std::move(hook);}

@@ -13,7 +13,8 @@ bool compose_live_picture(ViewPort&,freej_engine::FrameLease,std::chrono::nanose
 freej_engine::FrameLease capture_live(ViewPort&);
 struct LiveStats { std::uint64_t presents=0,deferred=0; HistoryCosts costs; std::uint64_t cpu_composites=0;
   std::uint64_t frames=0,presented_frame=0,transitions=0;bool cpu_device=false;std::string reason,fatal;
-  std::uint64_t device_epoch=0,output_identity=0,committed_serial=0,held_signals=0; };
+  std::uint64_t device_epoch=0,output_identity=0,committed_serial=0,held_signals=0;
+  std::uint64_t upload_record_ns=0,upload_calls=0,upload_cache_hits=0; };
 LiveStats live_stats(ViewPort&);
 #ifdef FREEJ_GPU_TESTING
 void defer_live_for_test(ViewPort&,int);
