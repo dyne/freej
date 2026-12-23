@@ -8,6 +8,9 @@ Mode parse_mode(const char *value) {
     if (text == "off") return Mode::off;
     if (text == "auto") return Mode::automatic;
     if (text == "vulkan") return Mode::vulkan;
+    if (text == "metal" || text == "direct3d12")
+        throw std::invalid_argument(std::string("--gpu=") + std::string(text) +
+            " unavailable: native driver is not compiled and draw-qualified (offline shader assets only)");
     throw std::invalid_argument("--gpu requires auto, off or vulkan");
 }
 const char *mode_name(Mode mode) {

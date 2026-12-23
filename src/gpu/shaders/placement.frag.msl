@@ -1,0 +1,141 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Placement
+{
+    int4 origin_mode_flip;
+    int4 _inverse;
+    int4 base_size;
+    int4 blend;
+    int4 clip;
+};
+
+struct main0_out
+{
+    float4 pixel [[color(0)]];
+};
+
+fragment main0_out main0(constant Placement& placement [[buffer(0)]], texture2d<float> image [[texture(0)]], texture2d<float> previous [[texture(1)]], sampler imageSmplr [[sampler(0)]], sampler previousSmplr [[sampler(1)]], float4 gl_FragCoord [[position]])
+{
+    main0_out out = {};
+    int2 at = int2(gl_FragCoord.xy) - placement.origin_mode_flip.xy;
+    int2 source = at;
+    if (placement.origin_mode_flip.z != 0)
+    {
+        source = (int2((placement._inverse.x * at.x) + (placement._inverse.y * at.y), (placement._inverse.z * at.x) + (placement._inverse.w * at.y)) + placement.base_size.xy) >> int2(16);
+    }
+    if ((placement.origin_mode_flip.w & 1) != 0)
+    {
+        source.x = (placement.base_size.z - 1) - source.x;
+    }
+    if ((placement.origin_mode_flip.w & 2) != 0)
+    {
+        source.y = (placement.base_size.w - 1) - source.y;
+    }
+    int4 sampleBytes = int4(0);
+    bool _108 = all(source >= int2(0));
+    bool _117;
+    if (_108)
+    {
+        _117 = all(source < placement.base_size.zw);
+    }
+    else
+    {
+        _117 = _108;
+    }
+    if (_117)
+    {
+        sampleBytes = int4(round(image.read(uint2(source), 0) * 255.0));
+    }
+    bool _135 = placement.blend.x == 0;
+    bool _142;
+    if (_135)
+    {
+        _142 = placement.blend.z == 255;
+    }
+    else
+    {
+        _142 = _135;
+    }
+    if (_142)
+    {
+        out.pixel = float4(float3(sampleBytes.xyz) / float3(255.0), 1.0);
+        return out;
+    }
+    int4 before = int4(round(previous.read(uint2(int2(gl_FragCoord.xy)), 0) * 255.0));
+    int4 after = int4(sampleBytes.xyz, 255);
+    if (placement.blend.x >= 3)
+    {
+        if (placement.blend.x == 3)
+        {
+            after = min((sampleBytes + before), int4(255));
+        }
+        if (placement.blend.x == 4)
+        {
+            after = max((sampleBytes - before), int4(0));
+        }
+        if (placement.blend.x == 6)
+        {
+            after = abs(sampleBytes - before);
+        }
+        if (placement.blend.x == 7)
+        {
+            after = min((sampleBytes * before), int4(255));
+        }
+        if (placement.blend.x == 8)
+        {
+            after = before;
+            after.x = before.x | sampleBytes.x;
+            after = int4(after >= int4(placement.blend.y)) * int4(255);
+        }
+    }
+    else
+    {
+        if (placement.blend.x != 0)
+        {
+            int _256;
+            if (placement.blend.x == 1)
+            {
+                _256 = placement.blend.y;
+            }
+            else
+            {
+                _256 = sampleBytes.w;
+            }
+            int alpha = _256;
+            after = ((after * int4(alpha)) + (before * int4(255 - alpha))) / int4(255);
+            if (placement.blend.x == 1)
+            {
+                after.w = 255;
+                if ((placement.blend.w == 0) && (alpha == 128))
+                {
+                    int3 _298 = (sampleBytes.xyz + before.xyz) / int3(2);
+                    after.x = _298.x;
+                    after.y = _298.y;
+                    after.z = _298.z;
+                }
+                bool _310 = (placement.blend.w == 1) && (alpha != 255);
+                bool _327;
+                if (_310)
+                {
+                    _327 = (int(gl_FragCoord.x) - placement.clip.x) >= (placement.clip.y - (placement.clip.y % 4));
+                }
+                else
+                {
+                    _327 = _310;
+                }
+                if (_327)
+                {
+                    after.x = before.xyw.x;
+                    after.y = before.xyw.y;
+                    after.w = before.xyw.z;
+                }
+            }
+        }
+    }
+    after = (((after * int4(placement.blend.z)) + (before * int4(255 - placement.blend.z))) + int4(127)) / int4(255);
+    out.pixel = float4(after) / float4(255.0);
+    return out;
+}

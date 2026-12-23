@@ -34,6 +34,8 @@ elif 'reason=compiled-out' not in output:
     raise RuntimeError(('disabled backend was not diagnosed',output))
 run(['--gpu=vulkan', '--gpu-info'], 2, 'requested=vulkan', 'used=cpu')
 run(['--gpu', 'vulkan', '--gpu-info'], 2, 'requested=vulkan', 'used=cpu')
+for backend in ('metal', 'direct3d12'):
+    run(['--gpu=' + backend, '--gpu-info'], 2, backend, 'unavailable:', 'offline shader assets only')
 for args in (['--gpu=bogus'], ['--gpu'], ['--gpu='], ['--gpu-info=yes'],
              ['--gpu=off', '--gpu=auto'], ['--gp=off'],
              ['--gpu-info', '--scheduler=bad'],
@@ -46,6 +48,7 @@ run(['--gpu-info', '-j', '/nonexistent/show.js'], 0, 'requested=auto')
 run(['-j', '/nonexistent/show.js', '--gpu-info'], 0, 'requested=auto')
 run(['--gpu-info', '--', '--gpu=vulkan', '-S', 'soft'], 0, 'requested=auto')
 run(['--gpu-info', '-s', '400x300', '-S', 'sdl'], 0, 'requested=auto')
-run(['--gpu=off', '-h'], 0, '--gpu auto|off|vulkan', '--gpu-info', '-s', '-S')
+run(['--gpu=off', '-h'], 0, '--gpu auto|off|vulkan', '--gpu-info', '-s', '-S',
+    'compiled drivers: ' + compiled)
 run(['--gpu=off', '-v'], 0)
 print(f'{count} CLI controls passed')

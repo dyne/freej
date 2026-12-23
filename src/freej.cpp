@@ -74,6 +74,11 @@ static const char *help =
 " .\n"
 " .   -h   print this help\n"
 " .   --gpu auto|off|vulkan   GPU selection (default off; live Vulkan opt-in)\n"
+#if FREEJ_GPU_CLI_VULKAN
+" .       compiled drivers: vulkan; native Metal/Direct3D qualification unavailable\n"
+#else
+" .       compiled drivers: none; explicit vulkan fails before playback\n"
+#endif
 " .   --gpu-info   diagnose selection and exit without opening a show\n"
 " .   --scheduler live|timeline   startup policy (default live)\n"
 " .       timeline accepts one local movie; select live next launch to roll back\n"

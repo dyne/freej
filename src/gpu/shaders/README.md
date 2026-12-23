@@ -1,5 +1,46 @@
 # Private SDL GPU shaders
 
+`portable.json` maps all twelve stages for Vulkan/SPIR-V, Direct3D12/DXIL
+and Metal/MSL, with entry points, resource counts, per-format bindings,
+uniform sizes, vertex inputs and artifact digests. The SPIR-V manifest locks
+its reviewed bytes. Only Vulkan is enabled by the production build. DXIL is
+compiled offline; MSL is source accepted by SDL's runtime Metal compiler,
+and has not been compiled on an Apple host. Neither artifact proves a native
+device draw or installed application support. Explicit `--gpu=metal` and
+`--gpu=direct3d12` fail before playback until those paths are qualified.
+
+Verify without any shader compiler:
+
+```sh
+python3 tools/gpu/portable_shaders.py
+```
+
+For offline regeneration use the exact tools in
+`tools/gpu/portable-toolchain.json` (private extraction is sufficient):
+
+```sh
+python3 tools/gpu/shaders.py --regenerate --compiler /path/glslang --validator /path/spirv-val
+python3 tools/gpu/portable_shaders.py --regenerate --spirv-cross /path/spirv-cross --dxc /path/dxc
+```
+
+Regenerate both after source changes. Native generation checks compiler and
+library bytes, reflects uniform sizes and binding sets, and compiles every
+HLSL stage with DXC validation enabled. SPIRV-Cross emits GLSL's unsigned
+multiply intrinsic unchanged in editor HLSL; the reviewed 16-bit limb helper
+provides its exact high/low result using 32-bit arithmetic. The CTest
+`gpu-platforms-multiply` compiles this actual helper body against a uint64
+host oracle. No shader int64 feature is added.
+
+Coordinates retain SDL's upper-left fragment origin and zero-to-one depth;
+quad inputs use TEXCOORD0/1 in HLSL and attribute0/1 in MSL. Uniforms consist
+solely of aligned vec4 slots, with no matrices or transpose flags. DXIL PSV0
+bindings are checked independently of declared HLSL: optimization removes
+unused sampler states for texelFetch paths. MSL uses buffer0 and consecutive
+texture/sampler indices. `gpu-platforms-formats` rejects missing or duplicate
+stages, altered layouts, wrong stages, substituted artifacts, incorrect
+semantics and unqualified runtime selection. Driver pixel fixtures remain
+necessary before enabling either native backend.
+
 These are build inputs, not an installed SDK interface. All entry points are
 `main`, GLSL 450 compiled to SPIR-V 1.0 for Vulkan 1.0. SDL 3.4.20
 `SDL_GPUShaderCreateInfo` receives embedded bytes, byte count, `main`, SPIR-V

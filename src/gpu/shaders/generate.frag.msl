@@ -1,0 +1,27 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Generate
+{
+    uint4 phase_seed;
+};
+
+struct main0_out
+{
+    float4 pixel [[color(0)]];
+};
+
+fragment main0_out main0(constant Generate& operation [[buffer(0)]], float4 gl_FragCoord [[position]])
+{
+    main0_out out = {};
+    uint2 at = uint2(gl_FragCoord.xy);
+    uint phase = operation.phase_seed.x;
+    uint seed = operation.phase_seed.y;
+    uint r = ((at.x + phase) + (seed & 255u)) & 255u;
+    uint g = ((at.y + phase) + ((seed >> uint(8)) & 255u)) & 255u;
+    uint b = (((((at.x / 8u) + (at.y / 8u)) + phase) + ((seed >> uint(16)) & 255u)) & 1u) * 255u;
+    out.pixel = float4(float(r), float(g), float(b), float(seed >> uint(24))) / float4(255.0);
+    return out;
+}
