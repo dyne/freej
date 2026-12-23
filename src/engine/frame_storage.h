@@ -6,10 +6,12 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
+#include "../media/nv12.h"
 
 class Layer;
 class ViewPort;
 class Blitter;
+namespace freej_media {struct Nv12;}
 
 namespace freej_engine {
 
@@ -28,6 +30,7 @@ struct Frame {
   std::chrono::nanoseconds timestamp{};
   std::vector<std::uint32_t> pixels;
   std::uint64_t source_incarnation = 0;
+  std::shared_ptr<const freej_media::Nv12> planes;
 };
 
 using FrameLease = std::shared_ptr<const Frame>;
@@ -44,6 +47,13 @@ public:
   FrameStore(const FrameStore &) = delete;
   FrameStore &operator=(const FrameStore &) = delete;
   std::shared_ptr<Frame> prepare(const void *pixels, FrameLayout layout);
+  __attribute__((visibility("hidden"))) std::shared_ptr<Frame> prepare_planes(std::shared_ptr<const freej_media::Nv12> planes) {
+    if(!planes || !planes->valid())return {};
+    auto frame=std::make_shared<Frame>();
+    frame->layout={planes->visible_width(),planes->visible_height(),std::size_t(planes->visible_width())*4,FrameFormat::rgba32};
+    frame->planes=std::move(planes);
+    return frame;
+  }
   void publish(std::shared_ptr<Frame> frame);
   FrameLease acquire() const;
   void clear();
@@ -67,6 +77,13 @@ struct FrameAccess {
   // Caller holds the owning layer lock, as for CPU blitting.
   static FramePlacement placement(const Blitter &blitter);
   static FrameLease layer(const Layer &layer);
+  __attribute__((visibility("hidden"))) static FrameLease raw_layer(const Layer &layer);
+  __attribute__((visibility("hidden"))) static FrameLease cpu(FrameLease frame) {
+    if(!frame || !frame->planes || !frame->pixels.empty())return frame;
+    auto result=std::make_shared<Frame>(*frame);
+    result->pixels=frame->planes->rgb();
+    return result;
+  }
   static FrameLease viewport(const ViewPort &viewport);
 #if defined(__GNUC__)
   __attribute__((visibility("hidden")))

@@ -1,4 +1,7 @@
 #include "movie_decoder.h"
+#include "hardware_decode.h"
+#include "nv12.h"
+#include "nv12_frame.h"
 
 #include <algorithm>
 #include <cstring>
@@ -47,7 +50,8 @@ struct Stream {
   bool drain_sent = false;
   bool drained = false;
 
-  bool open(AVFormatContext *input, AVMediaType type, std::string &error) {
+  bool open(AVFormatContext *input, AVMediaType type, std::string &error,
+            HardwareDecode *hardware = nullptr, const char *device = nullptr) {
     const AVCodec *decoder = nullptr;
     const int index = av_find_best_stream(input, type, -1, -1, &decoder, 0);
     if (index < 0)
@@ -60,7 +64,18 @@ struct Stream {
     if (parameters < 0)
       return report_error(error, "read codec parameters", parameters);
     context->pkt_timebase = stream->time_base;
-    const int opened = avcodec_open2(context.get(), decoder, nullptr);
+    if (hardware && hardware->prepare(*context, decoder, device)) {
+      context->opaque = hardware;
+      context->get_format = HardwareDecode::get_format;
+    }
+    int opened;
+    if (hardware) {
+      auto *raw = context.release();
+      opened = open_hardware_decoder(&raw, decoder, stream->codecpar, stream->time_base, *hardware);
+      context.reset(raw);
+    } else {
+      opened = avcodec_open2(context.get(), decoder, nullptr);
+    }
     if (opened < 0)
       return report_error(error, "open decoder", opened);
     info = stream;
@@ -87,11 +102,15 @@ struct MovieDecoder::State {
     return Result::error;
   }
   Input input;
+  HardwareDecode hardware;
+  DecodeReport report;
+  bool plane_output=false;
   Stream video;
   Stream audio;
   Packet packet{av_packet_alloc()};
   Picture decoded{av_frame_alloc()};
   Picture converted{av_frame_alloc()};
+  Picture staged{av_frame_alloc()};
   Scaler scale{nullptr, sws_freeContext};
   Resampler resample;
   Stream *receiving = nullptr;
@@ -111,8 +130,24 @@ struct MovieDecoder::State {
     video.next_timestamp = av_sat_add64(timestamp, av_rescale_q(1, av_inv_q(rate), microseconds));
     if (timestamp < discard_before)
       return Result::again;
+    if(plane_output && source.format==AV_PIX_FMT_NV12) {
+      auto input=copy_nv12(source,width,height);
+      if(input.invalid) {
+        error=input.reason;return Result::error;
+      }
+      if(input.planes) {
+        frame.planes=std::move(input.planes);frame.timestamp=timestamp;
+        report.reason=report.hardware?"hardware-staged-nv12":"software-nv12";
+        return Result::video;
+      }
+      report.reason += ":";report.reason += input.reason;
+    }
     // A fixed layer geometry is shared with the compositor for the lifetime of an open source.
-    if (source.width != width || source.height != height) {
+    if (source.width<=0 || source.height<=0 ||
+        source.crop_left>=std::size_t(source.width) || source.crop_right>=std::size_t(source.width)-source.crop_left ||
+        source.crop_top>=std::size_t(source.height) || source.crop_bottom>=std::size_t(source.height)-source.crop_top ||
+        std::size_t(source.width)-source.crop_left-source.crop_right!=unsigned(width) ||
+        std::size_t(source.height)-source.crop_top-source.crop_bottom!=unsigned(height)) {
       error = "decoded frame changed from " + std::to_string(width) + "x" +
           std::to_string(height) + " to " + std::to_string(source.width) + "x" +
           std::to_string(source.height);
@@ -123,33 +158,35 @@ struct MovieDecoder::State {
 #else
     constexpr auto output = AV_PIX_FMT_BGRA;
 #endif
-    scale.reset(sws_getCachedContext(scale.release(), width, height,
+    scale.reset(sws_getCachedContext(scale.release(), source.width, source.height,
                                    static_cast<AVPixelFormat>(source.format),
-                                   width, height, output, SWS_BICUBIC, nullptr, nullptr, nullptr));
+                                   source.width, source.height, output, SWS_BICUBIC, nullptr, nullptr, nullptr));
     if (!scale) {
       error = "could not configure pixel conversion for format " + std::to_string(source.format);
       return Result::error;
     }
+    if(converted->width!=source.width || converted->height!=source.height)
+      av_frame_unref(converted.get());
     if (!converted->data[0]) {
       converted->format = output;
-      converted->width = width;
-      converted->height = height;
+      converted->width = source.width;
+      converted->height = source.height;
       const int status = av_frame_get_buffer(converted.get(), 32);
       if (status < 0)
         return fail("allocate converted video frame", status);
     }
-    const int converted_rows = sws_scale(scale.get(), source.data, source.linesize, 0, height,
+    const int converted_rows = sws_scale(scale.get(), source.data, source.linesize, 0, source.height,
                                          converted->data, converted->linesize);
     if (converted_rows < 0)
       return fail("convert video pixels", converted_rows);
-    if (converted_rows != height) {
+    if (converted_rows != source.height) {
       error = "pixel conversion returned " + std::to_string(converted_rows) +
-          " of " + std::to_string(height) + " rows";
+          " of " + std::to_string(source.height) + " rows";
       return Result::error;
     }
     frame.pixels.resize(static_cast<std::size_t>(width) * height);
     for (int y = 0; y < height; ++y) {
-      const auto *row = converted->data[0] + y * converted->linesize[0];
+      const auto *row = converted->data[0] + (y+source.crop_top) * converted->linesize[0]+source.crop_left*4;
       std::memcpy(frame.pixels.data() + static_cast<std::size_t>(y) * width, row, width * 4);
     }
     frame.timestamp = timestamp;
@@ -223,6 +260,14 @@ MovieDecoder::MovieDecoder() = default;
 MovieDecoder::~MovieDecoder() = default;
 
 bool MovieDecoder::open(const char *path) {
+  return open(path, DecodeOptions{});
+}
+
+bool MovieDecoder::open(const char *path, const DecodeOptions &options) {
+  if(options.direct_import) {
+    last_error_=decode_import_reason;
+    return false;
+  }
   static std::once_flag network_init;
   std::call_once(network_init, [] { avformat_network_init(); });
 
@@ -235,12 +280,15 @@ bool MovieDecoder::open(const char *path) {
   if (opened < 0)
     return report_error(last_error_, "open input", opened);
   state->input.reset(input);
-  if (!state->packet || !state->decoded || !state->converted)
+  if (!state->packet || !state->decoded || !state->converted || !state->staged)
     return report_error(last_error_, "allocate decode buffers", AVERROR(ENOMEM));
   const int probed = avformat_find_stream_info(input, nullptr);
   if (probed < 0)
     return report_error(last_error_, "probe media streams", probed);
-  if (!state->video.open(input, AVMEDIA_TYPE_VIDEO, last_error_)) {
+  state->report.requested = options.vaapi;
+  if (!state->video.open(input, AVMEDIA_TYPE_VIDEO, last_error_,
+      options.vaapi ? &state->hardware : nullptr,
+      options.device.empty() ? nullptr : options.device.c_str())) {
     last_error_.insert(0, "video: ");
     return false;
   }
@@ -308,6 +356,9 @@ bool MovieDecoder::seek(std::int64_t timestamp) {
     return report_error(last_error_, "seek input", status);
   av_packet_unref(state.packet.get());
   av_frame_unref(state.decoded.get());
+  av_frame_unref(state.staged.get());
+  state.report.hardware = false;
+  state.report.pixel_format = "unknown";
   state.video.seek(timestamp);
   state.audio.seek(timestamp);
   state.resample.reset();
@@ -321,6 +372,7 @@ MovieDecoder::Result MovieDecoder::next(Frame &frame) {
   last_error_.clear();
   frame.pixels.clear();
   frame.samples.clear();
+  frame.planes.reset();
   if (!state_) {
     report_error(last_error_, "decode unopened input", AVERROR(EINVAL));
     return Result::error;
@@ -335,8 +387,37 @@ MovieDecoder::Result MovieDecoder::next(Frame &frame) {
         const auto pts = source.best_effort_timestamp;
         const auto timestamp = pts == AV_NOPTS_VALUE ? stream->next_timestamp :
             av_sat_sub64(av_rescale_q(pts, stream->info->time_base, microseconds), state.origin);
-        const auto result = stream == &state.video ? state.video_frame(frame, source, timestamp)
-                                                  : state.audio_frame(frame, &source, timestamp);
+        Result result;
+        if (stream == &state.video) {
+          const auto format = static_cast<AVPixelFormat>(source.format);
+          const auto *description = av_pix_fmt_desc_get(format);
+          state.report.pixel_format = description ? description->name : "unknown";
+          state.report.hardware = description && (description->flags & AV_PIX_FMT_FLAG_HWACCEL);
+          state.report.reason = state.report.hardware ? "hardware-staged" : state.hardware.diagnostic();
+          if (!state.report.hardware && state.report.reason == "awaiting-hardware-frame")
+            state.report.reason = "hardware-negotiation-used-software";
+          if (state.report.hardware) {
+            av_frame_unref(state.staged.get());
+            const int transferred = av_hwframe_transfer_data(state.staged.get(), &source, 0);
+            if (transferred < 0) {
+              state.report.reason = "hardware-transfer-failed";
+              av_frame_unref(state.decoded.get());
+              return state.fail("stage hardware frame", transferred);
+            }
+            ++state.report.staged_frames;
+            const int properties=av_frame_copy_props(state.staged.get(), &source);
+            if(properties<0) {
+              av_frame_unref(state.decoded.get());av_frame_unref(state.staged.get());
+              return state.fail("copy staged frame metadata",properties);
+            }
+            result = state.video_frame(frame, *state.staged, timestamp);
+            av_frame_unref(state.staged.get());
+          } else {
+            result = state.video_frame(frame, source, timestamp);
+          }
+        } else {
+          result = state.audio_frame(frame, &source, timestamp);
+        }
         av_frame_unref(state.decoded.get());
         if (result != Result::again)
           return result;
@@ -394,6 +475,15 @@ MovieDecoder::Result MovieDecoder::next(Frame &frame) {
 }
 
 int MovieDecoder::width() const { return state_->width; }
+void MovieDecoder::set_plane_output(bool enabled) { if(state_)state_->plane_output=enabled; }
+MovieDecoder::DecodeReport MovieDecoder::decode_report() const {
+  if (!state_)
+    return DecodeReport{};
+  auto report = state_->report;
+  if (report.pixel_format == "unknown")
+    report.reason = state_->hardware.diagnostic();
+  return report;
+}
 int MovieDecoder::height() const { return state_->height; }
 double MovieDecoder::frame_rate() const { return av_q2d(state_->rate); }
 int MovieDecoder::channels() const { return state_->audio.codec ? state_->audio.codec->ch_layout.nb_channels : 0; }

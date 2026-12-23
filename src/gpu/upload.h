@@ -26,6 +26,7 @@ struct UploadCounters {
   CpuReplay::Counter upload_record;
   std::uint64_t upload_bytes = 0, cache_hits = 0;
   std::uint64_t texture_allocations = 0, transfer_allocations = 0;
+  std::uint64_t nv12_uploads = 0, nv12_conversions = 0;
 };
 
 struct UploadResult {
@@ -65,6 +66,9 @@ public:
   bool capacity(unsigned additions) const {return additions<=256 && entries_.size()<=256-additions;}
 private:
   struct Entry;
+  struct Nv12Pipeline;
+  std::shared_ptr<Nv12Pipeline> nv12_pipeline_;
+  UploadResult get_nv12(const FrozenDraw &draw);
   SDL_GPUDevice *device_;
   std::uint64_t epoch_;
   UploadCounters &counters_;

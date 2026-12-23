@@ -97,6 +97,11 @@ function(freej_add_gpu_backend consumer)
         VERBATIM)
     add_library(freej_gpu OBJECT "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/gpu/build_capabilities.cpp"
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/gpu/shader_registry.cpp" "${shader_output}")
+    add_custom_target(freej_nv12_shader_check
+        COMMAND "${CMAKE_COMMAND}" "-DFREEJ_NV12_ROOT=${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.."
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Nv12Shader.cmake"
+        VERBATIM)
+    add_dependencies(freej_gpu freej_nv12_shader_check)
     set_target_properties(freej_gpu PROPERTIES POSITION_INDEPENDENT_CODE ON
         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
     target_compile_features(freej_gpu PRIVATE cxx_std_20)
