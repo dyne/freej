@@ -406,3 +406,51 @@ evidence also includes the installed-consumer linker map,
 `readelf` output and file traces. Physical MIDI, joystick, capture and
 audio devices need their respective rigs. glibc’s NSS configuration and
 any external ALSA or OpenSSL providers remain runtime inputs.
+
+## Explicit VA-API recording
+
+Linux compatibility builds with SDL Vulkan and FFmpeg's `h264_vaapi` encoder
+can record a finite show to Matroska:
+
+```sh
+freej --gpu vulkan -s 1280x720 -f 25 \
+  --record-vaapi capture.mkv --record-frames 250 \
+  --record-device /dev/dri/renderD128 -j show.js
+```
+
+This command requires an `on_show_frame` show or a supported local picture
+source. It uses the existing finite show clock, including `set_show_soundtrack`
+PCM, and presents the GPU canvas while recording it. Independently paced live
+sources, legacy scripts that call `cafudda`, Processing, multiple viewports,
+pause, and interactive script controllers are unavailable in this mode. Native
+quit/Escape and Ctrl-F remain responsive during encoder pressure. Use ordinary
+live playback for interactive shows. Frame count and cadence are explicit;
+there are no dropped file frames or implicit encoder changes.
+
+The initial adapter accepts even dimensions up to 4096 with a 32-MiB packed
+image budget, integer CLI cadence 1–1000, and mono/stereo 8–192-kHz soundtrack
+PCM. The private sink also preserves rational frame intervals; intervals that
+collapse on Matroska's actual millisecond clock are rejected. RGB code values
+are interpreted as SDR BT.709, converted to limited-range NV12, and uploaded
+through FFmpeg's own VA-API device. Alpha is discarded for opaque H.264 output.
+The SDL public API does not provide a qualified shared-image/fence contract;
+this is an explicit fenced download/conversion/upload path. Completion reports
+actual download bytes, staged RGB and uploaded NV12 bytes, and observed timings.
+Measure those costs on the intended hardware before choosing this path.
+
+Encoder/device qualification precedes script evaluation and output creation.
+The full format/audio preflight precedes opening a sibling temporary file.
+Only a completely drained recording with unchanged inputs is atomically
+published; cancellation and errors preserve an existing destination. Source
+aliases, symlinks, directories and incompatible containers are rejected.
+No encoder or output is created by default. Strict static, WASM and other
+unsupported profiles fail an explicit recording request. A compatibility build
+whose FFmpeg omits VA-API also returns an actionable error. The pinned portable
+movie SDK may omit this hardware encoder. CPU reference/FFV1/VP9 exports,
+streaming, and delivery presets retain their existing defaults.
+
+Tests use real software codecs through the production recording adapter and
+the native GPU compositor. These tests establish sequencing, colors, sync,
+drain and rollback; they do not establish VA-API hardware support or throughput.
+Physical qualification additionally requires a successful H.264 encode and an
+independent ffprobe/ffmpeg decode on the actual device.

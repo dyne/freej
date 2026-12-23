@@ -678,3 +678,52 @@ both consumer release and GPU completion, including delayed presentation reads.
 The final editor pass normalizes hidden RGB exactly like the existing single
 source `compose_software` view; raw offscreen source rendering keeps hidden RGB.
 Window ownership, controls and player selection are separate presentation work.
+
+Optional recording uses the private `RecordingSink` and explicit `record_live`
+consumer. Nothing registers a recorder automatically. The live consumer uses
+the production snapshot operation, including frozen-input recovery under
+canvas pressure and cached materialization shared with other CPU consumers.
+It stages the logical canvas, never a swapchain image. Queue admission occurs
+before snapshot/readback. Images are immutable owned leases; audio samples are
+copied with their exact half-open sample span. Integer PTS/duration use the
+configured rational time base, independently of audio sample rate.
+The live bridge uses library-owned `FrameAccess::capture` for its surface-lock
+guard as well as production snapshots; this remains valid with shared libfreej.
+Set its preflight format to `bgra32`, the existing SdlScreen lease format.
+
+Each episode preflights dimensions, format, clock and audio before backend
+open. Count (at most eight frames) and byte (at most 64 MiB) limits are fixed
+before admission. File pressure returns `backpressure`: the producer retains
+that tick and retries it after polling, before advancing its source. Live
+pressure drops the newest whole video/audio interval and exposes a drop count
+and gap in monotonic submission IDs. Poll/finish perform at most one bounded
+backend operation per call; they never wait or drain a queue in an input turn.
+The byte ledger charges retained image/audio vector capacities, with bounded
+queue metadata; an unexpectedly oversized capture terminates the episode.
+Callbacks may request cancellation, which settles after the active call before
+releasing its referenced frame. Reentrant submission is rejected and nested
+poll/finish do no work. Use one owner thread and keep the sink alive through calls.
+Backends must return pending only before consuming any of that frame, bound
+their own codec storage, and own any retained work. Completion drains the codec;
+cancellation/failure releases all queued leases and closes the backend without
+publication. A failed episode cannot restart or switch encoder after accepting
+output. Concrete codec selection and atomic destination publication belong to
+the recording adapter. Existing editor export and streaming defaults are unchanged.
+
+`RecordingFile` is the Linux VA-API H.264/Matroska adapter used by the explicit
+finite recording CLI (see `doc/native-profiles.md`). Qualification opens no
+output. Its worker owns codec/mux calls and one retained frame; main-thread
+polling never enters a codec. Queue and worker each admit at most 32 MiB of
+image/audio allocations, plus one aligned YUV staging image. Hardware work uses
+six fixed NV12 pool surfaces, async depth two, no B frames and one codec thread;
+the delayed packet-identity map is bounded at 16. Geometry is fixed for the
+episode. Driver-internal allocation overhead is not observable through FFmpeg.
+Source snapshots remain in the compositor's separate bounded ledger.
+
+The worker checks rational audio endpoints and scales adjacent video endpoints
+to the stream time base selected by the muxer after header creation. It consumes
+all delayed packets and PCM before trailer/close. Worker completion alone does
+not admit publication: the sink must acknowledge a successful drain. Cancellation
+before that acknowledgment unlinks even a finished temporary output. Publication
+then checks inputs/cancellation again, fsyncs, and protects the final rename from
+SIGINT/SIGTERM. No failed episode retries with a different encoder.
