@@ -5,6 +5,8 @@
 // Native test seam: completed GPU readback can be delayed without holding the
 // shared graphics owner or any Layer/viewport lock. Product scheduling is real.
 struct BlenderLayerTestAccess {
+    struct BackendCosts {std::uint64_t reads=0,bytes=0;double read_ms=0,render_and_pose_ms=0;};
+    static BackendCosts costs(BlenderLayer&);
     static void afterRender(BlenderLayer&,std::function<void()>);
     static void tick(BlenderLayer&);
     static void clock(BlenderLayer&,BlenderLayer::Now);
