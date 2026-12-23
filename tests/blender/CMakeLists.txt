@@ -1,6 +1,7 @@
 # Standalone closure build: cmake -S tests/blender -B /outside/checkout/build.
 cmake_minimum_required(VERSION 3.24)
 project(freej_blender_closure LANGUAGES C CXX)
+include(../../cmake/RayCapabilities.cmake)
 include(GNUInstallDirs)
 include(CTest)
 find_package(PkgConfig REQUIRED)
