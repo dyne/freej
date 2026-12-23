@@ -1,6 +1,7 @@
 #include "frame_storage.h"
 #include "surface_lock.h"
 #include "live_viewport.h"
+#include "../media/nv12.h"
 
 #include <cstring>
 #include <limits>
@@ -59,6 +60,7 @@ std::shared_ptr<Frame> FrameStore::prepare(const void *pixels, FrameLayout layou
     return {};
 
   auto frame = reusable_ && reusable_.unique() ? std::move(reusable_) : std::make_shared<Frame>();
+  frame->planes.reset();
   frame->layout = {layout.width, layout.height, row, layout.format};
   frame->pixels.resize(row / pixel_bytes * layout.height);
   const auto *source = static_cast<const char *>(pixels);
@@ -93,7 +95,19 @@ void FrameStore::clear() {
 }
 
 FrameLease FrameAccess::layer(const Layer &layer) {
-  return layer.frames_->acquire();
+  const auto current=layer.frames_->acquire();
+  if(!current || !current->planes || !current->pixels.empty())return current;
+  // Caller holds the layer lock. CPU readers get an owned canonical view.
+  // An override must not replace the publication: restoring the earlier null
+  // pointer must still reveal the original immutable plane generation.
+  auto materialized=std::make_shared<Frame>(*current);
+  materialized->pixels=current->planes->rgb();
+  auto &mutable_layer=const_cast<Layer &>(layer);
+  if(!mutable_layer.buffer) {
+    mutable_layer.buffer=materialized->pixels.empty()?nullptr:materialized->pixels.data();
+    std::atomic_store(&mutable_layer.frames_->current_,materialized);
+  }
+  return materialized;
 }
 
 FrameLease FrameAccess::viewport(const ViewPort &viewport) {
