@@ -1,0 +1,21 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Solid
+{
+    float4 color;
+};
+
+struct main0_out
+{
+    float4 pixel [[color(0)]];
+};
+
+fragment main0_out main0(constant Solid& solid [[buffer(0)]])
+{
+    main0_out out = {};
+    out.pixel = solid.color;
+    return out;
+}

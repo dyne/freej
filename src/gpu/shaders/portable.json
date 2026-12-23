@@ -1,0 +1,1394 @@
+{
+  "schema": 1,
+  "conventions": {
+    "origin": "top-left",
+    "depth": "zero-to-one",
+    "vertex_semantics": "TEXCOORD",
+    "uniform_layout": "std140-vec4-slots",
+    "matrices": "none"
+  },
+  "toolchain": {
+    "spirv_cross": "5ceac6695a71cb51a4c0cc9a0177aab4140ec6d6576236aea83a1b9ed1417ac0",
+    "dxc": "32d5dd277688863a94bbf36664505dbb84cffc8b744886e15cd3d0b36ba892e6",
+    "dxcompiler": "52876ddc5f6ebbb1e7004c588c36f9751267d0833df154eefe7941576b96a637"
+  },
+  "backends": {
+    "vulkan": {
+      "format": "spv",
+      "status": "compiled",
+      "runtime_enabled": true,
+      "shaders": [
+        {
+          "source": "quad.vert",
+          "stage": "vertex",
+          "entrypoint": "main",
+          "samplers": 0,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 1,
+            "sampler_set": 0,
+            "sampler_bindings": [],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": [
+              {
+                "location": 0,
+                "type": "vec2"
+              },
+              {
+                "location": 1,
+                "type": "vec2"
+              }
+            ]
+          },
+          "input_sha256": "f5ff945d5cc12942fd1982b3054e1ba1695b54f3821c478eb002f8d0b3479b9f",
+          "bindings": {
+            "uniforms": [
+              {
+                "set": 1,
+                "binding": 0
+              }
+            ],
+            "combined_samplers": []
+          },
+          "artifact": "quad.vert.spv",
+          "sha256": "f5ff945d5cc12942fd1982b3054e1ba1695b54f3821c478eb002f8d0b3479b9f"
+        },
+        {
+          "source": "texture.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "016bb11f3598ccdb32e5592f7a896c5a5472fbd891e61d1cf57a670276c7d3c3",
+          "bindings": {
+            "uniforms": [
+              {
+                "set": 3,
+                "binding": 0
+              }
+            ],
+            "combined_samplers": [
+              {
+                "set": 2,
+                "binding": 0
+              }
+            ]
+          },
+          "artifact": "texture.frag.spv",
+          "sha256": "016bb11f3598ccdb32e5592f7a896c5a5472fbd891e61d1cf57a670276c7d3c3"
+        },
+        {
+          "source": "solid.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 0,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "a990cc3e59095da6a6d2d1f24602e1f10ce3d36bb4dec9b999443716821cfc44",
+          "bindings": {
+            "uniforms": [
+              {
+                "set": 3,
+                "binding": 0
+              }
+            ],
+            "combined_samplers": []
+          },
+          "artifact": "solid.frag.spv",
+          "sha256": "a990cc3e59095da6a6d2d1f24602e1f10ce3d36bb4dec9b999443716821cfc44"
+        },
+        {
+          "source": "placement.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 2,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 80,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0,
+              1
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "ecc97fa135ff3e321f24eb45e032c407560d4c7afb524792623a22ee32eb0298",
+          "bindings": {
+            "uniforms": [
+              {
+                "set": 3,
+                "binding": 0
+              }
+            ],
+            "combined_samplers": [
+              {
+                "set": 2,
+                "binding": 0
+              },
+              {
+                "set": 2,
+                "binding": 1
+              }
+            ]
+          },
+          "artifact": "placement.frag.spv",
+          "sha256": "ecc97fa135ff3e321f24eb45e032c407560d4c7afb524792623a22ee32eb0298"
+        },
+        {
+          "source": "placement.vert",
+          "stage": "vertex",
+          "entrypoint": "main",
+          "samplers": 0,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 1,
+            "sampler_set": 0,
+            "sampler_bindings": [],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "01ef33b5e280ea715f6850c28e96936400e443b89cec0b8c602d943468465ab6",
+          "bindings": {
+            "uniforms": [
+              {
+                "set": 1,
+                "binding": 0
+              }
+            ],
+            "combined_samplers": []
+          },
+          "artifact": "placement.vert.spv",
+          "sha256": "01ef33b5e280ea715f6850c28e96936400e443b89cec0b8c602d943468465ab6"
+        },
+        {
+          "source": "present.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 32,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "c1198632b564fdd22a88cb38a09409297acd1fe84bafa13fe1fd79c1a3224d51",
+          "bindings": {
+            "uniforms": [
+              {
+                "set": 3,
+                "binding": 0
+              }
+            ],
+            "combined_samplers": [
+              {
+                "set": 2,
+                "binding": 0
+              }
+            ]
+          },
+          "artifact": "present.frag.spv",
+          "sha256": "c1198632b564fdd22a88cb38a09409297acd1fe84bafa13fe1fd79c1a3224d51"
+        },
+        {
+          "source": "transition.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 3,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0,
+              1,
+              2
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "0303832f1db07a91db4d9e7f5d041b9a8e81c87ccfdfba7c86f4d750fff56fd1",
+          "bindings": {
+            "uniforms": [
+              {
+                "set": 3,
+                "binding": 0
+              }
+            ],
+            "combined_samplers": [
+              {
+                "set": 2,
+                "binding": 0
+              },
+              {
+                "set": 2,
+                "binding": 1
+              },
+              {
+                "set": 2,
+                "binding": 2
+              }
+            ]
+          },
+          "artifact": "transition.frag.spv",
+          "sha256": "0303832f1db07a91db4d9e7f5d041b9a8e81c87ccfdfba7c86f4d750fff56fd1"
+        },
+        {
+          "source": "color.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 32,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "13ec7c1ad286be9ddb697e2d1ef8dfa82e8954c54bfa139d4a3a7a3a75a1993e",
+          "bindings": {
+            "uniforms": [
+              {
+                "set": 3,
+                "binding": 0
+              }
+            ],
+            "combined_samplers": [
+              {
+                "set": 2,
+                "binding": 0
+              }
+            ]
+          },
+          "artifact": "color.frag.spv",
+          "sha256": "13ec7c1ad286be9ddb697e2d1ef8dfa82e8954c54bfa139d4a3a7a3a75a1993e"
+        },
+        {
+          "source": "generate.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 0,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "3d3cdc40ec5efc0d40241cc9f649c4d4fa4719f9d76c00f78930f04c3121d9a2",
+          "bindings": {
+            "uniforms": [
+              {
+                "set": 3,
+                "binding": 0
+              }
+            ],
+            "combined_samplers": []
+          },
+          "artifact": "generate.frag.spv",
+          "sha256": "3d3cdc40ec5efc0d40241cc9f649c4d4fa4719f9d76c00f78930f04c3121d9a2"
+        },
+        {
+          "source": "blur.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 64,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "8b487714f7bd2ed9f3fe4d2b77a24de690b3467e26af0716f0be7e0ce1d1b6fd",
+          "bindings": {
+            "uniforms": [
+              {
+                "set": 3,
+                "binding": 0
+              }
+            ],
+            "combined_samplers": [
+              {
+                "set": 2,
+                "binding": 0
+              }
+            ]
+          },
+          "artifact": "blur.frag.spv",
+          "sha256": "8b487714f7bd2ed9f3fe4d2b77a24de690b3467e26af0716f0be7e0ce1d1b6fd"
+        },
+        {
+          "source": "fusion.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 272,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "a7d4b4f5dec1f7907d53967d85d541eeb900ef97ef0f4fd1eefd461015e2c03e",
+          "bindings": {
+            "uniforms": [
+              {
+                "set": 3,
+                "binding": 0
+              }
+            ],
+            "combined_samplers": [
+              {
+                "set": 2,
+                "binding": 0
+              }
+            ]
+          },
+          "artifact": "fusion.frag.spv",
+          "sha256": "a7d4b4f5dec1f7907d53967d85d541eeb900ef97ef0f4fd1eefd461015e2c03e"
+        },
+        {
+          "source": "editor.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 3,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 32,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0,
+              1,
+              2
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "0408900594c0092465d57fa6b6e71f8980553e8061aa2f02ec2bef57d39779bc",
+          "bindings": {
+            "uniforms": [
+              {
+                "set": 3,
+                "binding": 0
+              }
+            ],
+            "combined_samplers": [
+              {
+                "set": 2,
+                "binding": 0
+              },
+              {
+                "set": 2,
+                "binding": 1
+              },
+              {
+                "set": 2,
+                "binding": 2
+              }
+            ]
+          },
+          "artifact": "editor.frag.spv",
+          "sha256": "0408900594c0092465d57fa6b6e71f8980553e8061aa2f02ec2bef57d39779bc"
+        }
+      ]
+    },
+    "direct3d12": {
+      "format": "dxil",
+      "status": "compiled",
+      "runtime_enabled": false,
+      "shaders": [
+        {
+          "source": "quad.vert",
+          "stage": "vertex",
+          "entrypoint": "main",
+          "samplers": 0,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 1,
+            "sampler_set": 0,
+            "sampler_bindings": [],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": [
+              {
+                "location": 0,
+                "type": "vec2"
+              },
+              {
+                "location": 1,
+                "type": "vec2"
+              }
+            ]
+          },
+          "input_sha256": "f5ff945d5cc12942fd1982b3054e1ba1695b54f3821c478eb002f8d0b3479b9f",
+          "bindings": {
+            "uniforms": [
+              {
+                "space": 1,
+                "register": "b0"
+              }
+            ],
+            "textures": [],
+            "samplers": []
+          },
+          "artifact": "quad.vert.dxil",
+          "sha256": "c56929d3176dc9011f483f60c55df1844f31375400d6b670b4fffdde6399ad9d",
+          "hlsl_sha256": "369d75e16f0e2df10ea2cec6a45be79dc446a5e513b8efed38966221910699b7"
+        },
+        {
+          "source": "texture.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "016bb11f3598ccdb32e5592f7a896c5a5472fbd891e61d1cf57a670276c7d3c3",
+          "bindings": {
+            "uniforms": [
+              {
+                "space": 3,
+                "register": "b0"
+              }
+            ],
+            "textures": [
+              {
+                "space": 2,
+                "register": "t0"
+              }
+            ],
+            "samplers": [
+              {
+                "space": 2,
+                "register": "s0"
+              }
+            ]
+          },
+          "artifact": "texture.frag.dxil",
+          "sha256": "6846b2e4a04e5c06b583700bb60dbd061c89c315dd0e192ea472d21e0081a1ef",
+          "hlsl_sha256": "d7d8918d06c8ab2e0c21e732b3f1d5c4b6fa27af708fcb6bb00be551e5bf0b05"
+        },
+        {
+          "source": "solid.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 0,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "a990cc3e59095da6a6d2d1f24602e1f10ce3d36bb4dec9b999443716821cfc44",
+          "bindings": {
+            "uniforms": [
+              {
+                "space": 3,
+                "register": "b0"
+              }
+            ],
+            "textures": [],
+            "samplers": []
+          },
+          "artifact": "solid.frag.dxil",
+          "sha256": "340ed9c74c0e3aa1a427f5a4d200c2e214db21b9d4bbe0599429e3c248d24a39",
+          "hlsl_sha256": "f88c359aec4062cf8c95848add91a1777837d1b859c700bf4819036f4e8fc2b3"
+        },
+        {
+          "source": "placement.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 2,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 80,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0,
+              1
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "ecc97fa135ff3e321f24eb45e032c407560d4c7afb524792623a22ee32eb0298",
+          "bindings": {
+            "uniforms": [
+              {
+                "space": 3,
+                "register": "b0"
+              }
+            ],
+            "textures": [
+              {
+                "space": 2,
+                "register": "t0"
+              },
+              {
+                "space": 2,
+                "register": "t1"
+              }
+            ],
+            "samplers": [
+              {
+                "space": 2,
+                "register": "s0"
+              },
+              {
+                "space": 2,
+                "register": "s1"
+              }
+            ]
+          },
+          "artifact": "placement.frag.dxil",
+          "sha256": "32fbc2263a9e851af0d3be659ffd6f8fe7f5f7557ecb6dc879df2c8af64dc040",
+          "hlsl_sha256": "7372ef33673d4b9231aaab8811eb6fd9deddc63be577f57ca7a89c829b6f57dc"
+        },
+        {
+          "source": "placement.vert",
+          "stage": "vertex",
+          "entrypoint": "main",
+          "samplers": 0,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 1,
+            "sampler_set": 0,
+            "sampler_bindings": [],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "01ef33b5e280ea715f6850c28e96936400e443b89cec0b8c602d943468465ab6",
+          "bindings": {
+            "uniforms": [
+              {
+                "space": 1,
+                "register": "b0"
+              }
+            ],
+            "textures": [],
+            "samplers": []
+          },
+          "artifact": "placement.vert.dxil",
+          "sha256": "65aa18b9207dbe7c2d2cc91837fc2be06856a744595a304d3ba7e6da6871be18",
+          "hlsl_sha256": "e392f4f3d7be34718ef4baa67facddf2a0d97d318c638386e5185a9dd9218ebf"
+        },
+        {
+          "source": "present.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 32,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "c1198632b564fdd22a88cb38a09409297acd1fe84bafa13fe1fd79c1a3224d51",
+          "bindings": {
+            "uniforms": [
+              {
+                "space": 3,
+                "register": "b0"
+              }
+            ],
+            "textures": [
+              {
+                "space": 2,
+                "register": "t0"
+              }
+            ],
+            "samplers": [
+              {
+                "space": 2,
+                "register": "s0"
+              }
+            ]
+          },
+          "artifact": "present.frag.dxil",
+          "sha256": "9a41942015cc3df51fa4a5fe9e69fa3527c61c0a0b5d1c0fce6c7d1f161aac14",
+          "hlsl_sha256": "7fd10d76cbaf7359afa6011969f2667726ada558170cc370eabdbf257df60ac1"
+        },
+        {
+          "source": "transition.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 3,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0,
+              1,
+              2
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "0303832f1db07a91db4d9e7f5d041b9a8e81c87ccfdfba7c86f4d750fff56fd1",
+          "bindings": {
+            "uniforms": [
+              {
+                "space": 3,
+                "register": "b0"
+              }
+            ],
+            "textures": [
+              {
+                "space": 2,
+                "register": "t0"
+              },
+              {
+                "space": 2,
+                "register": "t1"
+              },
+              {
+                "space": 2,
+                "register": "t2"
+              }
+            ],
+            "samplers": [
+              {
+                "space": 2,
+                "register": "s0"
+              },
+              {
+                "space": 2,
+                "register": "s1"
+              },
+              {
+                "space": 2,
+                "register": "s2"
+              }
+            ]
+          },
+          "artifact": "transition.frag.dxil",
+          "sha256": "8660633b64347e6fe7bffa7df3868f0ad86290af28665c2e81f433f52f7b90ff",
+          "hlsl_sha256": "b4c35f6d2f2c3aaa9d451176e8334dd162d9a1353e688006c64772bce422af47"
+        },
+        {
+          "source": "color.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 32,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "13ec7c1ad286be9ddb697e2d1ef8dfa82e8954c54bfa139d4a3a7a3a75a1993e",
+          "bindings": {
+            "uniforms": [
+              {
+                "space": 3,
+                "register": "b0"
+              }
+            ],
+            "textures": [
+              {
+                "space": 2,
+                "register": "t0"
+              }
+            ],
+            "samplers": [
+              {
+                "space": 2,
+                "register": "s0"
+              }
+            ]
+          },
+          "artifact": "color.frag.dxil",
+          "sha256": "dc2e7cbf0b4721ec1c1b7a85ab352e67568efae83ce82453f7aeab701a3643eb",
+          "hlsl_sha256": "d3f07092f8db0f5023b36c7cd9caae7e49e5ae0a6202d6d5476145c9cc94c6b1"
+        },
+        {
+          "source": "generate.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 0,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "3d3cdc40ec5efc0d40241cc9f649c4d4fa4719f9d76c00f78930f04c3121d9a2",
+          "bindings": {
+            "uniforms": [
+              {
+                "space": 3,
+                "register": "b0"
+              }
+            ],
+            "textures": [],
+            "samplers": []
+          },
+          "artifact": "generate.frag.dxil",
+          "sha256": "aaca7835c22b119ce5eb8d510f07850e27323344e3f0d8d2dbc759f2cd03ec75",
+          "hlsl_sha256": "e4796b528556ff6d5faa1e3922463f2efefa7015786585303c7507b08e9d9e25"
+        },
+        {
+          "source": "blur.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 64,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "8b487714f7bd2ed9f3fe4d2b77a24de690b3467e26af0716f0be7e0ce1d1b6fd",
+          "bindings": {
+            "uniforms": [
+              {
+                "space": 3,
+                "register": "b0"
+              }
+            ],
+            "textures": [
+              {
+                "space": 2,
+                "register": "t0"
+              }
+            ],
+            "samplers": [
+              {
+                "space": 2,
+                "register": "s0"
+              }
+            ]
+          },
+          "artifact": "blur.frag.dxil",
+          "sha256": "1cd665987476a2c7f61965cb012965ae63d75b4630f0e761e23eef8a33923668",
+          "hlsl_sha256": "0822fd42185b4cde5978f1756d67ad24d9d9aa003c0726d86fe09f3d8bfb7465"
+        },
+        {
+          "source": "fusion.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 272,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "a7d4b4f5dec1f7907d53967d85d541eeb900ef97ef0f4fd1eefd461015e2c03e",
+          "bindings": {
+            "uniforms": [
+              {
+                "space": 3,
+                "register": "b0"
+              }
+            ],
+            "textures": [
+              {
+                "space": 2,
+                "register": "t0"
+              }
+            ],
+            "samplers": [
+              {
+                "space": 2,
+                "register": "s0"
+              }
+            ]
+          },
+          "artifact": "fusion.frag.dxil",
+          "sha256": "213b0d55ca81e54a414c9da3d5be6d14777ecd2f27ae774d2d0662fadd26295c",
+          "hlsl_sha256": "db370a395148c10f8af9fc820bbab3b4a48f15224ec61ce5513ff9d770ec52c2"
+        },
+        {
+          "source": "editor.frag",
+          "stage": "fragment",
+          "entrypoint": "main",
+          "samplers": 3,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 32,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0,
+              1,
+              2
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "0408900594c0092465d57fa6b6e71f8980553e8061aa2f02ec2bef57d39779bc",
+          "bindings": {
+            "uniforms": [
+              {
+                "space": 3,
+                "register": "b0"
+              }
+            ],
+            "textures": [
+              {
+                "space": 2,
+                "register": "t0"
+              },
+              {
+                "space": 2,
+                "register": "t1"
+              },
+              {
+                "space": 2,
+                "register": "t2"
+              }
+            ],
+            "samplers": [
+              {
+                "space": 2,
+                "register": "s0"
+              },
+              {
+                "space": 2,
+                "register": "s1"
+              },
+              {
+                "space": 2,
+                "register": "s2"
+              }
+            ]
+          },
+          "artifact": "editor.frag.dxil",
+          "sha256": "b078fd897837a06012d6cac6c5468023fcb8d18e0c932349ce03a353c5be42c0",
+          "hlsl_sha256": "61c7352d7d6d72cf542adedd697dde9def4737fc888391883f4aad5081a47d4b"
+        }
+      ]
+    },
+    "metal": {
+      "format": "msl",
+      "status": "source",
+      "runtime_enabled": false,
+      "shaders": [
+        {
+          "source": "quad.vert",
+          "stage": "vertex",
+          "entrypoint": "main0",
+          "samplers": 0,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 1,
+            "sampler_set": 0,
+            "sampler_bindings": [],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": [
+              {
+                "location": 0,
+                "type": "vec2"
+              },
+              {
+                "location": 1,
+                "type": "vec2"
+              }
+            ]
+          },
+          "input_sha256": "f5ff945d5cc12942fd1982b3054e1ba1695b54f3821c478eb002f8d0b3479b9f",
+          "bindings": {
+            "buffers": [
+              0
+            ],
+            "textures": [],
+            "samplers": []
+          },
+          "artifact": "quad.vert.msl",
+          "sha256": "b38ddac7440de15c9a9069a89df583ea394e29bec2e8a01d2f4f000ef00625ec"
+        },
+        {
+          "source": "texture.frag",
+          "stage": "fragment",
+          "entrypoint": "main0",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "016bb11f3598ccdb32e5592f7a896c5a5472fbd891e61d1cf57a670276c7d3c3",
+          "bindings": {
+            "buffers": [
+              0
+            ],
+            "textures": [
+              0
+            ],
+            "samplers": [
+              0
+            ]
+          },
+          "artifact": "texture.frag.msl",
+          "sha256": "b717cd992dac212bbb48700d7a9d100768bc5f261ed30155014a19c1edc7f2ec"
+        },
+        {
+          "source": "solid.frag",
+          "stage": "fragment",
+          "entrypoint": "main0",
+          "samplers": 0,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "a990cc3e59095da6a6d2d1f24602e1f10ce3d36bb4dec9b999443716821cfc44",
+          "bindings": {
+            "buffers": [
+              0
+            ],
+            "textures": [],
+            "samplers": []
+          },
+          "artifact": "solid.frag.msl",
+          "sha256": "b04c43e49e7c258dc002ff942c889a0aaf922cdbf570633f97e83380059c582a"
+        },
+        {
+          "source": "placement.frag",
+          "stage": "fragment",
+          "entrypoint": "main0",
+          "samplers": 2,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 80,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0,
+              1
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "ecc97fa135ff3e321f24eb45e032c407560d4c7afb524792623a22ee32eb0298",
+          "bindings": {
+            "buffers": [
+              0
+            ],
+            "textures": [
+              0,
+              1
+            ],
+            "samplers": [
+              0,
+              1
+            ]
+          },
+          "artifact": "placement.frag.msl",
+          "sha256": "8a83b8f8f825a42847f7a531a81b8dbd06c15a7c39e451d76b0c12fc15c00352"
+        },
+        {
+          "source": "placement.vert",
+          "stage": "vertex",
+          "entrypoint": "main0",
+          "samplers": 0,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 1,
+            "sampler_set": 0,
+            "sampler_bindings": [],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "01ef33b5e280ea715f6850c28e96936400e443b89cec0b8c602d943468465ab6",
+          "bindings": {
+            "buffers": [
+              0
+            ],
+            "textures": [],
+            "samplers": []
+          },
+          "artifact": "placement.vert.msl",
+          "sha256": "fbb56ab22f89e182ac367df85a9a57147cf6dfeaf07deef51357ae10d89c0341"
+        },
+        {
+          "source": "present.frag",
+          "stage": "fragment",
+          "entrypoint": "main0",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 32,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "c1198632b564fdd22a88cb38a09409297acd1fe84bafa13fe1fd79c1a3224d51",
+          "bindings": {
+            "buffers": [
+              0
+            ],
+            "textures": [
+              0
+            ],
+            "samplers": [
+              0
+            ]
+          },
+          "artifact": "present.frag.msl",
+          "sha256": "bdabfeea0b9697ff2aaa33e1e6dd86587e28be6843144d6809f0dcc8a5985497"
+        },
+        {
+          "source": "transition.frag",
+          "stage": "fragment",
+          "entrypoint": "main0",
+          "samplers": 3,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0,
+              1,
+              2
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "0303832f1db07a91db4d9e7f5d041b9a8e81c87ccfdfba7c86f4d750fff56fd1",
+          "bindings": {
+            "buffers": [
+              0
+            ],
+            "textures": [
+              0,
+              1,
+              2
+            ],
+            "samplers": [
+              0,
+              1,
+              2
+            ]
+          },
+          "artifact": "transition.frag.msl",
+          "sha256": "a8f6baabfaa88043e51f870fa797fed7352dedfd5d2c21cb995e96900931e078"
+        },
+        {
+          "source": "color.frag",
+          "stage": "fragment",
+          "entrypoint": "main0",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 32,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "13ec7c1ad286be9ddb697e2d1ef8dfa82e8954c54bfa139d4a3a7a3a75a1993e",
+          "bindings": {
+            "buffers": [
+              0
+            ],
+            "textures": [
+              0
+            ],
+            "samplers": [
+              0
+            ]
+          },
+          "artifact": "color.frag.msl",
+          "sha256": "48614c386548482700cc506b08339da4d9dacc90b1d32f2afc843d49909cd1ea"
+        },
+        {
+          "source": "generate.frag",
+          "stage": "fragment",
+          "entrypoint": "main0",
+          "samplers": 0,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 16,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "3d3cdc40ec5efc0d40241cc9f649c4d4fa4719f9d76c00f78930f04c3121d9a2",
+          "bindings": {
+            "buffers": [
+              0
+            ],
+            "textures": [],
+            "samplers": []
+          },
+          "artifact": "generate.frag.msl",
+          "sha256": "39009c8589f7001f8ffe04ae4a529c498767cb3e400f19a8ee7b456f020dc84b"
+        },
+        {
+          "source": "blur.frag",
+          "stage": "fragment",
+          "entrypoint": "main0",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 64,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "8b487714f7bd2ed9f3fe4d2b77a24de690b3467e26af0716f0be7e0ce1d1b6fd",
+          "bindings": {
+            "buffers": [
+              0
+            ],
+            "textures": [
+              0
+            ],
+            "samplers": [
+              0
+            ]
+          },
+          "artifact": "blur.frag.msl",
+          "sha256": "ef1b23531cf79210eeaf8d28900d8023dde07429ed847fe7a526d59ad21c94ea"
+        },
+        {
+          "source": "fusion.frag",
+          "stage": "fragment",
+          "entrypoint": "main0",
+          "samplers": 1,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 272,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "a7d4b4f5dec1f7907d53967d85d541eeb900ef97ef0f4fd1eefd461015e2c03e",
+          "bindings": {
+            "buffers": [
+              0
+            ],
+            "textures": [
+              0
+            ],
+            "samplers": [
+              0
+            ]
+          },
+          "artifact": "fusion.frag.msl",
+          "sha256": "a2e985f8c93ccc9f9d525edf3a17f4ccb50d457128bdfa0117c412b9edca6c66"
+        },
+        {
+          "source": "editor.frag",
+          "stage": "fragment",
+          "entrypoint": "main0",
+          "samplers": 3,
+          "uniform_buffers": 1,
+          "layout": {
+            "uniform_bytes": 32,
+            "uniform_binding": 0,
+            "uniform_set": 3,
+            "sampler_set": 2,
+            "sampler_bindings": [
+              0,
+              1,
+              2
+            ],
+            "storage_buffers": 0,
+            "storage_textures": 0,
+            "vertex_inputs": []
+          },
+          "input_sha256": "0408900594c0092465d57fa6b6e71f8980553e8061aa2f02ec2bef57d39779bc",
+          "bindings": {
+            "buffers": [
+              0
+            ],
+            "textures": [
+              0,
+              1,
+              2
+            ],
+            "samplers": [
+              0,
+              1,
+              2
+            ]
+          },
+          "artifact": "editor.frag.msl",
+          "sha256": "f66d91edc97e962fdb720b61d9844d45caec4218ce0beddb409a0dca4891687f"
+        }
+      ]
+    }
+  }
+}

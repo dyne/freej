@@ -1,6 +1,7 @@
 """Exercise extracted and installed Windows payloads with a system-only PATH."""
 import argparse
 import base64
+import csv
 import hashlib
 import json
 import os
@@ -46,13 +47,92 @@ def run_freej(executable, args, fixtures, env, log, code=0, marker=None):
     return result.returncode
 
 
+def gpu_diagnostics(executable, fixtures, env, work):
+    cases = []
+    for name, args, code, tokens in [
+            ('info', ['--gpu-info'], 0, (b'compiled=none', b'requested=auto', b'used=cpu')),
+            ('off-info', ['--gpu=off', '--gpu-info'], 0, (b'reason=off', b'used=cpu')),
+            ('auto-info', ['--gpu=auto', '--gpu-info'], 0, (b'windows-profile-cpu-only', b'draw=unverified')),
+            ('bad-option', ['--gpu-info', '--unknown'], 2, (b'GPU startup:',)),
+            *[(driver, ['--gpu='+driver, *MEDIA], 2,
+               (('requested='+driver).encode(), b'compiled-out', b'draw=unverified'))
+              for driver in ('vulkan', 'direct3d12', 'metal')]]:
+        log = work / ('gpu-'+name+'.log')
+        run_freej(executable, args, fixtures, env, log, code)
+        output = log.read_bytes()
+        assert all(token in output for token in tokens), (name, output)
+        assert PLAYBACK_MARKER not in output.lower() and b'draw=verified' not in output, (name, output)
+        cases.append(dict(case=name, exit=code, log_sha256=sha(log)))
+    return cases
+
+
+def captured_cpu(prefix, *, expect_audio):
+    metadata = json.loads(prefix.with_suffix('.json').read_text())
+    assert metadata['pixel_format'] == 'RGBA8' and metadata['audio_format'] == 'float32-native'
+    size = metadata['width'] * metadata['height'] * 4
+    assert size > 0
+    with prefix.with_suffix('.csv').open() as stream:
+        rows = list(csv.DictReader(stream))
+    pixels = prefix.with_suffix('.rgba').read_bytes()
+    assert rows and len(pixels) == len(rows) * size, 'Missing or incomplete CPU frame capture'
+    frames = {}
+    for index, row in enumerate(rows):
+        key = (int(row['base_us']), int(row['second_us']))
+        if key[0] >= 0:
+            digest = hashlib.sha256(pixels[index*size:(index+1)*size]).hexdigest()
+            assert key not in frames or frames[key] == digest, 'Unstable pixels at the same source timestamps'
+            frames[key] = digest
+    assert len(frames) >= 3, 'Insufficient decoded frame coverage'
+    audio = prefix.with_suffix('.f32')
+    audio_bytes = audio.stat().st_size
+    assert audio_bytes % 4 == 0, 'Invalid PCM layout'
+    if expect_audio:
+        assert metadata['sample_rate'] > 0 and metadata['channels'] > 0 and audio_bytes > 0, 'Primary sound was not captured'
+        assert audio_bytes % (metadata['channels'] * 4) == 0, 'Incomplete PCM sample frame'
+    else:
+        assert metadata['sample_rate'] == 0 and metadata['channels'] == 0 and audio_bytes == 0, 'Known silent fixture produced sound'
+    return dict(metadata=metadata, frames=frames, audio_sha256=sha(audio),
+                artifacts={suffix:sha(prefix.with_suffix(suffix)) for suffix in ('.json','.csv','.rgba','.f32')})
+
+
+def compare_cpu(reference, actual):
+    assert reference['metadata'] == actual['metadata'], 'CPU media layout changed'
+    common = set(reference['frames']) & set(actual['frames'])
+    assert len(common) >= 3, 'No matched decoded CPU frames'
+    assert all(reference['frames'][key] == actual['frames'][key] for key in common), 'GPU option changed CPU pixels'
+    assert reference['audio_sha256'] == actual['audio_sha256'], 'GPU option changed primary sound'
+    return len(common)
+
+
+def gpu_smoke(executable, fixtures, env, work):
+    report = dict(profile='windows-lite', compiled_drivers=[],
+                  diagnostics=gpu_diagnostics(executable, fixtures, env, work), captures={})
+    reference = None
+    for mode in ('default', 'off', 'auto'):
+        prefix = work / ('gpu-cpu-'+mode)
+        capture_env = dict(env, FREEJ_PLAYBACK_CAPTURE=str(prefix))
+        args = ([] if mode == 'default' else ['--gpu='+mode]) + list(MEDIA)
+        run_freej(executable, args, fixtures, capture_env, prefix.with_suffix('.log'), marker=PLAYBACK_MARKER)
+        # The checksum-locked installed MEDIA fixtures contain video only.
+        # Nonempty primary PCM is separately checked by windows-playback.
+        capture = captured_cpu(prefix, expect_audio=False)
+        matched = compare_cpu(reference, capture) if reference else len(capture['frames'])
+        reference = reference or capture
+        report['captures'][mode] = dict(matched_frames=matched, audio_sha256=capture['audio_sha256'],
+                                        artifacts=capture['artifacts'])
+    report['native_gpu'] = 'unavailable: reduced CPU presenter; no driver draw or Windows GPU qualification'
+    (work / 'gpu-results.json').write_text(json.dumps(report, indent=2)+'\n')
+    return report
+
+
 def smoke_installed(a):
     work = a.logs.resolve()
     env = runtime_env(work)
     executable, fixtures = a.freej.resolve(), a.fixtures.resolve()
     run_freej(executable, ['-h'], fixtures, env, work / 'help.log', marker=b'usage')
     run_freej(executable, MEDIA, fixtures, env, work / 'playback.log', marker=PLAYBACK_MARKER)
-    print('Installed FreeJ help and playback passed.')
+    gpu_smoke(executable, fixtures, env, work)
+    print('Installed FreeJ help, playback, GPU selection diagnostics and exact CPU fallback passed.')
 
 
 def smoke(a):
@@ -104,6 +184,8 @@ def smoke(a):
         run('missing-file', ['missing movie.mkv'], 1, b'missing movie.mkv')
         run('unsupported-option', ['--unsupported-option'], 1)
         run('missing-script', ['-j', 'missing-show.js'], 1, b'missing-show.js')
+        report['gpu'] = gpu_smoke(executable, fixtures, env, work)
+        save()
         # Reuse all settled reference pixels and error/close contracts. Its child
         # processes inherit the same clean PATH and empty plugin directories.
         result = subprocess.run([sys.executable, str(Path(__file__).with_name('show.py')),

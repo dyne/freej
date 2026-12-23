@@ -1,5 +1,6 @@
 #include "playback.h"
 #include "show_host.h"
+#include "gpu_options.h"
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -15,6 +16,11 @@ bool png(const wchar_t *path) {
 }
 
 int wmain(int argc, wchar_t **argv) {
+  auto gpu = freej_windows::gpu_options(argc, argv);
+  if (!gpu.diagnostic.empty()) std::cerr << gpu.diagnostic;
+  if (gpu.stop) return gpu.status;
+  argc = static_cast<int>(gpu.arguments.size());
+  argv = gpu.arguments.data();
   const auto utf8 = [](const wchar_t *path) {
     const auto bytes = std::filesystem::path(path).u8string();
     return std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
@@ -24,6 +30,9 @@ int wmain(int argc, wchar_t **argv) {
     std::cout << "FreeJ Windows local playback\nusage: freej BASE [SECOND] [OVERLAY.png]\n"
                  "       freej BASE OVERLAY.png\n"
                  "       freej -j SHOW.js\n"
+                 "       --gpu auto|off|vulkan|direct3d12|metal; --gpu-info\n"
+                 "GPU compiled drivers: none (windows-lite CPU presenter). Default off.\n"
+                 "Auto retains CPU playback; explicit GPU drivers fail before playback.\n"
                  "Shows support MovieLayer/ImageLayer(filename), add_layer, start/stop,\n"
                  "place({x,y,width,height,opacity}), set_blit, Filter(registration),\n"
                  "add_filter, set_parameter(name or one-based index, values), run(seconds), quit.\n"

@@ -50,7 +50,8 @@ try:
                                stderr=subprocess.PIPE)
     if not select.select([manager.stdout], [], [], 10)[0] or manager.stdout.readline() != b"ready\n":
         raise RuntimeError("private window manager did not become ready")
-    for mode in ("no-bridge", *extra_modes, "normal"):
+    restore_modes=("no-restore-observation","stale-restore") if driver.name=="gpu-present-driver" else ()
+    for mode in ("no-bridge", *extra_modes, *restore_modes, "normal"):
         argv=[str(driver),str(run/mode),str(font),mode]
         started=datetime.datetime.now(datetime.timezone.utc).isoformat()
         result = subprocess.run(argv, env=env,
@@ -85,8 +86,20 @@ try:
         elif mode == "no-exception":
             if result.returncode!=1 or b"encoding exception injection reached" not in result.stdout:
                 raise RuntimeError("disabled exception did not discriminate recovery")
+        elif mode == "no-restore-observation":
+            if result.returncode!=1 or b"restored content" not in result.stdout:
+                raise RuntimeError("one-read restore control did not reject stale X11 pixels")
+            receipt=json.loads((run/mode/"400x300-100-restore.json").read_text())
+            if not (receipt['first_mismatches']>0 and receipt['observations']==1 and
+                    receipt['present_delta']==1 and not receipt['matched']):
+                raise RuntimeError("invalid stale restore negative receipt")
         elif result.returncode:
             raise RuntimeError("forced GPU presentation failed: " + result.stdout.decode())
+        if mode=="stale-restore":
+            receipt=json.loads((run/mode/"400x300-100-restore.json").read_text())
+            if not (receipt['first_mismatches']>0 and receipt['observations']>1 and
+                    receipt['present_delta']==1 and receipt['matched']):
+                raise RuntimeError("delayed restore observation was not exercised")
 finally:
     if manager is not None:
         manager.terminate()
