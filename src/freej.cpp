@@ -29,6 +29,9 @@
 #include "gpu/editor_review.h"
 #include "gpu/live.h"
 #endif
+#if FREEJ_GPU_CLI_RECORDING
+#include "gpu/record_cli.h"
+#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +41,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <chrono>
+#include <charconv>
 #include <exception>
 #include <memory>
 #include <optional>
@@ -80,6 +84,8 @@ static const char *help =
 " .       compiled drivers: none; explicit vulkan fails before playback\n"
 #endif
 " .   --gpu-info   diagnose selection and exit without opening a show\n"
+" .   --record-vaapi FILE.mkv --record-frames N [--record-device /dev/dri/renderD128]\n"
+" .                finite GPU show recording; requires --gpu vulkan\n"
 " .   --scheduler live|timeline   startup policy (default live)\n"
 " .       timeline accepts one local movie; select live next launch to roll back\n"
 " .   -v   version information\n"
@@ -100,10 +106,15 @@ static const char *help =
 static const char *short_options = "-hvD:gas:S:nj:p:cgf:F";
 static const option long_options[]={{"scheduler",required_argument,nullptr,1000},
   {"gpu",required_argument,nullptr,1001},{"gpu-info",no_argument,nullptr,1002},
+  {"record-vaapi",required_argument,nullptr,1003},{"record-frames",required_argument,nullptr,1004},
+  {"record-device",required_argument,nullptr,1005},
   {nullptr,0,nullptr,0}};
 freej_engine::SchedulerMode scheduler=freej_engine::SchedulerMode::live;
 bool scheduler_selected=false,size_selected=false;
 std::vector<std::string> input_files;
+std::string recording_path,recording_device;
+std::int64_t recording_frames=0;
+bool recording_requested=false,recording_path_selected=false,recording_device_selected=false;
 
 /* this is the global FreeJ context */
 Context *freej = NULL;
@@ -131,13 +142,19 @@ bool opengl = false;
 // Parse on a private argv before Context construction or legacy -j file checks.
 // getopt consumes option arguments and respects --, so filenames cannot become
 // GPU options. Leave the legacy parser and its behavior alone when absent.
+static bool is_script_path(const char *path);
 static std::optional<int> gpu_startup(int argc, char **argv) {
   using namespace freej_gpu;
   std::vector<char *> arguments(argv, argv + argc);
   arguments.push_back(nullptr);
   Mode mode = Mode::off;
   bool selected=false, info=false, seen=false, compatible=true, help_requested=false, version_requested=false, scheduler_seen=false;
-  std::string screen_type="sdl", startup_scheduler="live", invalid;
+  std::string screen_type="sdl", startup_scheduler="live", invalid;bool recording=false;
+  std::string record_invalid;unsigned scripts=0,sources=0,sizes=0,rates=0;
+  auto record_integer=[](std::string_view value,int &result) {
+    auto parsed=std::from_chars(value.data(),value.data()+value.size(),result);
+    return parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && result>0;
+  };
   const int saved_opterr=opterr;
   opterr=0; optind=0;
   for (;;) {
@@ -156,7 +173,13 @@ static std::optional<int> gpu_startup(int argc, char **argv) {
       selected=true;
       try { mode=parse_mode(optarg); }
       catch (const std::exception &failure) { invalid=failure.what(); }
+    } else if(code>=1003 && code<=1005) {
+      seen=true;recording=true;recording_requested=true;
+      const std::string name=code==1003?"--record-vaapi":code==1004?"--record-frames":"--record-device";
+      if(token!=name && !token.starts_with(name+"="))invalid="recording options require their full names";
+      if(!*optarg)invalid="recording option values must not be empty";
     } else if (code == '?') {
+      if(token.starts_with("--record"))seen=true;
       if (token.starts_with("--gp")) seen=true;
       invalid="invalid option or missing argument";
     } else if (code == 'S') screen_type=optarg;
@@ -167,6 +190,16 @@ static std::optional<int> gpu_startup(int argc, char **argv) {
       scheduler_seen=true;
     }
     else if (code == 'g') compatible=false;
+    else if(code=='s') {
+      std::string_view value=optarg;auto split=value.find('x');int w=0,h=0;
+      if(++sizes>1 || split==std::string_view::npos || !record_integer(value.substr(0,split),w) ||
+         !record_integer(value.substr(split+1),h) || w>4096 || h>4096 || w%2 || h%2 ||
+         std::uint64_t(w)*h*4>32*1024*1024)record_invalid="recording size requires one even WIDTHxHEIGHT within 4096 and 32 MiB";
+    }
+    else if(code=='f') {int value=0;if(++rates>1 || !record_integer(optarg,value) || value>1000)record_invalid="recording fps requires one integer 1..1000";}
+    else if(code=='j')++scripts;
+    else if(code==1) {if(is_script_path(optarg))++scripts;else ++sources;}
+    else if(code=='p')record_invalid="processing scripts are unavailable for finite recording";
     else if (code == 'h') help_requested=true;
     else if (code == 'v') version_requested=true;
   }
@@ -177,8 +210,13 @@ static std::optional<int> gpu_startup(int argc, char **argv) {
   }
   if (help_requested) { fprintf(stdout,"%s",help); return 0; }
   if (version_requested) { fprintf(stdout,"%s %s\n",PACKAGE,VERSION); return 0; }
+  if(recording && (scripts>1 || (scripts==0 && sources==0)))record_invalid="recording requires one show script or at least one source; duplicate scripts are unsupported";
+  if(recording && !record_invalid.empty()) {fprintf(stderr,"GPU startup: %s\n",record_invalid.c_str());return 2;}
   if (info && !selected) mode=Mode::automatic;
   compatible=compatible && screen_type == "sdl" && startup_scheduler == "live";
+  if(recording && (!selected || mode!=Mode::vulkan || info || !compatible || !FREEJ_GPU_CLI_RECORDING)) {
+    fprintf(stderr,"GPU startup: VA-API recording requires native live --gpu vulkan and a supported Linux compatibility build\n");return 2;
+  }
   constexpr bool compiled=FREEJ_GPU_CLI_VULKAN;
   Observation observation;
 #if FREEJ_GPU_CLI_VULKAN
@@ -227,6 +265,17 @@ void cmdline(int argc, char **argv) {
     switch(res) {
     case 1001: case 1002: // Already validated before runtime setup.
       break;
+    case 1003:
+      if(recording_path_selected || !*optarg)throw std::runtime_error("record destination requires one nonempty path");
+      recording_path_selected=true;recording_path=optarg;break;
+    case 1004: {
+      char *end=nullptr;errno=0;auto value=strtoll(optarg,&end,10);
+      if(recording_frames || errno || !end || *end || value<=0 || value>1000000)throw std::runtime_error("record frames requires one integer 1..1000000");
+      recording_frames=value;break;
+    }
+    case 1005:
+      if(recording_device_selected || !*optarg)throw std::runtime_error("record device requires one nonempty path");
+      recording_device_selected=true;recording_device=optarg;break;
     case 1000:
       if (scheduler_selected) throw freej_edit::Error("invalid_request","/scheduler","scheduler may be selected only once at startup");
       scheduler=freej_engine::parse_scheduler(optarg); scheduler_selected=true;
@@ -302,6 +351,7 @@ void cmdline(int argc, char **argv) {
    case 'j':
       fd = fopen(optarg,"r");
       if(!fd) {
+	if(recording_requested)throw std::runtime_error("recording show script could not be opened");
 	error("can't open JS file '%s': %s", optarg, strerror(errno));
 	error("missing script, fatal error.");
 	exit(0);
@@ -411,7 +461,7 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
   std::unique_ptr<Context> context;
   bool gpu_show_failed=false;
   try {
-    interrupt.emplace();
+    interrupt.emplace(recording_requested);
     context = std::make_unique<Context>();
     freej = context.get();
   } catch (const std::exception& failure) {
@@ -428,6 +478,8 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
   std::shared_ptr<const freej_edit::Project> timeline_project;
   try {
     cmdline(argc,argv);
+    if(recording_requested && (!recording_path_selected || !recording_frames || processing[0] || !startstate))
+      throw std::runtime_error("recording requires both --record-vaapi FILE.mkv and --record-frames N");
     if (freej_engine::InterruptSignal::requested()) return 130;
     if (scheduler==freej_engine::SchedulerMode::timeline) {
       if (input_files.size()!=1 || processing[0])
@@ -459,6 +511,28 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
   }
   screen = viewport;
   if (fullscreen) screen->fullscreen();
+
+#if FREEJ_GPU_CLI_RECORDING
+  if(recording_requested) {
+    int status=0;
+    {
+      auto watcher=watch_live_interrupt(*freej);
+      try {
+        freej_gpu::RecordingFileOptions options;options.destination=recording_path;options.device=recording_device;
+#ifdef FREEJ_RECORDING_SOFTWARE_FIXTURE
+        options.test_encoder="ffv1";
+        if(const auto *fault=getenv("FREEJ_RECORDING_TEST_FAULT"))options.test_fault=fault;
+#endif
+        freej_gpu::record_show_setup(*freej,std::move(options),recording_frames,fps,javascript,input_files);
+      }catch(const std::exception &failure) {error("Recording: %s",failure.what());status=2;}
+    }
+    fflush(stdout);context.reset();freej=nullptr;command_line_layers.clear();
+#ifdef WITH_AUDIO
+    PipeWireClient::PackUpAndGoHome();
+#endif
+    return freej_engine::InterruptSignal::requested()?130:status;
+  }
+#endif
 
   if (scheduler==freej_engine::SchedulerMode::timeline) {
     int status=0;

@@ -1,4 +1,5 @@
 #include "live.h"
+#include "record_live.h"
 #include "replay.h"
 #include "picture_render.h"
 #include "picture_operation.h"
@@ -589,6 +590,17 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
   if(!dispatched){had_error=true;throw std::runtime_error("GPU live native viewport dispatch unavailable");}
   return handled;
 }
+}
+RecordingSubmit record_live(ViewPort &screen,RecordingSink &sink,RecordingStamp stamp,const std::vector<float> &audio) {
+  return sink.submit(stamp,audio,[&]() -> freej_engine::FrameLease {
+    if(!DeviceOwner::is_native_thread())throw std::logic_error("native recording snapshot required");
+    if(!outputs.contains(&screen))return {};
+    // Keep the lock guard in the library that owns SurfaceLock's TLS, also
+    // when the GPU executable and libfreej are independently linked objects.
+    // This uses the production snapshot path and its shared readback cache.
+    freej_engine::FrameAccess::capture(screen,true);
+    return freej_engine::FrameAccess::viewport(screen);
+  });
 }
 bool live_failed(){return had_error.load();}
 bool compose_live_picture(ViewPort &screen,freej_engine::FrameLease frame,std::chrono::nanoseconds timestamp) {
