@@ -26,6 +26,7 @@
 #include "gpu/device_policy.h"
 #if FREEJ_GPU_CLI_VULKAN
 #include "gpu/device_probe.h"
+#include "gpu/editor_review.h"
 #include "gpu/live.h"
 #endif
 
@@ -538,6 +539,9 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
 }
 
 int main(int argc,char **argv) {
+#if FREEJ_GPU_CLI_VULKAN
+  freej_gpu::install_editor_review();
+#endif
   if (argc>1 && strcmp(argv[1],"edit")==0)
     return freej_edit::cli(argc-1,argv+1,[](const std::string &show) {
       VideoEncoder::set_rehearsal_mode(true);
