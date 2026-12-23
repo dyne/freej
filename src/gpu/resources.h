@@ -38,6 +38,8 @@ public:
   bool materialize(FrameToken,std::vector<unsigned char>&); // Explicit CPU consumer, may wait.
   enum class Present { failed, deferred, submitted };
   Present present(FrameToken,SDL_Window*);
+  struct ReviewLayer { SDL_FRect image; SDL_GPUTexture *overlay; };
+  Present present(FrameToken,SDL_Window*,const ReviewLayer*);
   bool bind_window(std::uint64_t output,SDL_Window*);
   bool available(std::uint64_t output); // Poll only; never materialize or wait.
   void detach(std::uint64_t output);

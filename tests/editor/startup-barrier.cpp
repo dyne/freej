@@ -11,6 +11,10 @@
 #include <mutex>
 #include <string>
 #include <sys/stat.h>
+#ifdef FREEJ_TEST_REVIEW_GPU
+#include <set>
+#include <map>
+#endif
 #include "editor/play_profile.h"
 #include <config.h>
 #ifdef FREEJ_HAVE_LIBRESSL
@@ -67,6 +71,74 @@ void screen_trace(const char *event,const std::string &fields={}) {
       double(now.tv_sec)+double(now.tv_nsec)/1000000000,fields.c_str());
   if (std::fclose(file)) _exit(135);
 }
+#ifdef FREEJ_TEST_REVIEW_GPU
+void screen_release(const char*);
+void preparation_notice(char);
+// Only the separately wrapped production driver includes these controls.
+// A one-byte file changes state without sleeping or holding the SDL thread.
+namespace {
+std::set<SDL_GPUCommandBuffer*> review_present_commands;
+std::map<SDL_Window*,SDL_GPUDevice*> review_devices;
+char review_control() {
+  const auto *path=std::getenv("FREEJ_TEST_REVIEW_CONTROL");if(!path)return 0;
+  auto *file=std::fopen(path,"rb");if(!file)return 0;
+  const auto value=std::fgetc(file);std::fclose(file);return char(value);
+}
+}
+extern "C" bool __real_SDL_AcquireGPUSwapchainTexture(SDL_GPUCommandBuffer*,SDL_Window*,SDL_GPUTexture**,Uint32*,Uint32*);
+extern "C" bool __real_SDL_ClaimWindowForGPUDevice(SDL_GPUDevice*,SDL_Window*);
+extern "C" bool __wrap_SDL_ClaimWindowForGPUDevice(SDL_GPUDevice *device,SDL_Window *window) {
+  const auto ok=__real_SDL_ClaimWindowForGPUDevice(device,window);
+  if(ok)review_devices[window]=device;
+  return ok;
+}
+extern "C" SDL_GPUFence *__real_SDL_SubmitGPUCommandBufferAndAcquireFence(SDL_GPUCommandBuffer*);
+extern "C" bool __real_SDL_QueryGPUFence(SDL_GPUDevice*,SDL_GPUFence*);
+extern "C" bool __real_SDL_WaitForGPUFences(SDL_GPUDevice*,bool,SDL_GPUFence*const*,Uint32);
+extern "C" bool __wrap_SDL_AcquireGPUSwapchainTexture(SDL_GPUCommandBuffer *command,SDL_Window *window,SDL_GPUTexture **texture,Uint32 *width,Uint32 *height) {
+  const auto control=review_control();
+  if(control=='D') {
+    *texture=nullptr;*width=*height=0;
+    static unsigned deferred=0;if(deferred++<4)screen_trace("gpu_deferred");
+    return true;
+  }
+  if(control=='W') {
+    if(review_devices.contains(window))SDL_ReleaseWindowFromGPUDevice(review_devices.at(window),window);
+    screen_trace("gpu_window_loss");SDL_SetError("injected review window loss");return false;
+  }
+  const auto ok=__real_SDL_AcquireGPUSwapchainTexture(command,window,texture,width,height);
+  if(ok && *texture)review_present_commands.insert(command);
+  return ok;
+}
+extern "C" SDL_GPUFence *__wrap_SDL_SubmitGPUCommandBufferAndAcquireFence(SDL_GPUCommandBuffer *command) {
+  const auto window=review_present_commands.erase(command)!=0;
+  if(review_control()=='F') {
+    SDL_SubmitGPUCommandBuffer(command);screen_trace("gpu_submit_failed");
+    SDL_SetError("injected review submit failure");return nullptr;
+  }
+  auto *fence=__real_SDL_SubmitGPUCommandBufferAndAcquireFence(command);
+  if(fence && window) {
+    screen_trace("gpu_presentation");
+    static bool first=true;
+    if(first) {
+      first=false;preparation_notice('V');
+      if(std::getenv("FREEJ_TEST_SCREEN_PRESENT_RELEASE"))screen_release("FREEJ_TEST_SCREEN_PRESENT_RELEASE");
+    }
+  }
+  return fence;
+}
+extern "C" bool __wrap_SDL_QueryGPUFence(SDL_GPUDevice *device,SDL_GPUFence *fence) {
+  if(review_control()=='H') {
+    static bool held=false;if(!held){held=true;screen_trace("gpu_fence_held");}
+    return false;
+  }
+  return __real_SDL_QueryGPUFence(device,fence);
+}
+extern "C" bool __wrap_SDL_WaitForGPUFences(SDL_GPUDevice *device,bool all,SDL_GPUFence *const*fences,Uint32 count) {
+  if(std::getenv("FREEJ_TEST_REVIEW_CONTROL")) {screen_trace("gpu_blocking_wait");_exit(140);}
+  return __real_SDL_WaitForGPUFences(device,all,fences,count);
+}
+#endif
 void screen_release(const char *name) {
   const auto *release=std::getenv(name);
   if (!release) _exit(130);
@@ -96,6 +168,53 @@ extern "C" bool SDL_InitSubSystem(SDL_InitFlags flags) {
   }
   return ok;
 }
+#ifndef FREEJ_TEST_WRAP
+namespace {
+char review_ui_fault(bool consume=false) {
+  const auto *path=std::getenv("FREEJ_TEST_REVIEW_UI_FAULT");if(!path)return 0;
+  auto *file=std::fopen(path,consume?"r+b":"rb");if(!file)return 0;
+  const auto value=std::fgetc(file);
+  if(consume){std::rewind(file);std::fputc('0',file);}
+  std::fclose(file);return char(value);
+}
+}
+extern "C" bool SDL_GetWindowSizeInPixels(SDL_Window *window,int *w,int *h) {
+  const auto fault=review_ui_fault();
+  if(fault=='Z') {
+    if(w)*w=0;if(h)*h=0;static unsigned notices=0;if(notices++<4)screen_trace("review_ui_zero");return true;
+  }
+  if(fault=='B') {
+    review_ui_fault(true);if(w)*w=4097;if(h)*h=4097;screen_trace("review_ui_budget");return true;
+  }
+  return reinterpret_cast<bool (*)(SDL_Window*,int*,int*)>(dlsym(RTLD_NEXT,"SDL_GetWindowSizeInPixels"))(window,w,h);
+}
+extern "C" SDL_Surface *SDL_CreateSurface(int w,int h,SDL_PixelFormat format) {
+  if(review_ui_fault()=='U') {
+    review_ui_fault(true);screen_trace("review_ui_surface_failed");SDL_SetError("injected review UI allocation failure");return nullptr;
+  }
+  return reinterpret_cast<SDL_Surface *(*)(int,int,SDL_PixelFormat)>(dlsym(RTLD_NEXT,"SDL_CreateSurface"))(w,h,format);
+}
+extern "C" SDL_Renderer *SDL_CreateSoftwareRenderer(SDL_Surface *surface) {
+  if(review_ui_fault()=='R') {
+    review_ui_fault(true);screen_trace("review_ui_renderer_failed");SDL_SetError("injected review UI renderer allocation failure");return nullptr;
+  }
+  return reinterpret_cast<SDL_Renderer *(*)(SDL_Surface*)>(dlsym(RTLD_NEXT,"SDL_CreateSoftwareRenderer"))(surface);
+}
+namespace {
+void review_event(const SDL_Event *event,bool ok) {
+  if(ok && event && event->type==SDL_EVENT_KEY_UP && std::getenv("FREEJ_TEST_REVIEW_EVENT_TRACE"))
+    screen_trace("review_key_up",",\"key\":"+std::to_string(event->key.key));
+}
+}
+extern "C" bool SDL_PollEvent(SDL_Event *event) {
+  const auto ok=reinterpret_cast<bool(*)(SDL_Event*)>(dlsym(RTLD_NEXT,"SDL_PollEvent"))(event);
+  review_event(event,ok);return ok;
+}
+extern "C" bool SDL_WaitEventTimeout(SDL_Event *event,Sint32 timeout) {
+  const auto ok=reinterpret_cast<bool(*)(SDL_Event*,Sint32)>(dlsym(RTLD_NEXT,"SDL_WaitEventTimeout"))(event,timeout);
+  review_event(event,ok);return ok;
+}
+#endif
 extern "C" SDL_AudioStream *SDL_OpenAudioDeviceStream(SDL_AudioDeviceID device,const SDL_AudioSpec *spec,
     SDL_AudioStreamCallback callback,void *data) {
 #ifdef FREEJ_TEST_WRAP

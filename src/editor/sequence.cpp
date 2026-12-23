@@ -889,6 +889,26 @@ Json SubtitleAttachment::source_json() const {
   return Json::Object{{"asset",asset},{"stream",stream},{"sha256",source_digest}};
 }
 
+freej_engine::FrameLease materialize_sequence_preview(const SequencePreview &preview) {
+  auto frame=std::make_shared<freej_engine::Frame>();
+  frame->layout={preview.width,preview.height,std::size_t(preview.width)*4,freej_engine::FrameFormat::rgba32};
+  frame->pixels.resize(std::size_t(preview.width)*preview.height,preview.transparent?0u:0xff000000u);
+  for(const auto &item:preview.draws) {
+    if(!item.draw.alpha.num)continue;
+    for(unsigned y=0;y<preview.height;++y) {
+      check_preview_interrupt();
+      for(unsigned x=0;x<preview.width;++x) {
+        int sx,sy;if(!item.draw.placement.sample(x,y,sx,sy))continue;
+        const auto value=item.source->pixels.at(std::size_t(sy)*item.source->layout.width+sx);
+        const std::uint8_t rgb[]={std::uint8_t(value>>16),std::uint8_t(value>>8),std::uint8_t(value)};
+        blend_rgb(frame->pixels[std::size_t(y)*preview.width+x],rgb,item.draw.alpha);
+      }
+    }
+  }
+  if(preview.normalize_hidden)for(auto &pixel:frame->pixels)if(!(pixel>>24))pixel=0;
+  return frame;
+}
+
 const VideoPlacement &SequenceLayout::placement(const SequenceClip &clip) const {
   static const VideoPlacement full_canvas;
   const auto found=placements.find(clip.id);
