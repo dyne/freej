@@ -46,6 +46,13 @@ window close return 0. This Windows profile provides local playback and scripted
 composition; device capture, text/geometry layers, encoding and controllers are
 unavailable.
 
+GPU selection is CPU-only in this package: `--gpu=off` and `--gpu=auto`
+retain playback, and `--gpu-info` reports the compiled driver set as `none`.
+Forced Vulkan/Direct3D12/Metal and malformed GPU options return 2 before
+playback. Offline shader assets do not change this boundary. GPU vendor DLLs
+and shader compilers are unnecessary. See the qualification commands and
+unavailable desktop capture matrix in `windows.md`.
+
 SpiderMonkey is statically linked with its merged Rust/support archive, with
 jemalloc disabled. It needs no external JS DLL, ICU data directory, startup
 snapshot or engine scripts. Its system/compiler runtime dependencies are

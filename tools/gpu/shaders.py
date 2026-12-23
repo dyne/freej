@@ -60,6 +60,11 @@ def regenerate(root, compiler, validator):
     if version != COMPILER or not val_version.startswith(VALIDATOR + ' '):
         raise ValueError('pinned compiler/validator version required: ' + version + '; ' + val_version)
     manifest = dict(schema=1, compiler=COMPILER, validator=VALIDATOR, flags=FLAGS, shaders=[])
+    previous = json.loads((root / 'manifest.json').read_text()) if (root / 'manifest.json').exists() else {}
+    if 'portable_sha256' in previous:
+        # A no-op SPIR-V regeneration must preserve the native artifact lock.
+        # Changed inputs require portable_shaders.py regeneration before use.
+        manifest['portable_sha256'] = previous['portable_sha256']
     # Compilation uses stable basenames in a private directory: no checkout paths in output.
     with tempfile.TemporaryDirectory(prefix='freej-glsl-') as tmp:
         work = Path(tmp)
@@ -72,7 +77,7 @@ def regenerate(root, compiler, validator):
             validate_stage(data, stage)
             manifest['shaders'].append(dict(source=name, stage=stage, samplers=samplers,
                 uniform_buffers=1, source_sha256=sha(source), artifact_sha256=sha(data)))
-        (work / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        (work / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', newline='\n')
         verify(work)
         # All compiler/validator operations succeeded before replacing any input.
         for name, _, _ in SHADERS:

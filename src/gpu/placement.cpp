@@ -1,5 +1,6 @@
 #include "placement.h"
 #include "shader_registry.h"
+#include "placement_pipeline.h"
 #include <layout_fit.h>
 #include <algorithm>
 #include <cmath>
@@ -186,12 +187,7 @@ PlacementRenderer::PlacementRenderer(SDL_GPUDevice *device):device_(device) {
     const auto assets=freej::gpu::shader_assets();
     vertex_=SDL_CreateGPUShader(device_,&assets[4].info);checked(vertex_);
     fragment_=SDL_CreateGPUShader(device_,&assets[3].info);checked(fragment_);
-    const SDL_GPUColorTargetDescription color{SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,{}};
-    SDL_GPUGraphicsPipelineCreateInfo info{};
-    info.vertex_shader=vertex_;info.fragment_shader=fragment_;
-    info.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-    info.target_info={&color,1,SDL_GPU_TEXTUREFORMAT_INVALID,false};
-    pipeline_=SDL_CreateGPUGraphicsPipeline(device_,&info);checked(pipeline_);
+    pipeline_=freej::gpu::create_placement_pipeline(device_,vertex_,fragment_);checked(pipeline_);
     SDL_GPUSamplerCreateInfo sample{};
     sample.address_mode_u=sample.address_mode_v=sample.address_mode_w=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     sampler_=SDL_CreateGPUSampler(device_,&sample);checked(sampler_);

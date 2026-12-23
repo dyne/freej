@@ -42,9 +42,13 @@ std::vector<std::uint32_t> window_pixels(SDL_Window *w,int width,int height) {
 int main(int argc,char **argv)try {
   require(argc==4,"usage: gpu-present-driver destination font normal|no-bridge");
   const std::filesystem::path dest=argv[1];std::filesystem::create_directories(dest);
+  const std::string mode=argv[3];
+  const bool delayed=mode=="stale-restore" || mode=="no-restore-observation";
   if(std::string(argv[3])!="no-bridge")enable_live();
   require(TTF_Init(),"TTF init");
-  for(auto [width,height]:{std::pair{400,300},std::pair{1280,720}})for(int scale:{100,150}) {
+  const auto dimensions=delayed?std::vector{std::pair{400,300}}:std::vector{std::pair{400,300},std::pair{1280,720}};
+  const auto scales=delayed?std::vector{100}:std::vector{100,150};
+  for(auto [width,height]:dimensions)for(int scale:scales) {
     SdlScreen screen;require(screen.init(width,height,32),"live viewport init");
     auto *w=window();const auto id=SDL_GetWindowID(w);
     Raster background(width,height);
@@ -130,6 +134,15 @@ int main(int argc,char **argv)try {
     require(visible==scaled_expected,"final nearest scale to drawable");
     }
     require(SDL_SetWindowSize(w,width,height),"restore drawable size");SDL_SyncWindow(w);SDL_PumpEvents();
+    std::vector<std::uint32_t> expected_rgb(logical->pixels.size());
+    std::transform(logical->pixels.begin(),logical->pixels.end(),expected_rgb.begin(),[](auto p){return p&0xffffff;});
+    // Controlled late observation uses a genuine prior X11 image at the same
+    // dimensions, before the restored present; no GPU output is changed.
+    std::vector<std::uint32_t> stale;
+    if(delayed) {
+      stale=window_pixels(w,width,height);
+      require(stale.size()==expected_rgb.size() && stale!=expected_rgb,"discriminating stale restored observation");
+    }
     require(SDL_MinimizeWindow(w),"minimize request");SDL_SyncWindow(w);SDL_PumpEvents();
     require(SDL_GetWindowFlags(w)&SDL_WINDOW_MINIMIZED,"actual minimized state");
     const auto minimized=live_stats(screen);screen.show();
@@ -141,10 +154,32 @@ int main(int argc,char **argv)try {
     const auto restore_deadline=SDL_GetTicks()+5000;
     do {screen.show();SDL_PumpEvents();}
     while(live_stats(screen).presents==restore_before && SDL_GetTicks()<restore_deadline);
-    require(live_stats(screen).presents>restore_before,"restored presentation submitted");
-    require(bool(capture_live(screen)),"restored logical canvas remains valid");
+    require(live_stats(screen).presents==restore_before+1,"one restored presentation submitted");
+    auto restored=capture_live(screen);
+    require(bool(restored) && restored->pixels==logical->pixels,"restored logical canvas exactly preserved");
     visible=window_pixels(w,width,height);
-    for(std::size_t n=0;n<visible.size();++n)require(visible[n]==(logical->pixels[n]&0xffffff),"restored content");
+    if(delayed)visible=stale;
+    unsigned first_mismatches=0;
+    for(std::size_t n=0;n<visible.size();++n)first_mismatches+=visible[n]!=expected_rgb[n];
+    if(first_mismatches)ppm(dest/(stem+"-restore-first.ppm"),width,height,visible);
+    unsigned observations=1;
+    // Submission and logical readback do not order X11's visible image. Observe
+    // the same submitted operation; do not redraw or relax any pixel equality.
+    const auto visible_deadline=SDL_GetTicks()+5000;
+    while(mode!="no-restore-observation" && visible!=expected_rgb && SDL_GetTicks()<visible_deadline) {
+      SDL_PumpEvents();visible=window_pixels(w,width,height);++observations;
+    }
+    if(first_mismatches || visible!=expected_rgb) {
+      ppm(dest/(stem+"-restore-final.ppm"),width,height,visible);
+      ppm(dest/(stem+"-restore-expected.ppm"),width,height,expected_rgb);
+    }
+    std::ofstream receipt(dest/(stem+"-restore.json"));
+    receipt<<"{\"width\":"<<width<<",\"height\":"<<height<<",\"first_mismatches\":"<<first_mismatches
+      <<",\"observations\":"<<observations<<",\"injected_prior_observation\":"<<(delayed?"true":"false")
+      <<",\"present_delta\":"<<live_stats(screen).presents-restore_before
+      <<",\"matched\":"<<(visible==expected_rgb?"true":"false")<<"}\n";
+    require(visible==expected_rgb,"restored content");
+    require(live_stats(screen).presents==restore_before+1,"observation never resubmits restored operation");
     screen.fullscreen();screen.show();SDL_SyncWindow(w);SDL_PumpEvents();
     require(SDL_GetWindowFlags(w)&SDL_WINDOW_FULLSCREEN,"fullscreen entered");
     screen.fullscreen();screen.show();SDL_SyncWindow(w);SDL_PumpEvents();
@@ -159,5 +194,5 @@ int main(int argc,char **argv)try {
     SDL_DestroySurface(native);SDL_DestroySurface(text);TTF_CloseFont(font);
     std::cout<<stem<<" captured; presents="<<live_stats(screen).presents<<"\n";
   }
-  TTF_Quit();std::cout<<"gpu-present: 4 paired captures and lifecycle controls passed\n";return 0;
+  TTF_Quit();std::cout<<"gpu-present: "<<(delayed?1:4)<<" paired captures and lifecycle controls passed\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<": "<<SDL_GetError()<<"\n";return 1;}

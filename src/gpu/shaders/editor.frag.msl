@@ -1,0 +1,228 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+template<typename T, typename U, typename V>
+[[clang::optnone]] T spvMulExtended(V l, V r)
+{
+    return T{U(l * r), U(mulhi(l, r))};
+}
+
+struct ResType
+{
+    uint _m0;
+    uint _m1;
+};
+
+struct Editor
+{
+    uint4 alpha;
+    uint4 geometry;
+};
+
+struct main0_out
+{
+    float4 result [[color(0)]];
+};
+
+static inline __attribute__((always_inline))
+uint4 bytes(texture2d<float> image, sampler imageSmplr, thread const int2& p)
+{
+    return uint4(round(image.read(uint2(p), 0) * 255.0));
+}
+
+static inline __attribute__((always_inline))
+void publish(thread uint4& value, constant Editor& operation, thread float4& result)
+{
+    bool _261 = operation.geometry.y != 0u;
+    bool _268;
+    if (_261)
+    {
+        _268 = value.w == 0u;
+    }
+    else
+    {
+        _268 = _261;
+    }
+    if (_268)
+    {
+        value = uint4(0u);
+    }
+    result = float4(value) / float4(255.0);
+}
+
+static inline __attribute__((always_inline))
+uint3 mul96(thread const uint3& a, thread const uint& b)
+{
+    ResType _108 = spvMulExtended<ResType, uint>(a.x, b);
+    uint lo0 = _108._m0;
+    uint hi0 = _108._m1;
+    ResType _116 = spvMulExtended<ResType, uint>(a.y, b);
+    uint lo1 = _116._m0;
+    uint hi1 = _116._m1;
+    ResType _124 = spvMulExtended<ResType, uint>(a.z, b);
+    uint lo2 = _124._m0;
+    uint hi2 = _124._m1;
+    uint mid = lo1 + hi0;
+    return uint3(lo0, mid, (lo2 + hi1) + uint(mid < lo1));
+}
+
+static inline __attribute__((always_inline))
+uint3 add96(thread const uint3& a, thread const uint3& b)
+{
+    uint lo = a.x + b.x;
+    uint c = uint(lo < a.x);
+    uint mid = a.y + b.y;
+    uint c2 = uint(mid < a.y);
+    uint next = mid + c;
+    c2 += uint(next < mid);
+    return uint3(lo, next, (a.z + b.z) + c2);
+}
+
+static inline __attribute__((always_inline))
+uint3 half96(thread const uint3& a)
+{
+    return uint3((a.x >> uint(1)) | (a.y << uint(31)), (a.y >> uint(1)) | (a.z << uint(31)), a.z >> uint(1));
+}
+
+static inline __attribute__((always_inline))
+bool lessEqual(thread const uint3& a, thread const uint3& b)
+{
+    bool _172;
+    if (a.z != b.z)
+    {
+        _172 = a.z < b.z;
+    }
+    else
+    {
+        bool _186;
+        if (a.y != b.y)
+        {
+            _186 = a.y < b.y;
+        }
+        else
+        {
+            _186 = a.x <= b.x;
+        }
+        _172 = _186;
+    }
+    return _172;
+}
+
+static inline __attribute__((always_inline))
+uint roundedByte(thread const uint3& value, thread const uint3& weight)
+{
+    uint3 param = weight;
+    uint3 param_1 = value;
+    uint3 param_2 = half96(param);
+    uint3 rounded = add96(param_1, param_2);
+    uint answer = 0u;
+    for (uint bit = 128u; bit > 0u; bit = bit >> 1u)
+    {
+        uint trial = answer | bit;
+        uint3 param_3 = weight;
+        uint param_4 = trial;
+        uint3 param_5 = mul96(param_3, param_4);
+        uint3 param_6 = rounded;
+        if (lessEqual(param_5, param_6))
+        {
+            answer = trial;
+        }
+    }
+    return answer;
+}
+
+fragment main0_out main0(constant Editor& operation [[buffer(0)]], texture2d<float> previous_image [[texture(0)]], texture2d<float> coordinates [[texture(1)]], texture2d<float> source_image [[texture(2)]], sampler previous_imageSmplr [[sampler(0)]], sampler coordinatesSmplr [[sampler(1)]], sampler source_imageSmplr [[sampler(2)]], float4 gl_FragCoord [[position]])
+{
+    main0_out out = {};
+    int2 pixel = int2(gl_FragCoord.xy);
+    int2 param = pixel;
+    uint4 old = bytes(previous_image, previous_imageSmplr, param);
+    int2 param_1 = int2(pixel.x, 0);
+    uint4 mx = bytes(coordinates, coordinatesSmplr, param_1);
+    int2 param_2 = int2(pixel.y, 1);
+    uint4 my = bytes(coordinates, coordinatesSmplr, param_2);
+    bool _306 = mx.z == 0u;
+    bool _313;
+    if (!_306)
+    {
+        _313 = my.z == 0u;
+    }
+    else
+    {
+        _313 = _306;
+    }
+    bool _326;
+    if (!_313)
+    {
+        _326 = all(operation.alpha.xy == uint2(0u));
+    }
+    else
+    {
+        _326 = _313;
+    }
+    if (_326)
+    {
+        uint4 param_3 = old;
+        publish(param_3, operation, out.result);
+        return out;
+    }
+    int2 pos = int2(int(mx.x + (256u * mx.y)), int(my.x + (256u * my.y)));
+    if (operation.geometry.x != 0u)
+    {
+        pos = pos.yx;
+    }
+    int2 param_4 = pos;
+    uint4 src = bytes(source_image, source_imageSmplr, param_4);
+    uint3 n = uint3(operation.alpha.xy, 0u);
+    uint3 d = uint3(operation.alpha.zw, 0u);
+    uint2 rest = operation.alpha.zw - operation.alpha.xy;
+    if (operation.alpha.z < operation.alpha.x)
+    {
+        rest.y--;
+    }
+    if (all(operation.alpha.xy == operation.alpha.zw))
+    {
+        uint4 param_5 = uint4(src.xyz, 255u);
+        publish(param_5, operation, out.result);
+        return out;
+    }
+    uint3 param_6 = n;
+    uint param_7 = 255u;
+    uint3 sourceWeight = mul96(param_6, param_7);
+    uint3 param_8 = uint3(rest, 0u);
+    uint param_9 = old.w;
+    uint3 destinationWeight = mul96(param_8, param_9);
+    uint3 param_10 = sourceWeight;
+    uint3 param_11 = destinationWeight;
+    uint3 weight = add96(param_10, param_11);
+    uint3 param_12 = weight;
+    uint3 param_13 = d;
+    uint a = roundedByte(param_12, param_13);
+    uint3 rgb;
+    if (old.w == 0u)
+    {
+        rgb = src.xyz;
+    }
+    else
+    {
+        for (int channel = 0; channel < 3; channel++)
+        {
+            uint3 param_14 = sourceWeight;
+            uint param_15 = src[channel];
+            uint3 param_16 = destinationWeight;
+            uint param_17 = old[channel];
+            uint3 param_18 = mul96(param_14, param_15);
+            uint3 param_19 = mul96(param_16, param_17);
+            uint3 param_20 = add96(param_18, param_19);
+            uint3 param_21 = weight;
+            rgb[channel] = roundedByte(param_20, param_21);
+        }
+    }
+    uint4 param_22 = uint4(rgb, a);
+    publish(param_22, operation, out.result);
+    return out;
+}
