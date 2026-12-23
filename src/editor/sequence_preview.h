@@ -43,6 +43,10 @@ struct SequencePreview {
   std::vector<SequencePreviewDraw> draws;
   bool normalize_hidden=false;
 };
+#if defined(__GNUC__)
+__attribute__((visibility("hidden")))
+#endif
+freej_engine::FrameLease materialize_sequence_preview(const SequencePreview&);
 struct SequencePreviewStats {
   std::uint64_t resolutions=0,preparations=0,source_pixels=0,coordinate_pixels=0,cpu_paint_pixels=0;
   std::uint64_t cached_sources=0,cached_source_bytes=0,cached_readers=0;

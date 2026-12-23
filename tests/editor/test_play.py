@@ -5,6 +5,7 @@ import copy
 from contextlib import ExitStack
 import ctypes as C
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -219,6 +220,37 @@ def exercise_screen_show(cli, root):
         finally:
             display.x.XCloseDisplay(display.ptr)
     print("PASS screen rehearsal displays fingerprint ink and retains live keyboard controls without an encoder")
+
+
+def await_marker(display, process, window, reference, rectangle, diagnostic):
+    """Observe a small CPU-oracle UI marker; submission titles precede scanout."""
+    pixels, width, height = reference
+    x, y, w, h = rectangle
+    assert 0 <= x < x+w <= width and 0 <= y < y+h <= height
+    expected = b"".join(
+        pixels[((y+row)*width+x)*3:((y+row)*width+x+w)*3] for row in range(h))
+    deadline, readbacks = time.monotonic()+5, 0
+    while True:
+        image = display.x.XGetImage(display.ptr, window, x, y, w, h, C.c_ulong(-1).value, 2)
+        assert image
+        actual = bytearray()
+        try:
+            for row in range(h):
+                for col in range(w):
+                    pixel = display.x.XGetPixel(image, col, row)
+                    actual.extend(((pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255))
+        finally:
+            display.x.XDestroyImage(image)
+        readbacks += 1
+        maximum = max(abs(a-b) for a,b in zip(actual, expected))
+        if maximum <= 1:
+            return dict(rectangle=rectangle, readbacks=readbacks, observedUnix=time.time(),
+                        expectedSHA256=hashlib.sha256(expected).hexdigest(),
+                        observedSHA256=hashlib.sha256(actual).hexdigest(), maxByteError=maximum)
+        if process.poll() is not None or time.monotonic() >= deadline:
+            capture_window(display, window, diagnostic.with_name(diagnostic.stem+"-pending.png"))
+            raise AssertionError(("visible UI marker absent", diagnostic.name, rectangle, maximum))
+        display.x.XSync(C.c_void_p(display.ptr), 0)
 
 
 def capture_window(display, window, path):

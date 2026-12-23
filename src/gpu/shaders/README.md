@@ -68,12 +68,17 @@ texelFetch. The third sampler binds A when no matte is needed, so every declared
 binding is valid. Its straight RGBA integer formulas and endpoint overrides
 match the independent scalar implementation described in ../README.md.
 
-Presentation uses the procedural placement vertex shader and a 16-byte ivec4
-uniform. Its first two values are floor(source extent × 65536 / acquired
+Presentation uses the procedural placement vertex shader and a 32-byte pair of
+ivec4 uniforms. Its first two values are floor(source extent × 65536 / acquired
 drawable extent). It samples with texelFetch at (step/2 + pixel × step) >> 16,
 matching the pinned SDL nearest surface scale, including truncated steps at
 odd ratios. The pipeline uses the actual swapchain format with blending
 disabled. The logical target remains straight RGBA; alpha is not applied twice.
+The live mode has zero in the remaining six integers. Review sets the third
+integer to one and supplies the truncated destination x/y/width/height in the
+second vector. It reproduces SDL's seven-bit bilinear scaler with vertical
+then horizontal integer truncation. Controls use a separate transparent texture
+and a lazy straight-alpha overlay pipeline; unchanged UI rows are not uploaded.
 
 Vertex input stride is 16 bytes: position at offset 0, UV at offset 8, both
 `SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2`. The quad shader transforms input position
