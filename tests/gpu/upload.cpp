@@ -88,7 +88,65 @@ Json run(SDL_GPUDevice *device, std::uint64_t epoch, const std::string &name, co
   UploadCounters counters;
   UploadCache cache(device, epoch, counters);
   unsigned controls = 0;
-  if (name=="invalid") {
+  if(name=="nv12") {
+    for(unsigned mode=0;mode<4;++mode)for(unsigned crop=0;crop<2;++crop) {
+      auto planes=std::make_shared<freej_media::Nv12>();
+      planes->width=17;planes->height=9;planes->full=mode&1;planes->bt709=mode&2;
+      planes->left=planes->top=planes->right=planes->bottom=crop;
+      planes->y.resize(17*9);planes->uv.resize(18*5);
+      for(unsigned y=0;y<9;++y)for(unsigned x=0;x<17;++x)
+        planes->y[y*17+x]=(x*255/16+y*7)%256;
+      for(unsigned y=0;y<5;++y)for(unsigned x=0;x<9;++x) {
+        planes->uv[y*18+x*2]=(x*31+y*11)%256;
+        planes->uv[y*18+x*2+1]=(255-x*23+y*19)%256;
+      }
+      freej_engine::FrameStore store;store.publish(store.prepare_planes(planes));
+      const auto frame=store.acquire();
+      FrozenDraw draw;draw.frame=frame;
+      draw.image={frame->source_incarnation,epoch,frame->generation,frame->layout};
+      const auto image=cache.get(draw);require(bool(image),image.reason);
+      require(frame->pixels.empty(),"NV12 upload expanded CPU RGB");
+      Capture capture(device,image.texture,frame->layout.width,frame->layout.height);
+      capture.write(output/(std::to_string(mode)+"-"+std::to_string(crop)+".rgba"));
+      auto cpu=freej_engine::FrameAccess::cpu(frame);
+      require(cpu->pixels.size()==frame->layout.width*frame->layout.height && frame->pixels.empty(),
+        "CPU fallback mutated plane lease");
+      auto conflict=cache.get(draw.image,{cpu->pixels.data(),cpu->pixels.size()*4,0,
+          std::int64_t(frame->layout.stride_bytes),PixelEncoding::native_argb_word});
+      require(!conflict && std::string(conflict.reason)=="encoding-key-conflict","NV12/RGB key conflict");
+      ++controls;
+    }
+    require(counters.nv12_uploads==8 && counters.nv12_conversions==8,"NV12 work counters");
+    ResourceStats budget;budget.limit=1116;
+    UploadCounters managed_counts;
+    {
+      UploadCache managed(device,epoch,managed_counts,&budget);
+      auto planes=std::make_shared<freej_media::Nv12>();
+      planes->width=17;planes->height=9;planes->y.assign(153,64);planes->uv.assign(90,128);
+      freej_engine::FrameStore store;store.publish(store.prepare_planes(planes));
+      auto frame=store.acquire();FrozenDraw first;first.frame=frame;
+      first.image={frame->source_incarnation,epoch,frame->generation,frame->layout};
+      auto held=managed.get(first);require(bool(held),held.reason);
+      const auto texture=held.texture;
+      auto next=std::make_shared<freej_engine::Frame>(*frame);++next->generation;
+      FrozenDraw second;second.frame=next;second.image={next->source_incarnation,epoch,next->generation,next->layout};
+      require(managed.estimate({second}).bytes==1116,"retained NV12 budget includes both textures and transfer");++controls;
+      auto blocked=managed.get(second);
+      require(!blocked && std::string(blocked.reason)=="byte-budget","held NV12 storage reused");++controls;
+      require(managed.drain(),"NV12 release completion");
+      blocked=managed.get(second);
+      require(!blocked && std::string(blocked.reason)=="byte-budget",
+        "completed fence released a held NV12 consumer");++controls;
+      held={};
+      require(managed.estimate({second}).bytes==0,"completed NV12 not reusable");++controls;
+      auto recycled=managed.get(second);
+      require(recycled && recycled.texture==texture && budget.peak_bytes==1116 && budget.allocations==3,
+        "NV12 streaming allocations did not plateau");++controls;
+      recycled={};require(managed.drain(),"NV12 managed drain");
+    }
+    require(budget.bytes==0 && budget.allocations==budget.releases && budget.fences==budget.fence_releases,
+      "NV12 managed allocations/fences leaked");
+  } else if (name=="invalid") {
     std::vector<unsigned char> data(700);
     const auto original = key(1,epoch);
     const auto input = PixelRows{data.data(),data.size(),0,76,PixelEncoding::rgba_bytes};
@@ -215,10 +273,21 @@ Json run(SDL_GPUDevice *device, std::uint64_t epoch, const std::string &name, co
     }
   } else throw std::runtime_error("unknown case");
   require(cache.drain(), "upload drain");
+  std::vector<std::string> property_names;
+  const auto properties_id=SDL_GetGPUDeviceProperties(device);
+  require(properties_id && SDL_EnumerateProperties(properties_id,
+      [](void *user,SDL_PropertiesID,const char *name) {
+        static_cast<std::vector<std::string>*>(user)->emplace_back(name);
+      },&property_names),"public GPU device properties");
+  Json::Array public_properties;
+  for(const auto &name:property_names)
+    public_properties.emplace_back(Json::Object{{"name",name},{"type",int(SDL_GetPropertyType(properties_id,name.c_str()))}});
   return Json::Object{{"case",name},{"controls",int(controls)},
+    {"sdl_version",SDL_GetVersion()},{"public_device_properties",std::move(public_properties)},
     {"upload_calls",double(counters.upload_record.calls)},{"upload_record_ns",double(counters.upload_record.ns)},
     {"upload_bytes",double(counters.upload_bytes)},{"cache_hits",double(counters.cache_hits)},
     {"texture_allocations",double(counters.texture_allocations)},
+    {"nv12_uploads",double(counters.nv12_uploads)},{"nv12_conversions",double(counters.nv12_conversions)},
     {"transfer_allocations",double(counters.transfer_allocations)}};
 }
 }

@@ -1,5 +1,7 @@
 #include "upload.h"
 #include "device_owner.h"
+#include "shader_registry.h"
+#include "nv12_shader.h"
 #include <chrono>
 #include <cstring>
 #include <limits>
@@ -85,6 +87,9 @@ struct UploadCache::Entry {
   PixelEncoding encoding;
   SDL_GPUDevice *device = nullptr;
   SDL_GPUTexture *texture = nullptr;
+  SDL_GPUTexture *planes = nullptr;
+  std::uint64_t plane_bytes=0;
+  unsigned plane_width=0,plane_height=0;
   SDL_GPUTransferBuffer *transfer = nullptr;
   SDL_GPUCommandBuffer *command = nullptr;
   SDL_GPUFence *fence = nullptr;
@@ -99,9 +104,42 @@ struct UploadCache::Entry {
       if (budget) ++budget->fence_releases;
     }
     // SDL releases the underlying allocation once all submitted references end.
-    if (transfer) { SDL_ReleaseGPUTransferBuffer(device, transfer); if (budget) released(*budget, bytes); }
+    if (transfer) { SDL_ReleaseGPUTransferBuffer(device, transfer); if (budget) released(*budget,plane_bytes?plane_bytes:bytes); }
+    if (planes) { SDL_ReleaseGPUTexture(device,planes); if(budget)released(*budget,plane_bytes); }
     if (texture) { SDL_ReleaseGPUTexture(device, texture); if (budget) released(*budget, bytes); }
   }
+};
+
+struct UploadCache::Nv12Pipeline {
+  SDL_GPUDevice *device;
+  SDL_GPUShader *vertex=nullptr,*fragment=nullptr;
+  SDL_GPUGraphicsPipeline *pipeline=nullptr;
+  SDL_GPUSampler *sampler=nullptr;
+  explicit Nv12Pipeline(SDL_GPUDevice *gpu):device(gpu) {
+    vertex=SDL_CreateGPUShader(device,&freej::gpu::shader_assets()[4].info);
+    SDL_GPUShaderCreateInfo shader{};
+    shader.code=nv12_spirv;shader.code_size=sizeof(nv12_spirv);shader.entrypoint="main";
+    shader.format=SDL_GPU_SHADERFORMAT_SPIRV;shader.stage=SDL_GPU_SHADERSTAGE_FRAGMENT;
+    shader.num_samplers=1;shader.num_uniform_buffers=1;
+    fragment=SDL_CreateGPUShader(device,&shader);
+    if(vertex && fragment) {
+      SDL_GPUGraphicsPipelineCreateInfo info{};info.vertex_shader=vertex;info.fragment_shader=fragment;
+      info.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+      SDL_GPUColorTargetDescription color{SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,{}};
+      info.target_info={&color,1,SDL_GPU_TEXTUREFORMAT_INVALID,false};
+      pipeline=SDL_CreateGPUGraphicsPipeline(device,&info);
+    }
+    SDL_GPUSamplerCreateInfo sample{};
+    sample.address_mode_u=sample.address_mode_v=sample.address_mode_w=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    sampler=SDL_CreateGPUSampler(device,&sample);
+  }
+  ~Nv12Pipeline() {
+    if(sampler)SDL_ReleaseGPUSampler(device,sampler);
+    if(pipeline)SDL_ReleaseGPUGraphicsPipeline(device,pipeline);
+    if(fragment)SDL_ReleaseGPUShader(device,fragment);
+    if(vertex)SDL_ReleaseGPUShader(device,vertex);
+  }
+  bool valid()const{return vertex && fragment && pipeline && sampler;}
 };
 
 UploadCache::UploadCache(SDL_GPUDevice *device, std::uint64_t epoch, UploadCounters &counters, ResourceStats *budget)
@@ -155,12 +193,24 @@ UploadResult UploadCache::lookup(const FrozenDraw &draw) {
   if (!draw.frame || !draw.cpu_reason.empty()) return {nullptr,"cpu-only-snapshot"};
   const auto &f=*draw.frame;
   if (!(draw.image==ImageKey{f.source_incarnation,epoch_,f.generation,f.layout})) return {nullptr,"snapshot-key-mismatch"};
+  if(f.planes) {
+    if(!f.source_incarnation || !f.generation || f.layout.format!=freej_engine::FrameFormat::rgba32 ||
+       f.layout.stride_bytes!=std::size_t(f.layout.width)*4 ||
+       !f.planes->valid() || f.planes->visible_width()!=f.layout.width || f.planes->visible_height()!=f.layout.height)
+      return {nullptr,"invalid-nv12"};
+    if(f.planes->height+(f.planes->height+1)/2>8192)return {nullptr,"nv12-packed-extent"};
+    for(const auto &entry:entries_)if(entry->key==draw.image) {
+      if(!entry->planes)return {nullptr,"encoding-key-conflict"};
+      ++counters_.cache_hits;return {entry->texture,"none",entry};
+    }
+    return {nullptr,"cache-miss"};
+  }
   if (f.pixels.size()>std::numeric_limits<std::size_t>::max()/4 ||
       f.layout.stride_bytes>std::uint64_t(std::numeric_limits<std::int64_t>::max())) return {nullptr,"size-overflow"};
   ValidRows valid;
   if (const auto *reason=validate(draw.image,{f.pixels.data(),f.pixels.size()*4,0,std::int64_t(f.layout.stride_bytes),PixelEncoding::native_argb_word},valid)) return {nullptr,reason};
   for (const auto &entry : entries_) if (entry->key==draw.image) {
-    if (entry->encoding!=PixelEncoding::native_argb_word) return {nullptr,"encoding-key-conflict"};
+    if (entry->planes || entry->encoding!=PixelEncoding::native_argb_word) return {nullptr,"encoding-key-conflict"};
     ++counters_.cache_hits; return {entry->texture,"none",entry};
   }
   return {nullptr,"cache-miss"};
@@ -172,6 +222,7 @@ UploadCache::Estimate UploadCache::estimate(const std::vector<FrozenDraw> &draws
   std::vector<ImageKey> requested;
   Estimate result;
   std::size_t additions=0;
+  for(const auto &draw:draws)if(!draw.frame)return {0,"missing-frame"};
   for (const auto &draw : draws) for (const auto &entry : entries_)
     if (entry->key==draw.image) claimed.push_back(entry.get());
   for (const auto &draw : draws) {
@@ -182,13 +233,18 @@ UploadCache::Estimate UploadCache::estimate(const std::vector<FrozenDraw> &draws
     if (found) continue;
     for (const auto &entry : entries_) {
       bool used=false; for (auto *p : claimed) if (p==entry.get()) used=true;
-      if (!used && entry.use_count()==1 && !entry->fence && entry->key.layout.width==draw.image.layout.width && entry->key.layout.height==draw.image.layout.height) {
+      const auto &planes=draw.frame->planes;
+      const bool compatible=planes ? entry->planes && entry->plane_width==planes->pitch() &&
+        entry->plane_height==planes->height+(planes->height+1)/2 : !entry->planes;
+      if (compatible && !used && entry.use_count()==1 && !entry->fence && entry->key.layout.width==draw.image.layout.width && entry->key.layout.height==draw.image.layout.height) {
         claimed.push_back(entry.get()); found=true; break;
       }
     }
     if (!found) {
       if (entries_.size()+ ++additions>256) return {0,"source-limit"};
-      const auto bytes=std::uint64_t(draw.image.layout.width)*draw.image.layout.height*8;
+      const auto bytes=draw.frame->planes ?
+        std::uint64_t(draw.image.layout.width)*draw.image.layout.height*4+draw.frame->planes->upload_bytes()*2 :
+        std::uint64_t(draw.image.layout.width)*draw.image.layout.height*8;
       if (bytes>std::numeric_limits<std::uint64_t>::max()-result.bytes) return {0,"size-overflow"};
       result.bytes+=bytes;
     }
@@ -202,6 +258,7 @@ UploadResult UploadCache::get(const FrozenDraw &draw) {
   const ImageKey expected{frame.source_incarnation, draw.image.epoch, frame.generation, frame.layout};
   if (!(draw.image == expected) || frame.layout.format != freej_engine::FrameFormat::rgba32)
     return {nullptr, "snapshot-key-mismatch"};
+  if(frame.planes)return get_nv12(draw);
   if (frame.pixels.size() > std::numeric_limits<std::size_t>::max() / 4 ||
       frame.layout.stride_bytes > std::uint64_t(std::numeric_limits<std::int64_t>::max()))
     return {nullptr, "size-overflow"};
@@ -215,7 +272,7 @@ UploadResult UploadCache::get(const ImageKey &key, PixelRows rows) {
   ValidRows valid;
   if (const auto *reason = validate(key, rows, valid)) return {nullptr, reason};
   for (const auto &entry : entries_) if (entry->key == key) {
-    if (entry->encoding != rows.encoding) return {nullptr, "encoding-key-conflict"};
+    if (entry->planes || entry->encoding != rows.encoding) return {nullptr, "encoding-key-conflict"};
     ++counters_.cache_hits;
     return {entry->texture, "none", entry};
   }
@@ -224,7 +281,7 @@ UploadResult UploadCache::get(const ImageKey &key, PixelRows rows) {
   if (budget_) {
     poll();
     for (auto it=entries_.begin(); it!=entries_.end(); ++it) {
-      if (it->use_count()==1 && !(*it)->fence && (*it)->key.layout.width==key.layout.width && (*it)->key.layout.height==key.layout.height) {
+      if (!(*it)->planes && it->use_count()==1 && !(*it)->fence && (*it)->key.layout.width==key.layout.width && (*it)->key.layout.height==key.layout.height) {
         entry=std::move(*it); entries_.erase(it); break;
       }
     }
@@ -276,5 +333,91 @@ UploadResult UploadCache::get(const ImageKey &key, PixelRows rows) {
       std::chrono::steady_clock::now() - start).count();
   counters_.upload_bytes += valid.bytes;
   return result;
+}
+
+UploadResult UploadCache::get_nv12(const FrozenDraw &draw) {
+  const auto start=std::chrono::steady_clock::now();
+  if(!DeviceOwner::is_native_thread())return {nullptr,"owner-thread"};
+  if(draw.image.epoch!=epoch_)return {nullptr,"stale-epoch"};
+  const auto cached=lookup(draw);
+  if(cached || std::string(cached.reason)!="cache-miss")return cached;
+  const auto &p=*draw.frame->planes;
+  const auto bytes=std::uint64_t(draw.image.layout.width)*draw.image.layout.height*4;
+  const auto packed=p.upload_bytes();
+  if(packed>UINT32_MAX || bytes>UINT32_MAX)return {nullptr,"size-overflow"};
+  std::shared_ptr<Entry> entry;
+  if(budget_) {
+    poll();
+    for(auto it=entries_.begin();it!=entries_.end();++it) {
+      if(it->use_count()==1 && !(*it)->fence && (*it)->planes &&
+         (*it)->plane_width==p.pitch() && (*it)->plane_height==p.height+(p.height+1)/2 &&
+         (*it)->key.layout.width==draw.image.layout.width && (*it)->key.layout.height==draw.image.layout.height) {
+        entry=std::move(*it);entries_.erase(it);break;
+      }
+    }
+    if(!entry && !fits(*budget_,bytes+packed*2))return {nullptr,"byte-budget"};
+  }
+  if(!entry && entries_.size()>=256)return {nullptr,"source-limit"};
+  if(!nv12_pipeline_)nv12_pipeline_=std::make_shared<Nv12Pipeline>(device_);
+  if(!nv12_pipeline_->valid())return {nullptr,"nv12-pipeline"};
+  if(!entry)entry=std::make_shared<Entry>();
+  entries_.reserve(entries_.size()+1);
+  entry->key=draw.image;entry->encoding=PixelEncoding::native_argb_word;
+  entry->device=device_;entry->budget=budget_;entry->bytes=bytes;entry->plane_bytes=packed;
+  entry->plane_width=p.pitch();entry->plane_height=p.height+(p.height+1)/2;
+  SDL_GPUTextureCreateInfo texture{};
+  texture.type=SDL_GPU_TEXTURETYPE_2D;texture.format=SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+  texture.usage=SDL_GPU_TEXTUREUSAGE_SAMPLER;texture.width=p.pitch();
+  texture.height=p.height+(p.height+1)/2;texture.layer_count_or_depth=1;texture.num_levels=1;
+  const bool new_planes=!entry->planes,new_texture=!entry->texture,new_transfer=!entry->transfer;
+  if(new_planes)entry->planes=SDL_CreateGPUTexture(device_,&texture);
+  if(!entry->planes)return {nullptr,"nv12-plane-texture"};
+  if(new_planes){++counters_.texture_allocations;if(budget_)allocated(*budget_,packed);}
+  texture.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;texture.width=draw.image.layout.width;
+  texture.height=draw.image.layout.height;texture.usage=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER;
+  if(new_texture)entry->texture=SDL_CreateGPUTexture(device_,&texture);
+  if(!entry->texture)return {nullptr,"nv12-rgb-texture"};
+  if(new_texture){++counters_.texture_allocations;if(budget_)allocated(*budget_,bytes);}
+  SDL_GPUTransferBufferCreateInfo transfer{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,Uint32(packed),0};
+  if(new_transfer)entry->transfer=SDL_CreateGPUTransferBuffer(device_,&transfer);
+  if(!entry->transfer)return {nullptr,"nv12-transfer"};
+  if(new_transfer){++counters_.transfer_allocations;if(budget_)allocated(*budget_,packed);}
+  auto *mapped=static_cast<unsigned char*>(SDL_MapGPUTransferBuffer(device_,entry->transfer,false));
+  if(!mapped)return {nullptr,"nv12-map"};
+  for(unsigned row=0;row<p.height;++row) {
+    std::memcpy(mapped+std::size_t(row)*p.pitch(),p.y.data()+std::size_t(row)*p.width,p.width);
+    if(p.pitch()>p.width)mapped[std::size_t(row)*p.pitch()+p.width]=0;
+  }
+  std::memcpy(mapped+std::size_t(p.height)*p.pitch(),p.uv.data(),p.uv.size());
+  SDL_UnmapGPUTransferBuffer(device_,entry->transfer);
+  entry->command=SDL_AcquireGPUCommandBuffer(device_);
+  if(!entry->command)return {nullptr,"command-acquire"};
+  auto *copy=SDL_BeginGPUCopyPass(entry->command);
+  if(!copy)return {nullptr,"copy-begin"};
+  SDL_GPUTextureTransferInfo source{entry->transfer,0,p.pitch(),p.height+(p.height+1)/2};
+  SDL_GPUTextureRegion destination{entry->planes,0,0,0,0,0,p.pitch(),p.height+(p.height+1)/2,1};
+  SDL_UploadToGPUTexture(copy,&source,&destination,false);SDL_EndGPUCopyPass(copy);
+  SDL_GPUColorTargetInfo target{};target.texture=entry->texture;
+  target.load_op=SDL_GPU_LOADOP_DONT_CARE;target.store_op=SDL_GPU_STOREOP_STORE;
+  auto *pass=SDL_BeginGPURenderPass(entry->command,&target,1,nullptr);
+  if(!pass)return {nullptr,"nv12-render-pass"};
+  SDL_BindGPUGraphicsPipeline(pass,nv12_pipeline_->pipeline);
+  const float vertices[]={2,-2,-1,1};
+  const int metadata[]={int(p.height),int(p.left),int(p.top),int(p.full)|(int(p.bt709)<<1)};
+  SDL_PushGPUVertexUniformData(entry->command,0,vertices,sizeof(vertices));
+  SDL_PushGPUFragmentUniformData(entry->command,0,metadata,sizeof(metadata));
+  const SDL_GPUTextureSamplerBinding binding{entry->planes,nv12_pipeline_->sampler};
+  SDL_BindGPUFragmentSamplers(pass,0,&binding,1);SDL_DrawGPUPrimitives(pass,6,1,0,0);
+  SDL_EndGPURenderPass(pass);
+  auto *command=entry->command;entry->command=nullptr;
+  entry->fence=SDL_SubmitGPUCommandBufferAndAcquireFence(command);
+  if(!entry->fence)return {nullptr,"submit"};
+  if(budget_)++budget_->fences;
+  entries_.push_back(entry);
+  ++counters_.upload_record.calls;counters_.upload_bytes+=packed;
+  counters_.upload_record.ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(
+    std::chrono::steady_clock::now()-start).count();
+  ++counters_.nv12_uploads;++counters_.nv12_conversions;
+  return {entry->texture,"none",entry};
 }
 }

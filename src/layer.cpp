@@ -39,6 +39,7 @@
 #include <context.h>
 #include <jutils.h>
 #include "engine/frame_storage.h"
+#include "media/nv12.h"
 #ifdef FREEJ_SHOW_TESTING
 #include "gpu/cpu_replay.h"
 #endif
@@ -162,6 +163,7 @@ void Layer::thread_setup() {
 }
 
 void Layer::thread_loop() {
+  freej_media::PlanePublication publication(this);
   publish_frame(feed());
   fps.calc();
   fps.delay();
@@ -200,14 +202,22 @@ bool Layer::publish_frame_if(void *source, const std::function<bool()>& current,
   }
 
   std::shared_ptr<freej_engine::Frame> frame;
-  if (source && layout.width && layout.height) {
+  const auto *publication=freej_media::PlanePublication::for_layer(this);
+  if(publication && publication->planes && layout.width && layout.height) {
+    std::lock_guard<Linklist<FilterInstance>> lock(filters);
+    if(!filters.len())frame=frames_->prepare_planes(publication->planes);
+    else {
+      auto pixels=publication->planes->rgb();
+      frame=frames_->prepare(do_filters(pixels.data()),layout);
+    }
+  } else if (source && layout.width && layout.height) {
     std::lock_guard<Linklist<FilterInstance>> lock(filters);
     frame = frames_->prepare(do_filters(source), layout);
   }
   {
     std::lock_guard<Layer> lock(*this);
     if (!current()) return false;
-    buffer = frame ? frame->pixels.data() : nullptr;
+    buffer = frame && !frame->pixels.empty() ? frame->pixels.data() : nullptr;
     frames_->publish(std::move(frame));
     if (committed) committed();
   }
@@ -264,6 +274,7 @@ void Layer::blit() {
   std::lock_guard<Layer> state_lock(*this);
   if (!screen)
     return;
+  const auto materialized=freej_engine::FrameAccess::layer(*this);
   if(!buffer) {
     // check threshold of tolerated null feeds
     // deactivate the layer when too many

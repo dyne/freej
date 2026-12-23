@@ -16,7 +16,9 @@ struct Raster:Layer {
   explicit Raster(const FrozenDraw &draw):lease(draw.cpu_frame?draw.cpu_frame:draw.frame) {
     if(!lease)throw std::runtime_error("GPU live unfreezable CPU source");
     geo=draw.geometry;geo.bytewidth=lease->layout.stride_bytes;
-    scratch=lease->pixels;buffer=scratch.data();opened=active=true;
+    if(lease->planes && lease->pixels.empty())scratch=lease->planes->rgb();
+    else scratch=lease->pixels;
+    buffer=scratch.data();opened=active=true;
     rotating=draw.rotating;zooming=draw.zooming;antialias=draw.antialias;
     rotate=draw.angle;zoom_x=draw.zoom_x;zoom_y=draw.zoom_y;bgcolor=draw.background;need_crop=true;
   }
@@ -37,10 +39,14 @@ freej_engine::FrameLease replay_cpu(const CanvasInput &input,const freej_engine:
     throw std::runtime_error("GPU live unsupported CPU canvas extent");
   for(const auto &draw:input.draws) {
     const auto &frame=draw.cpu_frame?draw.cpu_frame:draw.frame;
+    const bool deferred=frame && frame->planes && frame->pixels.empty();
+    const bool payload=frame && (deferred ?
+      frame->layout.format==freej_engine::FrameFormat::rgba32 && frame->planes->valid() &&
+        frame->planes->visible_width()==frame->layout.width && frame->planes->visible_height()==frame->layout.height :
+      frame->pixels.size()==std::size_t(draw.geometry.w)*draw.geometry.h);
     if(!frame || frame->layout.width!=draw.geometry.w || frame->layout.height!=draw.geometry.h ||
        frame->layout.stride_bytes!=std::size_t(draw.geometry.w)*4 ||
-       frame->pixels.size()!=std::size_t(draw.geometry.w)*draw.geometry.h ||
-       frame->pixels.size()>64*1024*1024/4 ||
+       !payload || std::uint64_t(draw.geometry.w)*draw.geometry.h>64*1024*1024/4 ||
        !std::isfinite(draw.angle) || !std::isfinite(draw.zoom_x) || !std::isfinite(draw.zoom_y) ||
        (draw.blit_type==Blit::LINEAR&&!draw.cpu_fun) || (draw.blit_type==Blit::SDL&&!draw.cpu_sdl_fun) ||
        (draw.blit_type!=Blit::LINEAR&&draw.blit_type!=Blit::SDL&&draw.blit_type!=Blit::NONE))

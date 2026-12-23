@@ -125,6 +125,7 @@ void SdlScreen::setup_blits(Layer *lay) {
 }
 
 void SdlScreen::blit(Layer *layer) {
+  const auto materialized=freej_engine::FrameAccess::layer(*layer);
 #ifdef FREEJ_SHOW_TESTING
   freej_gpu::CpuReplay::Measure placement(freej_gpu::CpuReplay::placement);
 #endif

@@ -11,6 +11,7 @@
 #include <cstring>
 using namespace freej_gpu;
 using freej_gpu_test::require;
+#include "decode_worker.h"
 namespace {
 struct Raster:Layer {
   std::vector<std::uint32_t> pixels;
@@ -40,6 +41,7 @@ std::vector<std::uint32_t> window_pixels(SDL_Window *w,int width,int height) {
 }
 }
 int main(int argc,char **argv)try {
+  if(argc==4 && std::string(argv[3]).rfind("decode-",0)==0)return decode_worker(argv[1],argv[2],argv[3]);
   require(argc==4,"usage: gpu-present-driver destination font normal|no-bridge");
   const std::filesystem::path dest=argv[1];std::filesystem::create_directories(dest);
   const std::string mode=argv[3];

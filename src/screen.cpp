@@ -390,10 +390,10 @@ void ViewPort::blit_layers(bool picture) {
   }
   for (Layer *layer = layers.end(); layer; layer = static_cast<Layer *>(layer->prev)) {
     std::lock_guard<Layer> layer_lock(*layer);
+    const auto frame = freej_engine::FrameAccess::layer(*layer);
     if (!layer->buffer || !layer->active || !layer->opened)
       continue;
 
-    const auto frame = freej_engine::FrameAccess::layer(*layer);
     const freej_engine::SurfaceLock display(*this);
     if (display)
       blit(layer);

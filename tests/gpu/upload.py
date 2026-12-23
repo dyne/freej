@@ -32,10 +32,11 @@ if result.returncode != 0: raise RuntimeError(('upload driver failed',result.ret
 if b'driver=vulkan' not in result.stdout: raise RuntimeError('actual Vulkan operation missing')
 stats = json.loads((output/'counters.json').read_text())
 expect = {'one-pixel':(8,32,0,9), 'padded':(8,4896,0,9), 'changed-row':(2,1224,0,1),
-          'sources':(2,1224,0,2), 'motion':(2,1224,119,1), 'invalid':(0,0,0,18)}[case]
+          'sources':(2,1224,0,2), 'motion':(2,1224,119,1), 'invalid':(0,0,0,18),
+          'nv12':(8,2016,0,13)}[case]
 calls, size, hits, controls = expect
 for field, value in dict(upload_calls=calls,upload_bytes=size,cache_hits=hits,controls=controls,
-                         texture_allocations=calls,transfer_allocations=calls).items():
+                         texture_allocations=calls*(2 if case=='nv12' else 1),transfer_allocations=calls).items():
     if stats[field] != value: raise RuntimeError(('counter mismatch',field,stats[field],value))
 if calls and stats['upload_record_ns'] <= 0: raise RuntimeError('upload record timing unmeasured')
 
@@ -50,6 +51,24 @@ def tile(tick, source=1):
         (59*source+37*x+13*y+17*tick)%256,(0,1,127,254,255)[(x+y*17+source)%5]))
 
 expected = {}
+if case=='nv12':
+    for mode in range(4):
+        full,bt709=bool(mode&1),bool(mode&2)
+        # Independent scalar equations, evaluated in floating point.
+        kr,kb=(.2126,.0722) if bt709 else (.299,.114)
+        for crop in range(2):
+            raw=bytearray()
+            for row in range(crop,9-crop):
+                for col in range(crop,17-crop):
+                    yy=(col*255//16+row*7)%256
+                    uu=((col//2)*31+(row//2)*11)%256
+                    vv=(255-(col//2)*23+(row//2)*19)%256
+                    y=yy if full else (yy-16)*255/219
+                    u=(uu-128)*(1 if full else 255/224)
+                    v=(vv-128)*(1 if full else 255/224)
+                    values=(y+2*(1-kr)*v,y-2*kb*(1-kb)/(1-kr-kb)*u-2*kr*(1-kr)/(1-kr-kb)*v,y+2*(1-kb)*u,255)
+                    raw.extend(max(0,min(255,int(n+.5))) for n in values)
+            expected[f'{mode}-{crop}.rgba']=bytes(raw)
 if case in ('one-pixel','padded'):
     w,h = (1,1) if case=='one-pixel' else (17,9)
     expected = {f'{i}.rgba':pattern(w,h,3) for i in range(1,9)}
@@ -60,14 +79,18 @@ captures = {}
 for name, oracle in expected.items():
     raw = (output/name).read_bytes()
     (output/(name+'.expected')).write_bytes(oracle)
-    mismatch = [i for i,(a,b) in enumerate(zip(raw,oracle)) if a!=b]
+    tolerance=1 if case=='nv12' else 0
+    mismatch = [i for i,(a,b) in enumerate(zip(raw,oracle)) if abs(a-b)>tolerance]
     if len(raw)!=len(oracle) or mismatch:
         (output/'mismatch.json').write_text(json.dumps(dict(name=name,actualBytes=len(raw),expectedBytes=len(oracle),
             mismatchCount=len(mismatch),firstByte=mismatch[0] if mismatch else None,
             maxDifference=max((abs(a-b) for a,b in zip(raw,oracle)),default=0)),indent=2)+'\n')
         raise RuntimeError(('byte mismatch',name,len(raw),len(oracle),len(mismatch),mismatch[:1]))
     captures[name] = dict(bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest(),
-                          first=list(raw[:4]),last=list(raw[-4:]),mismatches=0)
+                          first=list(raw[:4]),last=list(raw[-4:]),
+                          maximum=max((abs(a-b) for a,b in zip(raw,oracle)),default=0),
+                          over_threshold=len(mismatch),tolerance=tolerance)
 (output/'verified.json').write_text(json.dumps(dict(case=case,stats=stats,captures=captures,
     physicalGPU=False,qualification='actual Vulkan via configured ICD; software when forced to L4 Mesa'),indent=2)+'\n')
-print(f'PASS gpu-upload-{case}: {controls} controls, {len(captures)} exact captures; {output}')
+comparison='within one code step' if case=='nv12' else 'exact'
+print(f'PASS gpu-upload-{case}: {controls} controls, {len(captures)} {comparison} captures; {output}')

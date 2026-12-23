@@ -1,4 +1,5 @@
 #include "snapshot.h"
+#include "../engine/plane_access.h"
 #include <blitter.h>
 #include <layer.h>
 #include <screen.h>
@@ -29,7 +30,8 @@ std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch,bo
   std::lock_guard<Linklist<Layer>> list_lock(viewport.layers);
   for (auto *layer = viewport.layers.end(); layer; layer = static_cast<Layer *>(layer->prev)) {
     std::lock_guard<Layer> layer_lock(*layer);
-    if (!layer->active || !layer->opened || !layer->buffer) continue;
+    const auto frame = freej_engine::FrameAccess::raw_layer(*layer);
+    if (!layer->active || !layer->opened || (!layer->buffer && !(frame && frame->planes))) continue;
     FrozenDraw draw;
     draw.geometry = layer->geo;
     draw.transformed_geometry = layer->geo_rotozoom;
@@ -84,7 +86,6 @@ std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch,bo
         draw.parameters.push_back(std::move(frozen));
       }
     } else draw.cpu_reason = "missing-blit";
-    const auto frame = freej_engine::FrameAccess::layer(*layer);
     if (!frame) draw.cpu_reason = "missing-lease";
     else {
       const auto &layout = frame->layout;
@@ -92,8 +93,9 @@ std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch,bo
           layout.width <= std::numeric_limits<std::size_t>::max() / 4 &&
           layout.stride_bytes == std::size_t(layout.width) * 4 &&
           layout.width <= std::numeric_limits<std::size_t>::max() / layout.height &&
-          frame->pixels.size() == std::size_t(layout.width) * layout.height;
-      if (!valid || layer->buffer != frame->pixels.data() || layer->geo.bpp != 32 ||
+          (frame->pixels.size() == std::size_t(layout.width) * layout.height || (frame->planes && frame->pixels.empty()));
+      const bool plane_only=frame->planes && frame->pixels.empty() && !layer->buffer;
+      if (!valid || (!plane_only && layer->buffer != frame->pixels.data()) || layer->geo.bpp != 32 ||
           layer->geo.w != layout.width || layer->geo.h != layout.height ||
           layer->geo.bytewidth != layout.stride_bytes)
         draw.cpu_reason = "buffer-lease-mismatch";
