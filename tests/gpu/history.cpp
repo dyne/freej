@@ -265,26 +265,117 @@ int main(int argc,char **argv) {
       require(!reordered.lost(a) && !reordered.lost(b),"late loss invalidated recovered canvas");
       reordered.close();settle();require(owner.resource_stats().inflight==0,"reordered loss leaked slot");++controls;
     }
-    Json pressure_result;
-    {
+    Json pressure_result,sdl_pressure;
+    for(const unsigned limit:{16u,12u}) {
       DeviceOwner pressure_owner;auto pressure=pressure_owner.start(Mode::vulkan);require(pressure_owner.state()==DeviceState::ready,"pressure owner");
-      pressure_owner.operate(pressure.generation,[&](auto*){pressure_owner.resources(pressure.generation,16);});
+      pressure_owner.operate(pressure.generation,[&](auto*){pressure_owner.resources(pressure.generation,limit);});
       HistoryCanvas canvas(pressure_owner,1,[](auto*){});
-      // Keep exercising scratch eviction for a destination-reading operation;
-      // opaque SDL copies now correctly reserve only twelve bytes.
+      // SRCALPHA has reclaimable scratch. SDL fills its entire budget with
+      // just the source, upload and committed target.
       freej_engine::FrameStore source;const std::uint32_t pixel=0xff770044;
       source.publish(source.prepare(&pixel,{1,1,4,freej_engine::FrameFormat::rgba32}));auto frame=source.acquire();
       FrozenDraw draw;draw.frame=frame;draw.image={frame->source_incarnation,pressure.generation,frame->generation,frame->layout};
-      draw.geometry.init(1,1,32);draw.blit_type=Blit::SDL;draw.blit_name="SRCALPHA";
+      draw.geometry.init(1,1,32);draw.blit_type=Blit::SDL;draw.blit_name=limit==12?"SDL":"SRCALPHA";
       CanvasInput one;one.width=one.height=1;one.draws={draw};one.timestamp=std::chrono::nanoseconds(73);
-      require(canvas.begin(one) && canvas.submit() && pressure_owner.resource_stats().bytes==16,"tight GPU history setup");
-      auto recovered=canvas.cpu_base(one);
-      require(recovered && recovered->pixels==std::vector<std::uint32_t>{0xff770044} && recovered->timestamp==one.timestamp,"tight dependent CPU readback");
-      require(canvas.cpu_base(one)==recovered && canvas.costs().download_bytes==4,"tight repeated download");
-      require(pressure_owner.resource_stats().peak_bytes<=16,"readback exceeded tight budget");
+      require(canvas.begin(one) && canvas.submit() && pressure_owner.resource_stats().bytes==limit,"tight GPU history setup");
+      require(pressure_owner.resource_stats().downloads==0,"display-only pressure queued a download");
+      auto expected=frame;
+      for(int tick=1;tick<=(limit==12?3:1);++tick) {
+        require(!canvas.begin(one) && std::string(canvas.reason())=="byte-budget","missing no-clear pressure");
+        auto recovered=canvas.cpu_base(one);
+        require(recovered && recovered->pixels==expected->pixels && recovered->timestamp==one.timestamp,
+          limit==12?"tight SDL dependent CPU readback":"tight SRCALPHA dependent CPU readback");
+        require(canvas.cpu_base(one)==recovered && canvas.costs().download_bytes==4,"tight repeated download");
+        if(limit==12) {
+          // Live fallback commits a CPU result and uploads it for presentation.
+          // Later ticks must use that exact revision without another download.
+          one.timestamp+=std::chrono::nanoseconds(1);
+          const std::uint32_t next=pixel+tick;
+          auto cpu_result=source.prepare(&next,frame->layout);
+          source.publish(cpu_result);cpu_result->timestamp=one.timestamp;expected=source.acquire();
+          require(canvas.commit_cpu(expected,false),"tight CPU history commit");
+          auto seed=one;seed.draws.clear();seed.presentation_seed=true;
+          require(canvas.begin(seed) && canvas.submit(),"tight CPU history presentation");
+          require(pressure_owner.operate(pressure.generation,[&](auto*) {
+            require(pressure_owner.resources(pressure.generation).drain(),"tight presentation settle");
+          }),"tight presentation owner");
+        }
+      }
+      require(canvas.costs().warnings==0 && canvas.costs().resets==0 && pressure_owner.state()==DeviceState::ready,"pressure treated as device loss");
+      require(pressure_owner.resource_stats().peak_bytes<=limit,"readback exceeded tight budget");
       canvas.close();pressure_owner.retire();require(pressure_owner.resource_stats().bytes==0,"tight history leak");
-      pressure_result=Json::Object{{"limit",16},{"peakBytes",int(pressure_owner.resource_stats().peak_bytes)},
+      (limit==12?sdl_pressure:pressure_result)=Json::Object{{"limit",int(limit)},{"peakBytes",int(pressure_owner.resource_stats().peak_bytes)},
         {"downloadBytes",int(canvas.costs().download_bytes)},{"finalBytes",int(pressure_owner.resource_stats().bytes)}};++controls;
+    }
+    {
+      DeviceOwner tiny;auto pressure=tiny.start(Mode::vulkan);require(tiny.state()==DeviceState::ready,"tiny history owner");
+      tiny.operate(pressure.generation,[&](auto*){tiny.resources(pressure.generation,16);});
+      HistoryCanvas canvas(tiny,1,[](auto*){});
+      CanvasInput empty;empty.width=3;empty.height=1;
+      require(!canvas.begin(empty) && std::string(canvas.reason())=="byte-budget" && tiny.resource_stats().allocations==0,
+        "unrecoverable history admitted");
+      empty.width=2;
+      require(canvas.begin(empty) && canvas.submit() && canvas.begin(empty) && canvas.submit(),"full history ring setup");
+      auto recovered=canvas.cpu_base(empty);
+      require(recovered && recovered->pixels==std::vector<std::uint32_t>(2),"idle history slot blocked download");
+      require(tiny.resource_stats().peak_bytes==16 && tiny.resource_stats().downloads==1,"history ring budget");
+      canvas.close();tiny.retire();require(tiny.resource_stats().bytes==0,"history ring leak");++controls;
+    }
+    {
+      // A late sibling cannot spend the space needed by a retained canvas.
+      // Repeat in reverse order with the smaller output's fence held.
+      DeviceOwner shared;auto state=shared.start(Mode::vulkan);require(shared.state()==DeviceState::ready,"shared history owner");
+      shared.operate(state.generation,[&](auto*){shared.resources(state.generation,32);});
+      HistoryCanvas first(shared,1,[](auto*){}),second(shared,2,[](auto*){});
+      CanvasInput wide;wide.width=4;wide.height=1;
+      CanvasInput small;small.width=small.height=1;
+      require(first.begin(wide) && first.submit(),"first shared history");
+      require(!second.begin(small) && std::string(second.reason())=="byte-budget","late sibling consumed reserved readback");
+      require(first.cpu_base(wide) && shared.resource_stats().downloads==1,"first history stranded");
+      first.close();
+      freej_engine::FrameStore colors;
+      auto picture=[&](std::uint32_t color){
+        colors.publish(colors.prepare(&color,{1,1,4,freej_engine::FrameFormat::rgba32}));
+        auto in=small;in.picture=colors.acquire();return in;
+      };
+      auto red=picture(0xffff0000),green=picture(0xff00ff00);
+      shared.operate(state.generation,[&](auto*){shared.resources(state.generation).hold_output_for_test(2,true);});
+      require(second.begin(red) && second.submit(),"second shared history");
+      HistoryCanvas third(shared,3,[](auto*){});
+      require(!third.begin(wide) && std::string(third.reason())=="byte-budget","larger sibling consumed reserved readback");
+      require(third.begin(green) && third.submit(),"independent small canvas denied");
+      require(shared.resource_stats().downloads==1,"shared display queued a download");
+      auto front=third.cpu_base(green);
+      require(front && front->pixels==green.picture->pixels,"independent small readback blocked");
+      shared.operate(state.generation,[&](auto*){shared.resources(state.generation).hold_output_for_test(2,false);});
+      auto behind=second.cpu_base(red);
+      require(behind && behind->pixels==red.picture->pixels && shared.resource_stats().downloads==3 && shared.resource_stats().peak_bytes==32,
+        "shared history download budget");
+      second.close();third.close();shared.retire();require(shared.resource_stats().bytes==0,"shared history leak");++controls;
+    }
+    for(bool alpha_first:{true,false}) {
+      // Only the blank canvas needs a reservation. The alpha canvas owns
+      // scratch and must trade it even when its download appears to fit.
+      DeviceOwner shared;auto state=shared.start(Mode::vulkan);
+      require(shared.state()==DeviceState::ready,"mixed history owner");
+      shared.operate(state.generation,[&](auto*){shared.resources(state.generation,24);});
+      HistoryCanvas alpha(shared,1,[](auto*){}),blank(shared,2,[](auto*){});
+      freej_engine::FrameStore source;const std::uint32_t pixel=0xff770044;
+      source.publish(source.prepare(&pixel,{1,1,4,freej_engine::FrameFormat::rgba32}));
+      auto frame=source.acquire();
+      FrozenDraw draw;draw.frame=frame;draw.image={frame->source_incarnation,state.generation,frame->generation,frame->layout};
+      draw.geometry.init(1,1,32);draw.blit_type=Blit::SDL;draw.blit_name="SRCALPHA";
+      CanvasInput empty;empty.width=empty.height=1;
+      auto color=empty;color.draws={draw};
+      require(alpha.begin(color) && alpha.submit() && blank.begin(empty) && blank.submit(),"mixed history admission");
+      require(shared.resource_stats().bytes==20 && !shared.resource_stats().downloads,"mixed display budget");
+      for(bool colored:{alpha_first,!alpha_first}) {
+        auto read=colored?alpha.cpu_base(color):blank.cpu_base(empty);
+        require(read && read->pixels==std::vector<std::uint32_t>{colored?pixel:0u},"mixed history sibling stranded");
+      }
+      require(shared.resource_stats().peak_bytes==24 && shared.resource_stats().downloads==2 &&
+        !alpha.costs().warnings && !blank.costs().warnings,"mixed history pressure or loss");
+      alpha.close();blank.close();shared.retire();require(shared.resource_stats().bytes==0,"mixed history leak");++controls;
     }
     std::ofstream out(output/"results.json");out<<Json(Json::Object{{"frames",frames},{"captured",int(captured)},
       {"productions",int(cpu.productions)},{"warnings",warnings},{"ordinaryDisplayDownloadBytes",std::int64_t(display_bytes)},
@@ -292,7 +383,7 @@ int main(int argc,char **argv) {
       {"aborts",std::int64_t(costs.aborts)},{"resets",std::int64_t(costs.resets)},
       {"uploadBytes",std::int64_t(costs.upload_bytes)},{"downloadBytes",std::int64_t(costs.download_bytes)},
       {"canvasCopyBytes",std::int64_t(costs.canvas_copy_bytes)},{"submitRecordNs",std::int64_t(costs.submit_record_ns)},
-      {"downloadNs",std::int64_t(costs.download_ns)},{"controls",int(controls)},{"pressure",pressure_result},
+      {"downloadNs",std::int64_t(costs.download_ns)},{"controls",int(controls)},{"pressure",pressure_result},{"sdlPressure",sdl_pressure},
       {"mode",mode},{"device",device_info},{"elapsedNs",std::int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count())}}).dump()<<'\n';require(bool(out),"results write");
     owner.retire();std::cout<<"history captured="<<captured<<" productions="<<cpu.productions<<" resets="<<costs.resets<<'\n';return 0;
   }catch(const std::exception &error){std::cerr<<error.what()<<" ("<<SDL_GetError()<<")\n";return 1;}

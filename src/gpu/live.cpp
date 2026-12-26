@@ -255,9 +255,11 @@ void refresh_picture(Output &out,ViewPort &screen,bool restore=true) {
               if(out.fault==LiveFault::graph_upload_budget){out.fault=LiveFault::none;upload_bytes=UINT64_MAX;}
               if(out.fault==LiveFault::graph_reservation){out.fault=LiveFault::none;pool.admission_pressure_for_test(1,false);}
 #endif
-              if(!pool.graph_upload_budget(upload_bytes,1)){admission="picture-output-budget";return;}
-              auto result=pool.begin(out.identity,screen.geo.w,screen.geo.h,false,{});
+              auto result=pool.begin(out.identity,screen.geo.w,screen.geo.h,false,{},false,2,ResourcePool::Target::history);
               reserved=result.token;admission=result.reason;
+              if(reserved && !pool.graph_upload_budget(upload_bytes,1)){
+                pool.cancel(reserved);reserved={};admission="picture-output-budget";
+              }
             });
             if(!reserved) {cpu_window(out,screen,image.cpu,admission);out.cpu_picture=true;}
             else {
@@ -310,15 +312,17 @@ void blank_if_needed(Output &out,ViewPort &screen) {
     out.fault=LiveFault::none;
   }
 #endif
-  bool submitted=false;
-  gpu_attempt(out,"clear/resize",[&]{submitted=out.canvas->begin(in)&&out.canvas->submit();});
+  bool begun=false,submitted=false;
+  const bool attempted=gpu_attempt(out,"clear/resize",[&]{begun=out.canvas->begin(in);if(begun)submitted=out.canvas->submit();});
   if(!submitted) {
-    if(out.mode!=Mode::automatic)throw std::runtime_error("GPU live observation clear/resize failed");
+    const std::string_view reason=out.canvas->reason();
+    const bool pressure=attempted && !begun && (reason=="byte-budget" || reason=="queue-full");
+    if(!pressure && out.mode!=Mode::automatic)throw std::runtime_error("GPU live observation clear/resize failed");
     // The failed submission did not advance revision_. Any retained snapshot
     // is the old nonblank canvas, not the clear/resize being requested now.
     auto blank=replay_cpu(in,{});++out.cpu_composites;
     if(!out.canvas->commit_cpu(blank,false))throw std::runtime_error("GPU live clear recovery commit failed");
-    cpu_window(out,screen,std::move(blank),"device-clear");
+    cpu_window(out,screen,std::move(blank),pressure?"resource-pressure":"device-clear");
   }
   out.clear=false;
 }
@@ -430,7 +434,8 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
       const auto cancel_output=[&]{if(reserved)picture_operation(out.owner,reserved.epoch,[&](auto*){out.owner.resources(reserved.epoch).cancel(reserved);});};
       try {token=execute_picture_graph(out.owner,out.graph_identity,graph,[&]{
         picture_operation(out.owner,out.owner.generation(),[&](auto*){
-          reserved=out.owner.resources(out.owner.generation()).begin(out.identity,screen.geo.w,screen.geo.h,false,{}).token;
+          reserved=out.owner.resources(out.owner.generation()).begin(out.identity,screen.geo.w,screen.geo.h,
+            false,{},false,2,ResourcePool::Target::history).token;
         });return bool(reserved);
       },fail_after_plugin,fail_admission,fail_trace);}catch(...){cancel_output();throw;}
       if(!token) {

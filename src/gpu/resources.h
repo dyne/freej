@@ -19,8 +19,10 @@ class ResourcePool final {
 public:
   ResourcePool(SDL_GPUDevice*,std::uint64_t,ResourceStats&,std::function<void()> lost,std::function<bool()> alive);
   ~ResourcePool();
+  enum class Target { transient, history };
   FrameAdmission begin(std::uint64_t output,unsigned width,unsigned height,bool download,
-                       const std::vector<FrozenDraw>& sources,bool scratch=false,unsigned slots=2);
+                       const std::vector<FrozenDraw>& sources,bool scratch=false,unsigned slots=2,
+                       Target kind=Target::transient);
   using Encode=std::function<void(SDL_GPUCommandBuffer*,SDL_GPUTexture*,const std::vector<SDL_GPUTexture*>&)>;
   bool submit(FrameToken,const Encode&);
   using CompositeEncode=std::function<void(SDL_GPUCommandBuffer*,SDL_GPUTexture*,SDL_GPUTexture*,const std::vector<SDL_GPUTexture*>&)>;
@@ -73,6 +75,7 @@ private:
   Slot *locate(FrameToken);
   void unpin_parent(Slot&);
   void reset(Slot&);
+  std::uint64_t history_reserve(std::uint64_t output,std::uint64_t pending,const Slot *reading=nullptr) const;
   bool allowed_allocation();
   SDL_GPUDevice *device_;
   std::uint64_t epoch_,serial_=0;

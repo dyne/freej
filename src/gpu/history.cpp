@@ -82,7 +82,7 @@ bool HistoryCanvas::begin(const CanvasInput &input) {
   const bool ran=owner_.operate(p->epoch,[&](auto*) {
     auto &pool=owner_.resources(p->epoch);const auto before=pool.uploads().upload_bytes;
     const bool scratch=std::any_of(p->plans.begin(),p->plans.end(),[](const auto &plan){return plan.reads_destination();});
-    const auto admission=pool.begin(output_,input.width,input.height,false,p->sources,scratch);
+    const auto admission=pool.begin(output_,input.width,input.height,false,p->sources,scratch,2,ResourcePool::Target::history);
     p->token=admission.token;reason_=admission.reason;costs_.upload_bytes+=pool.uploads().upload_bytes-before;
   });
   if(!ran || !p->token){if(!ran)reason_="owner-unavailable";return false;}
