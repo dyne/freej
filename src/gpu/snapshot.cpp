@@ -39,6 +39,8 @@ std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch,bo
     draw.antialias = layer->antialias;
     draw.zooming = layer->zooming;
     draw.rotating = layer->rotating;
+    {std::lock_guard<Linklist<FilterInstance>> filters_lock(layer->filters);
+      draw.filtered=bool(layer->filters.len());}
     draw.angle = layer->rotate;
     draw.zoom_x = layer->zoom_x;
     draw.zoom_y = layer->zoom_y;

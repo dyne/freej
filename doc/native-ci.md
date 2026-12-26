@@ -14,6 +14,61 @@ Pull request CI runs against the synthetic merge revision. A new push to the
 same pull request cancels superseded Linux runs. Use manual dispatch to run the
 full Debian compatibility suite against a branch directly.
 
+## GPU smoke, software diagnostics and hardware qualification
+
+The Ubuntu amd64/arm64 package workflow builds SDL with Vulkan enabled and
+selects an explicit existing Lavapipe ICD. PRs run eight short selection,
+identity and shader cases. The installed package then runs its six-process
+120-tick pixel/transfer smoke. `tests/gpu/rollout-ci.py` checks the actual CLI
+build and registered inventory, and rejects absent, failed or skipped cases.
+An empty CTest selection cannot satisfy this gate.
+
+Scheduled/manual `build.yml` runs pass `gpu_heavy: true` to that workflow.
+This enables native GPU effects and runs thirteen required cases, including
+color, blur, fused Picture and compositor accounting. Separate 1080p/4K quick
+comparisons use 2 warmup and 5 measured frames in three alternating repetitions;
+the 3,000-tick resize/reload/detach stress compares all output hashes. These are
+software correctness/accounting diagnostics, not 60+600-frame performance
+qualification. Raw samples, commands, JUnit, counters, memory assessments and
+failure output are retained for seven days, including on failure. Large color/
+blur fixture rasters are omitted; their verified hashes and driver JSON/logs
+remain. Effects-OFF and scalar-only evidence cannot satisfy heavy coverage. CPU fallback,
+late frames and memory growth remain visible in the report; a passing harness
+does not turn them into evidence of benefit.
+
+The pinned Debian compatibility nightly retains the full unfiltered CPU suite,
+including both `nightly` editor cases. Its SDL compatibility recipe explicitly
+disables Vulkan; it cannot substitute for the Ubuntu software GPU job. Musl
+release and both Ubuntu architecture/package checks remain separate gates.
+
+From a reviewed checkout with a completed GPU-enabled build and prepared ICD:
+
+```bash
+FREEJ_GPU_TEST_ICD=/absolute/path/to/lvp_icd.json \
+  python3 tests/gpu/rollout-ci.py --build build-gpu --output gpu-quick
+FREEJ_GPU_TEST_ICD=/absolute/path/to/lvp_icd.json \
+  python3 tests/gpu/rollout-ci.py --heavy --build build-gpu --output gpu-heavy
+```
+
+Each output directory must be new. No runner provisioning or benchmark is
+performed by ordinary FreeJ startup. Real hardware qualification uses the
+[full measurement procedure](gpu-benchmarks.md), at least 60 warmup + 600
+measured frames per run, three alternating repetitions and separate completion
+and validation lanes. Use the actual display/driver and record refresh, power,
+build and assets. Hosted software never promotes a shipped automatic class.
+The qualification table is currently empty.
+
+Local qualification reused Debian 13 amd64, Lavapipe and Xvfb. Actual Ubuntu
+amd64/arm64 jobs and physical adapters remain external. The prepared Debian
+static SDL archive retains one SPA macro-header path from its local SDK; an
+extra whole-scratch prefix audit finds it, while checkout/build prefix audits
+pass. Rebuilding FreeJ alone cannot rewrite that archive. Pinned SDL core
+sources were not available locally, so the SDK bytes were preserved. Ubuntu's
+system-header paths are a different input and are not inferred from that check.
+The default Debian system FFmpeg also transitively loads libvulkan via
+libplacebo. Its masked-loader startup failure is distinct from successful
+absent-ICD playback and a separate compatibility-media CPU fallback proof.
+
 Website changes run the Pages workflow. Changes limited to project prose,
 manuals or issue templates skip native CI. Changes to the installer, editor
 schemas, runnable demos and test media trigger native CI.

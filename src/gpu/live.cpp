@@ -1,4 +1,6 @@
 #include "live.h"
+#include "qualification.h"
+#include "auto_workload.h"
 #include "record_live.h"
 #include "replay.h"
 #include "picture_render.h"
@@ -15,6 +17,8 @@
 namespace freej_gpu {
 namespace {
 Mode requested_mode=Mode::vulkan;
+Observation requested_qualification;
+Observation attached_identity;
 std::atomic<bool> had_error{false};
 #ifdef FREEJ_GPU_TESTING
 bool auto_qualified=false,fail_next_claim=false;
@@ -34,6 +38,7 @@ struct Output {
   std::chrono::nanoseconds timestamp{};
   std::uint64_t cpu_composites=0;
   Mode mode=requested_mode;
+  Observation qualification=requested_qualification;
   bool cpu_device=false;
   bool cpu_picture=false;
   std::string reason,fatal;
@@ -65,6 +70,13 @@ struct Output {
     if(claimed)owner.release_borrowed(owner.generation(),window);
   }
 };
+bool automatic_allowed(const Output& out,AutoWorkload workload) {
+  if(out.mode!=Mode::automatic)return true;
+#ifdef FREEJ_GPU_TESTING
+  if(auto_qualified)return true; // Existing recovery fixtures; never in production.
+#endif
+  return decide_auto(out.qualification,workload).eligible;
+}
 // Native thread only, including destruction. No map access from a worker.
 std::map<ViewPort*,std::unique_ptr<Output>> outputs;
 std::weak_ptr<DeviceOwner> live_device;
@@ -226,8 +238,11 @@ void refresh_picture(Output &out,ViewPort &screen,bool restore=true) {
       if(!out.cpu_device)picture_operation(out.owner,out.owner.generation(),[&](auto*){available=out.owner.resources(out.owner.generation()).available(out.identity);});
       if(available) {
         // CPU graph frames are native ARGB words, with hidden RGB preserved.
+        CanvasInput picture_input;picture_input.width=screen.geo.w;picture_input.height=screen.geo.h;picture_input.clear=true;
         if(out.cpu_device) {
           copy_surface(screen,image.cpu);out.cached=image.cpu;out.last_software=image.cpu;out.cpu_picture=true;
+        } else if(!automatic_allowed(out,auto_workload(picture_input,outputs.size(),true))) {
+          cpu_window(out,screen,image.cpu,"qualification-features");out.cpu_picture=true;
         } else if(out.owner.state()!=DeviceState::ready) {
           cpu_window(out,screen,image.cpu,"picture-output-device");out.cpu_picture=true;
         } else {
@@ -285,6 +300,10 @@ void blank_if_needed(Output &out,ViewPort &screen) {
   if(out.canvas->width()==screen.geo.w && out.canvas->height()==screen.geo.h && !out.clear)return;
   CanvasInput in;in.width=screen.geo.w;in.height=screen.geo.h;in.clear=true;in.timestamp=now();
   out.frozen=in;out.recovery_base.reset();out.recovery_blank=true;
+  if(!automatic_allowed(out,auto_workload(in,outputs.size()))) {
+    auto blank=replay_cpu(in,{});++out.cpu_composites;
+    cpu_window(out,screen,std::move(blank),"qualification-features");return;
+  }
 #ifdef FREEJ_GPU_TESTING
   if(out.fault==LiveFault::encode_exception) {
     out.owner.operate(out.owner.generation(),[&](auto*){out.owner.resources(out.owner.generation()).throw_encode_for_test();});
@@ -334,22 +353,33 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
       if(!arg || outputs.contains(&screen))return;
       if(next_output==UINT64_MAX)throw std::runtime_error("GPU output identity exhausted");
       auto device=live_device.lock();
-      Observation observation;
+      Observation observation=attached_identity;
       if(!device || device->state()!=DeviceState::ready) {
-        device=std::make_shared<DeviceOwner>();observation=device->start(Mode::vulkan);
+        Mode creation=requested_mode;
+#ifdef FREEJ_GPU_TESTING
+        if(auto_qualified)creation=Mode::vulkan;
+#endif
+        device=std::make_shared<DeviceOwner>();observation=device->start(creation);
+        attached_identity=observation;
         if(device->state()==DeviceState::ready)live_device=device;
       }
       auto out=std::make_unique<Output>(std::move(device),++next_output);out->window=static_cast<SDL_Window*>(static_cast<freej_engine::LiveAttachV1*>(arg)->window);
       out->picture=static_cast<freej_engine::LiveAttachV1*>(arg)->picture;
-      const bool ready=out->owner.state()==DeviceState::ready;
+      bool identity_rejected=out->mode==Mode::automatic && !same_qualified_device(out->qualification,observation);
+#ifdef FREEJ_GPU_TESTING
+      if(auto_qualified)identity_rejected=false;
+#endif
+      if(!identity_rejected && out->mode==Mode::automatic){observation.draw_verified=out->qualification.draw_verified;out->qualification=observation;}
+      const bool ready=out->owner.state()==DeviceState::ready && !identity_rejected;
       if(!ready && out->mode!=Mode::automatic)
         throw std::runtime_error("GPU live "+observation.stage+": "+observation.error);
       out->canvas=std::make_unique<HistoryCanvas>(out->owner,out->identity,[](const char *why){error("GPU live: %s",why);});
       if(!ready) {
         // The SDL viewport already owns its window. No GPU claim has occurred,
         // so qualified auto can retain that identity and start on CPU.
-        out->owner.retire();out->cpu_device=true;
-        transition(*out,("device-start-"+observation.stage).c_str());
+        if(!identity_rejected)out->owner.retire();
+        out->cpu_device=true;
+        transition(*out,identity_rejected?"qualification-device-changed":("device-start-"+observation.stage).c_str());
       } else {
         bool fail_claim=false;
 #ifdef FREEJ_GPU_TESTING
@@ -372,6 +402,13 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
     try {switch(op) {
     case freej_engine::LiveViewportOp::picture_graph: {
       auto &graph=*static_cast<freej_engine::PictureGraph*>(arg);
+      CanvasInput picture_input;picture_input.width=screen.geo.w;picture_input.height=screen.geo.h;picture_input.clear=true;
+      if(!automatic_allowed(out,auto_workload(picture_input,outputs.size(),true))) {
+        freej_engine::picture_graph_cpu(graph,"qualification-features");
+        if(graph.render){graph.output->queue({graph.owner,graph.result,graph.publication,screen.geo.w,screen.geo.h,false});
+          try{refresh_picture(out,screen);}catch(...){graph.output->discard(graph.publication);throw;}graph.presented=true;}
+        break;
+      }
       if(out.cpu_device || out.owner.state()!=DeviceState::ready) {
         freej_engine::picture_graph_cpu(graph,"cpu-output");
         if(graph.render){graph.output->queue({graph.owner,graph.result,graph.publication,screen.geo.w,screen.geo.h,false});try{refresh_picture(out,screen);}catch(...){graph.output->discard(graph.publication);throw;}graph.presented=true;}break;
@@ -484,7 +521,8 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
         if(!available){++out.frames;++out.deferred;out.busy=true;out.pending_display=in;transition(out,"output-busy");break;}
       }
       out.busy=false;out.pending_display.reset();
-      if(out.cpu_device)cpu_frame(out,screen,in,"cpu-device");
+      if(out.mode==Mode::automatic && !automatic_allowed(out,auto_workload(in,outputs.size())))cpu_frame(out,screen,in,"qualification-features");
+      else if(out.cpu_device)cpu_frame(out,screen,in,"cpu-device");
       else {
 #ifdef FREEJ_GPU_TESTING
         out.owner.operate(out.owner.generation(),[&](auto*){
@@ -617,11 +655,16 @@ void enable_live(Mode mode) {
 #ifdef FREEJ_GPU_TESTING
     if(!auto_qualified)
 #endif
-      throw std::logic_error("GPU live automatic selection is not qualified");
+      if(!decide_auto(requested_qualification).eligible)
+        throw std::logic_error("GPU live automatic selection is not qualified");
   }
   requested_mode=mode;
   static const freej_engine::LiveViewportHooksV1 hooks{call};
   freej_engine::register_live_viewport_v1(&hooks);
+}
+void enable_qualified_live(const Observation& observation) {
+  if(!decide_auto(observation).eligible)throw std::logic_error("GPU live automatic selection is not qualified");
+  requested_qualification=observation;enable_live(Mode::automatic);
 }
 #ifdef FREEJ_GPU_TESTING
 ResourceStats live_resources_for_test(ViewPort &screen,bool drain) {

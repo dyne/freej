@@ -405,3 +405,13 @@ without advancing the show again. Normal, CPU and X11 window captures compare
 exactly; raw ARGB/PPM evidence is losslessly compressed and hash-verified per
 run. Tick and release timings are observations on software Vulkan, without a
 hardware/driver latency claim.
+
+## Rollout measurements
+
+`gpu-rollout-compare` is a short six-scene accounting and parity check. It
+rejects a missing bridge, wrong sample count, wrong deadline accounting,
+display download and missing presentation. Its arbitrary frei0r CPU mixer
+has no trace I/O and works with DIRECTORY and BUNDLE providers. Raw samples
+are JSONL and matched validation outputs are hashes, avoiding frame archives.
+See [benchmark method](../../doc/gpu-benchmarks.md) for the full, separate
+qualification invocation and the limits of submission and completion timing.

@@ -17,10 +17,13 @@ def digest(data):
 
 
 def run(command, log):
-    with log.open("wb") as stream:
-        result = subprocess.run(list(map(str, command)), stdout=stream, stderr=subprocess.STDOUT, timeout=30)
+    # Separate FILE streams can flush a partial stdout line before a stderr
+    # notice (notably on musl). Keep the exact script trace and all diagnostics.
+    errors = log.with_suffix(".stderr.log")
+    with log.open("wb") as stream, errors.open("wb") as diagnostics:
+        result = subprocess.run(list(map(str, command)), stdout=stream, stderr=diagnostics, timeout=30)
     if result.returncode:
-        raise AssertionError(f"command exit={result.returncode}: {command}; diagnostic={log}")
+        raise AssertionError(f"command exit={result.returncode}: {command}; diagnostic={log}, {errors}")
 
 
 def live(driver, clock, root, control):
@@ -176,7 +179,7 @@ def main():
     try:
         run([driver, scratch / "malformed-clock.json", malformed, "normal"], invalid_log)
     except AssertionError:
-        assert "replay script clock or invocation count changed" in invalid_log.read_text()
+        assert "replay script clock or invocation count changed" in invalid_log.with_suffix(".stderr.log").read_text()
         controls.append(dict(control="malformed-clock", detected="script clock assertion rejected invalid denominator"))
     else:
         raise AssertionError("malformed script clock escaped detection")

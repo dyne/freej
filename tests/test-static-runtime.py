@@ -60,6 +60,10 @@ def verify(archive, stage, build, evidence):
             target=runtime/destination/path.relative_to(docs/source_dir)
             assert target.is_file() and sha(path)==sha(target),(path,target)
             parity.append(dict(member=str(target.relative_to(extracted)),sha256=sha(target),bytes=target.stat().st_size))
+    for guide in ('native-profiles.md','native-ci.md','capabilities.md','gpu-benchmarks.md'):
+        target=runtime/'examples'/guide
+        assert target.is_file() and sha(target)==sha(docs/guide),guide
+        parity.append(dict(member=str(target.relative_to(extracted)),sha256=sha(target),bytes=target.stat().st_size))
     for name in ['licenses/COPYING','licenses/frei0r/COPYING','licenses/spidermonkey/LICENSE',
                  'licenses/btrack/LICENSE.txt','licenses/btrack/NOTICE',
                  'licenses/spidermonkey/licenses.json','examples/transitions/LICENSE-CC0.txt',

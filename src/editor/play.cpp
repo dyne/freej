@@ -225,9 +225,10 @@ struct Devices {
     if(gpu_mode!="off") {
       if(!review_gpu_factory && gpu_mode=="vulkan")throw Error("unavailable_capability","/gpu","editor GPU vulkan compiled out");
       bool eligible=std::strcmp(sequence_preview_reason(p,layout),"none")==0;
-      if(review_gpu_factory && (eligible || gpu_mode=="vulkan"))gpu=review_gpu_factory(window.get(),gpu_mode);
+      gpu=select_review_gpu(window.get(),gpu_mode,eligible);
       if(!eligible) {gpu.reset();PlayDiagnostics::print("review_gpu fallback=editor-ineligible");}
       else if(!review_gpu_factory)PlayDiagnostics::print("review_gpu fallback=compiled-out");
+      else if(gpu_mode=="auto")PlayDiagnostics::print("review_gpu fallback=qualification-unknown");
     }
     if(!gpu) {
       renderer.reset(SDL_CreateRenderer(window.get(),nullptr));

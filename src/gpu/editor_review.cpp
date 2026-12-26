@@ -117,11 +117,9 @@ public:
   }
 };
 std::unique_ptr<freej_edit::ReviewGpu> create(SDL_Window *window,const std::string &mode) {
-  try {return std::make_unique<Review>(window,parse_mode(mode.c_str()));}
-  catch(const std::exception &error) {
-    if(mode=="auto") {freej_edit::PlayDiagnostics::print("review_gpu fallback=%s",error.what());return {};}
-    throw;
-  }
+  // Keep the backend entry safe independently of the editor's factory gate.
+  if(mode=="auto") {freej_edit::PlayDiagnostics::print("review_gpu fallback=qualification-unknown");return {};}
+  return std::make_unique<Review>(window,parse_mode(mode.c_str()));
 }
 }
 void install_editor_review(){freej_edit::review_gpu_factory=create;}

@@ -45,6 +45,28 @@ consumer stays on CPU; a visible native output can remain on GPU. Native color,
 source and spatial execution additionally requires the GPU effects build switch.
 L9 transitions retain their independent capability.
 
+The CLI default is `--gpu off`. Automatic selection keeps CPU rendering for
+unqualified devices; no physical class currently qualifies. A successful
+`--gpu-info` probe does not show that this graph ran on GPU. Check nonzero
+`gpuNodes` and transfer counters from `picture_trace()` after rendering;
+CPU fallback reasons and null observations must remain explicit.
+
+From the installed JavaScript directory, compare the same script:
+
+```bash
+freej --gpu off -c -s 80x60 -j examples/gpu-native-effects.js
+freej --gpu vulkan -c -s 80x60 -j examples/gpu-native-effects.js
+```
+
+It renders 24 native source/brightness frames, prints its trace and calls
+`quit()` (startup script exit 1). The GPU example requires a GPU-enabled
+compatibility build with `FREEJ_GPU_EFFECTS=ON`. The same script works on
+CPU-only builds with `--gpu off`. A final `sample()` is a CPU consumer and can
+download; keep pixel validation separate from the display transfer check.
+For staged examples and diagnostics, read `doc/native-profiles.md` in the source
+checkout or `share/doc/freej/native-profiles.md` in a regular installation.
+The static archive carries that guide at `examples/native-profiles.md`.
+
 Before processing a plugin, the implementation validates the complete graph,
 chooses regions, reserves bounded GPU targets and accounts for future uploads.
 Resource pressure, unavailable native ownership and graphs beyond the GPU arena's

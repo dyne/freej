@@ -41,7 +41,7 @@ struct FrozenDraw {
   const char *(*cpu_sdl_fun)(void*,SDL_Rect*,SDL_Surface*,SDL_Rect*,Geometry*,Linklist<Parameter>*)=nullptr;
   Geometry geometry, transformed_geometry;
   freej_engine::FramePlacement placement;
-  bool hidden = false, antialias = false, zooming = false, rotating = false;
+  bool hidden = false, antialias = false, zooming = false, rotating = false, filtered = false;
   double angle = 0, zoom_x = 1, zoom_y = 1;
   int background = 0, blit_type = 0;
   std::string blit_name;

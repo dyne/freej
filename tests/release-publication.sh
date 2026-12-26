@@ -26,7 +26,7 @@ mkdir -p "$docs/examples/svg"
 cp "$repo/doc/editor-demo/svg/bolt-washer.js" "$repo/website/live/examples/bolt-washer.svg" "$docs/examples/svg/"
 cp -a "$scripts/../../doc/editor-demo/transitions/." "$docs/editor/transitions/"
 rm "$docs/editor/transitions/generate-assets.py"
-cp "$scripts/../../doc/"{editing-guide,scripting-picture,scripting-recipes}.md "$docs/"
+cp "$scripts/../../doc/"{editing-guide,scripting-picture,scripting-recipes,native-profiles,native-ci,capabilities,gpu-benchmarks}.md "$docs/"
 printf 'frei0r fixture notice\n' > "$docs/frei0r/licenses/frei0r/COPYING"
 skill="$scripts/../../.agents/skills/freej"
 mkdir -p "$docs/skills/freej/"{scripts,references,examples}
@@ -35,12 +35,13 @@ cp "$repo/lib/btrack/"{LICENSE.txt,NOTICE} "$docs/btrack/"
 cp "$repo/lib/mini-yaml/LICENSE" "$docs/mini-yaml/"
 cp "$skill/SKILL.md" "$docs/skills/freej/"
 mkdir -p "$docs/skills/freej/guide"
-cp "$repo/doc/"{blender-export,blender-javascript}.md "$docs/skills/freej/guide/"
+cp "$repo/doc/"{blender-export,blender-javascript,gpu-benchmarks}.md "$docs/skills/freej/guide/"
 cp "$skill"/scripts/*.py "$skill"/scripts/*.js "$skill"/scripts/*.json "$docs/skills/freej/scripts/"
 cp "$skill"/references/*.md "$docs/skills/freej/references/"
 cp "$skill"/examples/path-reveal.yaml "$docs/skills/freej/examples/"
 cp -a "$skill/examples/beat-sync" "$docs/skills/freej/examples/"
 cp "$repo/scripts/javascript/examples/"beat-sync.{js,md} "$docs/scripts/javascript/examples/"
+cp "$repo/scripts/javascript/examples/gpu-native-effects.js" "$docs/scripts/javascript/examples/"
 cp -a "$repo/scripts/javascript/examples/pdf-slides" "$docs/scripts/javascript/examples/"
 cp -a "$repo/scripts/javascript/examples/blender-playback" "$docs/scripts/javascript/examples/"
 cp "$repo/tests/blender/fixtures/baked-linear.glb" "$docs/scripts/javascript/examples/blender-playback/scene.glb"
@@ -69,6 +70,10 @@ mv "$docs/frei0r/provenance.json" "$docs/frei0r/provenance.saved"
 if bash "$scripts/package-static-runtime.sh" 2.0.1 stage packages; then exit 1; fi
 test ! -e packages/freej-linux-amd64-static.tar.gz
 mv "$docs/frei0r/provenance.saved" "$docs/frei0r/provenance.json"
+mv "$docs/gpu-benchmarks.md" "$docs/gpu-benchmarks.saved"
+if bash "$scripts/package-static-runtime.sh" 2.0.1 stage packages; then exit 1; fi
+test ! -e packages/freej-linux-amd64-static.tar.gz
+mv "$docs/gpu-benchmarks.saved" "$docs/gpu-benchmarks.md"
 bash "$scripts/package-static-runtime.sh" 2.0.1 stage packages
 archive=packages/freej-linux-amd64-static.tar.gz
 tar -tzf "$archive" | sed '/\/$/d' | LC_ALL=C sort > contents
@@ -82,6 +87,7 @@ freej/.agents/skills/freej/examples/beat-sync/sequence.yaml
 freej/.agents/skills/freej/examples/path-reveal.yaml
 freej/.agents/skills/freej/guide/blender-export.md
 freej/.agents/skills/freej/guide/blender-javascript.md
+freej/.agents/skills/freej/guide/gpu-benchmarks.md
 freej/.agents/skills/freej/references/automation.md
 freej/.agents/skills/freej/references/choreography.md
 freej/.agents/skills/freej/references/design.md
@@ -104,7 +110,9 @@ freej/.agents/skills/freej/scripts/start_sequence.py
 freej/.agents/skills/freej/scripts/vector-overlay.js
 freej/VERSION
 freej/bin/freej
+freej/examples/capabilities.md
 freej/examples/editing-guide.md
+freej/examples/gpu-benchmarks.md
 freej/examples/interview/DejaVuSans.ttf
 freej/examples/interview/design_study.py
 freej/examples/interview/interview.py
@@ -118,6 +126,7 @@ freej/examples/javascript/blender-playback/clicks.wav
 freej/examples/javascript/blender-playback/moving.mkv
 freej/examples/javascript/blender-playback/scene.glb
 freej/examples/javascript/blender-playback/show.js
+freej/examples/javascript/gpu-native-effects.js
 freej/examples/javascript/modern-show.js
 freej/examples/javascript/pdf-slides/LICENSE-DejaVu.txt
 freej/examples/javascript/pdf-slides/LICENSE-fixtures.txt
@@ -130,6 +139,8 @@ freej/examples/layouts/DejaVuSans.ttf
 freej/examples/layouts/layout-show.js
 freej/examples/layouts/layouts.js
 freej/examples/lib/param.js
+freej/examples/native-ci.md
+freej/examples/native-profiles.md
 freej/examples/scripting-picture.md
 freej/examples/scripting-recipes.md
 freej/examples/svg/bolt-washer.js
