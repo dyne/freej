@@ -37,6 +37,10 @@
 #include "sdl_pixels.h"
 #include "sdl_video_thread.h"
 #include "engine/frame_storage.h"
+#include "engine/live_viewport.h"
+#ifdef FREEJ_SHOW_TESTING
+#include "gpu/cpu_replay.h"
+#endif
 
 // our objects are allowed to be created trough the factory engine
 FACTORY_REGISTER_INSTANTIATOR(ViewPort, SdlScreen, Screen, sdl);
@@ -54,6 +58,7 @@ SdlScreen::~SdlScreen() {
     return;
   }
   on_sdl_video_thread([&] {
+    freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::detach);
     SDL_DestroySurface(sdl_screen);
     if (window) {
       SDL_DestroyWindow(window);
@@ -88,6 +93,15 @@ bool SdlScreen::_init() {
     }
 
     SDL_SetSurfaceBlendMode(sdl_screen, SDL_BLENDMODE_NONE);
+    try {
+      freej_engine::LiveAttachV1 attachment{window,freej_engine::picture_state(*this)};
+      freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::attach,&attachment);
+    } catch (const std::exception &failure) {
+      error("Can't initialize GPU viewport: %s",failure.what());
+      SDL_DestroyWindow(window);window=nullptr;
+      SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK);
+      return;
+    }
     notice("SDL Viewport is %s %ix%i %ibpp", SDL_GetCurrentVideoDriver(),
            geo.w, geo.h, geo.bpp);
     if (SDL_imageFilterMMXdetect())
@@ -111,6 +125,10 @@ void SdlScreen::setup_blits(Layer *lay) {
 }
 
 void SdlScreen::blit(Layer *layer) {
+  const auto materialized=freej_engine::FrameAccess::layer(*layer);
+#ifdef FREEJ_SHOW_TESTING
+  freej_gpu::CpuReplay::Measure placement(freej_gpu::CpuReplay::placement);
+#endif
   auto *blit = layer->current_blit;
   if (!blit)
     return;
@@ -179,6 +197,9 @@ void SdlScreen::blit(Layer *layer) {
   if (!blit->lay_height)
     return;
 
+#ifdef FREEJ_SHOW_TESTING
+  placement.finish();
+#endif
   if (blit->type == Blit::LINEAR && blit->fun) {
     layer->blitter->draw_linear(*blit, pixels, get_surface());
   } else if (blit->type == Blit::SDL && blit->sdl_fun) {
@@ -204,19 +225,33 @@ void SdlScreen::resize(int resize_w, int resize_h) {
     SDL_DestroySurface(sdl_screen);
     sdl_screen = surface;
     geo.init(resize_w, resize_h, 32);
+    if(auto picture=freej_engine::picture_state(*this,false))picture->retire({});
+    freej_engine::FrameAccess::clear_legacy_picture(*this);
+    freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::resize);
   });
 }
 
 void *SdlScreen::coords(int x, int y) {
   if (!sdl_screen || x < 0 || y < 0 || x >= sdl_screen->w || y >= sdl_screen->h)
     return nullptr;
+  if(!offscreen_ && freej_engine::LiveCpuAccess::needs_expose(*this))freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::expose);
   return static_cast<uint8_t *>(sdl_screen->pixels) + y * sdl_screen->pitch
       + x * sizeof(uint32_t);
 }
 
 void SdlScreen::show() {
   if (offscreen_) return;
+  if(freej_engine::live_viewport_attached(*this) && !freej_engine::live_cpu_access.empty()) {
+    SDL_SetError("GPU presentation while a viewport surface is locked");
+    viewport_error(present_failure_,"present GPU canvas");return;
+  }
   on_sdl_video_thread([&] {
+    const auto record_failure=[&](const char *operation) {
+      viewport_error(present_failure_,operation);
+      try {freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::failure,
+                                     const_cast<char*>(SDL_GetError()));}catch(...){}
+    };
+    try {
     if (switch_fullscreen) {
       const bool full = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
       if (!SDL_SetWindowFullscreen(window, !full))
@@ -224,15 +259,32 @@ void SdlScreen::show() {
       switch_fullscreen = false;
     }
 
+    try {
+      if (freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::present)) {
+        present_failure_.recovered("Presenting viewport",name);
+        return;
+      }
+    } catch (const std::exception &failure) {
+      SDL_SetError("%s",failure.what());
+      record_failure("present GPU canvas");
+      return;
+    }
     auto *target = SDL_GetWindowSurface(window);
     if (!target)
-      viewport_error(present_failure_, "get window surface");
+      record_failure("get window surface");
     else if (!SDL_BlitSurfaceScaled(sdl_screen, nullptr, target, nullptr, SDL_SCALEMODE_NEAREST))
-      viewport_error(present_failure_, "copy frame to window");
+      record_failure("copy frame to window");
     else if (!SDL_UpdateWindowSurface(window))
-      viewport_error(present_failure_, "update window surface");
-    else
+      record_failure("update window surface");
+    else {
       present_failure_.recovered("Presenting viewport", name);
+      freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::presented_cpu);
+    }
+    } catch(const std::exception &failure) {
+      SDL_SetError("%s",failure.what());record_failure("present viewport");
+    } catch(...) {
+      SDL_SetError("unknown native presentation exception");record_failure("present viewport");
+    }
   });
 }
 
@@ -243,10 +295,12 @@ void SdlScreen::viewport_error(FailureEpisode &episode, const char *operation) {
 }
 
 void *SdlScreen::get_surface() {
+  if(!offscreen_ && freej_engine::LiveCpuAccess::needs_expose(*this))freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::expose);
   return sdl_screen ? sdl_screen->pixels : nullptr;
 }
 
 void SdlScreen::clear() {
+  freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::clear);
   if (!SDL_FillSurfaceRect(sdl_screen, nullptr, 0))
     viewport_error(clear_failure_, "clear frame");
   else
@@ -257,15 +311,18 @@ void SdlScreen::fullscreen() {
 }
 
 bool SdlScreen::lock() {
+  if(!offscreen_ && freej_engine::LiveCpuAccess::needs_expose(*this))freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::expose);
   if (SDL_MUSTLOCK(sdl_screen) && !SDL_LockSurface(sdl_screen)) {
     viewport_error(lock_failure_, "lock frame");
     return false;
   }
   lock_failure_.recovered("Locking viewport", name);
+  freej_engine::LiveCpuAccess::enter(*this);
   return true;
 }
 
 bool SdlScreen::unlock() {
+  freej_engine::LiveCpuAccess::leave(*this);
   if (SDL_MUSTLOCK(sdl_screen)) {
     SDL_UnlockSurface(sdl_screen);
   }

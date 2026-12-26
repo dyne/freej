@@ -52,6 +52,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include(cmake/NativeProfile.cmake)
+include(cmake/RayCapabilities.cmake)
 option(FREEJ_USE_SYSTEM_MOZJS "Use shared SpiderMonkey from pkg-config" OFF)
 option(FREEJ_USE_SYSTEM_FFMPEG "Allow the FFmpeg 6.1 system libraries in compatibility builds" OFF)
 
@@ -61,6 +62,9 @@ separate_arguments(FREEJ_CPPFLAGS NATIVE_COMMAND "$ENV{CPPFLAGS}")
 add_compile_options(${FREEJ_CPPFLAGS})
 
 include(cmake/MediaDependencies.cmake)
+# Private build inputs, never a public SDK or user-provided shader override.
+set(FREEJ_GPU_SHADER_DIRECTORY "${PROJECT_SOURCE_DIR}/src/gpu/shaders")
+include(cmake/GpuBackend.cmake)
 
 if(NOT FREEJ_WINDOWS_LITE)
     pkg_check_modules(XIPH REQUIRED IMPORTED_TARGET ogg>=1.1 vorbis vorbisenc theora)

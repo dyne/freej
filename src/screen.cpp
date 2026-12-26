@@ -28,6 +28,7 @@
 #endif
 #include <ringbuffer.h>
 #include "engine/frame_storage.h"
+#include "engine/live_viewport.h"
 #include "engine/surface_lock.h"
 #include "engine/composition_tick.h"
 #include <cstring>
@@ -55,6 +56,7 @@ void present_composition(ViewPort &viewport,const CompletedComposition &tick,std
 ViewPort::ViewPort()
   : Entry(), frames_(new freej_engine::FrameStore) {
 
+  initialized = false;
   opengl = false;
 
   changeres       = false;
@@ -78,6 +80,7 @@ ViewPort::ViewPort()
 
 ViewPort::~ViewPort() {
   reset();
+  freej_engine::forget_picture_state(*this);
   if (audio) {
 #ifdef WITH_AUDIO
     PipeWireClient::ResetRingbuffer(audio, true);
@@ -278,6 +281,7 @@ void ViewPort::remove_encoder(VideoEncoder *encoder) {
   encoder->rem();
   encoder->stop();
   delete encoder;
+  if(!encoders.len()){frames_->clear();capture_active_=false;}
 }
 
 bool ViewPort::add_encoder(VideoEncoder *enc) {
@@ -317,23 +321,22 @@ bool ViewPort::add_encoder(VideoEncoder *enc) {
 
 #ifdef WITH_GD
 void ViewPort::save_frame(char *file) {
-  FILE *fp;
-  gdImagePtr im;
-  int *src;
-  int x,y;
-
-  im = gdImageCreateTrueColor(geo.w, geo.h);
-  src = (int*)coords(0,0);
-  for(y=0; y < geo.h; y++) {
-    for (x=0; x < geo.w; x++) {
-      gdImageSetPixel(im, x, y, src[x] & 0x00FFFFFF);
-      //im->tpixels[y][x] = src[x] & 0x00FFFFFF;
+  freej_engine::LiveSnapshotV1 snapshot;
+  const bool live=freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::snapshot,&snapshot);
+  if(live && !snapshot.frame){error("No current GPU frame to save");return;}
+  const auto *src=live?snapshot.frame->pixels.data():static_cast<const uint32_t*>(coords(0,0));
+  if(!src){error("No current frame to save");return;}
+  std::unique_ptr<gdImage,decltype(&gdImageDestroy)> im(gdImageCreateTrueColor(geo.w,geo.h),gdImageDestroy);
+  if(!im){error("Could not allocate screenshot");return;}
+  for(unsigned y=0;y<geo.h;++y) {
+    for(unsigned x=0;x<geo.w;++x) {
+      gdImageSetPixel(im.get(),x,y,src[x]&0x00ffffff);
     }
     src += geo.w;
   }
-  fp = fopen(file, "wb");
-  gdImagePng(im,fp);
-  fclose(fp);
+  std::unique_ptr<FILE,decltype(&fclose)> fp(fopen(file,"wb"),fclose);
+  if(!fp){error("Could not open screenshot: %s",strerror(errno));return;}
+  gdImagePng(im.get(),fp.get());
 }
 #endif
 
@@ -341,14 +344,39 @@ void ViewPort::save_frame(char *file) {
 void ViewPort::blit_layers() { blit_layers(true); }
 
 void ViewPort::blit_layers(bool picture) {
+  auto state=freej_engine::picture_state(*this,false);
+  auto managed=state?state->snapshot():freej_engine::PictureScreenState::Snapshot{};
+  const auto owned=picture && managed.committed.valid(geo.w,geo.h)?managed.committed.cpu:freej_engine::FrameLease{};
+  if(state && managed.managed && !managed.committed.valid(geo.w,geo.h))state->retire_serial(managed.committed.serial);
+  if(freej_engine::live_viewport_attached(*this)) {
+    freej_engine::LiveComposeV1 input;
+    input.timestamp=std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch());
+    {
+      std::lock_guard<std::mutex> sample_lock(picture_mutex_);
+      if(picture_owner_ && picture_lifetime_.expired()){picture_pixels_.clear();picture_owner_=nullptr;}
+      if(!managed.managed && picture && !picture_pixels_.empty() && picture_width_==geo.w && picture_height_==geo.h) {
+        freej_engine::FrameStore store;
+        store.publish(store.prepare(picture_pixels_.data(),
+            {geo.w,geo.h,std::size_t(geo.w)*4,freej_engine::FrameFormat::rgba32}));
+        input.picture=store.acquire();
+      }
+    }
+    if(owned)input.picture=owned;
+    if(freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::compose,&input)) {
+      picture_presented_=bool(input.picture);return;
+    }
+  }
+  {
+  freej_engine::LiveCpuAccess cpu_access(*this);
   std::lock_guard<Linklist<Layer>> list_lock(layers);
   std::lock_guard<std::mutex> sample_lock(picture_mutex_);
   if (picture_owner_ && picture_lifetime_.expired()) {
     picture_pixels_.clear();
     picture_owner_ = nullptr;
   }
-  const bool present_picture = picture && !picture_pixels_.empty() &&
-    picture_width_ == geo.w && picture_height_ == geo.h;
+  const bool present_picture = bool(owned) || (!managed.managed && picture && !picture_pixels_.empty() &&
+    picture_width_ == geo.w && picture_height_ == geo.h);
   // Recompose from blank pixels when leaving a full-canvas Picture sample.
   // Ordinary layers may cover only part of the surface, and clear() can be a no-op.
   if (picture_presented_ && !present_picture) {
@@ -362,10 +390,10 @@ void ViewPort::blit_layers(bool picture) {
   }
   for (Layer *layer = layers.end(); layer; layer = static_cast<Layer *>(layer->prev)) {
     std::lock_guard<Layer> layer_lock(*layer);
+    const auto frame = freej_engine::FrameAccess::layer(*layer);
     if (!layer->buffer || !layer->active || !layer->opened)
       continue;
 
-    const auto frame = freej_engine::FrameAccess::layer(*layer);
     const freej_engine::SurfaceLock display(*this);
     if (display)
       blit(layer);
@@ -375,16 +403,19 @@ void ViewPort::blit_layers(bool picture) {
     auto *destination = display ? static_cast<unsigned char *>(get_surface()) : nullptr;
     if (destination) {
       for (unsigned y = 0; y < geo.h; ++y)
-        std::memcpy(destination + y * geo.bytewidth, picture_pixels_.data() + y * geo.w, size_t(geo.w) * 4);
+        std::memcpy(destination + y * geo.bytewidth, (owned?owned->pixels.data():picture_pixels_.data()) + y * geo.w, size_t(geo.w) * 4);
       picture_presented_ = true;
     }
   }
+  }
+  freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::composed);
 }
 
 bool ViewPort::picture_frame(std::vector<uint32_t> pixels, unsigned width, unsigned height,
     const void *owner, std::weak_ptr<void> lifetime) {
   if (!pixels.empty() && (!initialized || width != geo.w || height != geo.h ||
       pixels.size() != size_t(width) * height)) return false;
+  if(auto state=freej_engine::picture_state(*this,false))state->legacy();
   std::lock_guard<std::mutex> lock(picture_mutex_);
   picture_pixels_ = std::move(pixels);
   picture_width_ = width;
@@ -432,3 +463,10 @@ void ViewPort::show() { };
 void ViewPort::clear() { };
 
 void ViewPort::fullscreen() { };
+
+namespace freej_engine {
+void FrameAccess::clear_legacy_picture(ViewPort &screen) {
+  std::lock_guard<std::mutex> lock(screen.picture_mutex_);
+  screen.picture_pixels_.clear();screen.picture_owner_=nullptr;screen.picture_lifetime_.reset();
+}
+}

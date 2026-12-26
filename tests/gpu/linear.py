@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Byte comparisons against production callbacks, with semantic negative controls."""
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+driver,parent=sys.argv[1:]
+parent=Path(parent).resolve();parent.mkdir(parents=True,exist_ok=True)
+output=Path(tempfile.mkdtemp(prefix='linear-',dir=parent))
+env=dict(os.environ,SDL_VIDEODRIVER='offscreen',SDL_AUDIODRIVER='dummy',MESA_SHADER_CACHE_DISABLE='true')
+forced=env.get('FREEJ_GPU_TEST_ICD')
+if forced:
+    if not Path(forced).is_file():raise RuntimeError('explicit ICD missing')
+    env.update(VK_DRIVER_FILES=forced,VK_ICD_FILENAMES=forced)
+for control in ('normal','mean','sub','mult','mask','alpha'):
+    target=output/control;target.mkdir()
+    command=[str(Path(driver).resolve()),str(target),control]
+    start=datetime.datetime.now(datetime.timezone.utc).isoformat()
+    result=subprocess.run(command,env=env,capture_output=True,timeout=100)
+    log=result.stdout+result.stderr;(target/'driver.log').write_bytes(log)
+    (target/'run.json').write_text(json.dumps(dict(command=command,cwd=os.getcwd(),exit=result.returncode,observedAt=start,
+        completedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),logSHA256=hashlib.sha256(log).hexdigest()),indent=2)+'\n')
+    if result.returncode==77 and not forced:sys.exit(77)
+    if result.returncode:raise RuntimeError(f'exit {result.returncode}: {target}/driver.log')
+    summary=json.loads((target/'results.json').read_text())
+    if summary['frames']!=66 or len(summary['rejections'])!=335:raise RuntimeError('coverage')
+    if [x['copyBytes'] for x in summary['copyControls']]!=[0,952,1428]:raise RuntimeError('copy counter coverage')
+    cpu=(target/'frames.cpu').read_bytes();gpu=(target/'frames.rgba').read_bytes()
+    failures=[];total=0;hashes=[]
+    for i,case in enumerate(summary['cases']):
+        offset=case['offset'];size=case['bytes'];a=cpu[offset:offset+size];b=gpu[offset:offset+size]
+        mismatch=sum(x!=y for x,y in zip(a,b))
+        if len(a)!=size or len(b)!=size or mismatch!=case['mismatches']:raise RuntimeError('capture metadata')
+        if mismatch:failures.append(i)
+        hashes.append(dict(case=i,cpuSHA256=hashlib.sha256(a).hexdigest(),gpuSHA256=hashlib.sha256(b).hexdigest()))
+        if mismatch and len(failures)==1:
+            (target/'first.cpu').write_bytes(a);(target/'first.rgba').write_bytes(b)
+        total+=size
+    if total!=len(cpu) or len(cpu)!=len(gpu):raise RuntimeError('packed size')
+    (target/'verified.json').write_text(json.dumps(dict(failures=failures,cases=hashes,bytes=total,cpuSHA256=hashlib.sha256(cpu).hexdigest(),
+        gpuSHA256=hashlib.sha256(gpu).hexdigest(),physicalGPU=False),indent=2)+'\n')
+    if (control=='normal')==bool(failures):raise RuntimeError(f'{control}: {len(failures)} mismatched frames; {target}')
+    if control!='normal':
+        # Every hash/mismatch remains recorded; retain the first full differing
+        # frame and discard redundant large mutation streams after comparison.
+        (target/'frames.cpu').unlink();(target/'frames.rgba').unlink()
+print(f'PASS gpu-linear: 66 production CPU/GPU frames, 11 exhaustive RGBA pair planes, 335 exact rejection controls and five semantic mutations; {output}')

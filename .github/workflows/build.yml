@@ -52,6 +52,7 @@ jobs:
     uses: ./.github/workflows/ubuntu-dynamic.yml
     with:
       version: ${{ inputs.version || '' }}
+      gpu_heavy: ${{ inputs.version == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
 
   release-tests:
     name: Release policy and publication tests

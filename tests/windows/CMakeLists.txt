@@ -33,6 +33,13 @@ add_test(NAME windows-engine-probe COMMAND windows-engine-probe "${FREEJ_WINDOWS
 set_tests_properties(windows-engine-probe PROPERTIES TIMEOUT 60)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_executable(gpu-windows-policy ../gpu/windows_policy.cpp)
+target_include_directories(gpu-windows-policy PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME gpu-platforms-windows COMMAND gpu-windows-policy)
+set_tests_properties(gpu-platforms-windows PROPERTIES TIMEOUT 10)
+add_test(NAME gpu-platforms-windows-smoke COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../gpu/windows_smoke.py")
+set_tests_properties(gpu-platforms-windows-smoke PROPERTIES TIMEOUT 10)
 find_program(FREEJ_FIXTURE_FFMPEG ffmpeg REQUIRED)
 add_test(NAME windows-playback COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/playback.py" --freej "$<TARGET_FILE:freej>"

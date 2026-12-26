@@ -124,7 +124,7 @@ struct Audio {
   }
   std::int64_t played() {
     const int bytes = queued();
-    const auto sample_clock = (submitted-bytes/(channels*4LL))*million/rate;
+    const std::int64_t sample_clock = (submitted-bytes/(channels*4LL))*million/rate;
     // Preserve continuity on early audio EOF or a timestamp gap. Audio remains
     // master while queued; a drained device anchors the monotonic continuation.
     if (!bytes) {

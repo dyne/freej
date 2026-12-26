@@ -393,13 +393,13 @@ Inspect a project or source
   freej edit schema [NAME] [--json]
 
 Preview an edit
-  freej edit play PROJECT [--layout NAME] [--start HH:MM:SS] [--pause-at HH:MM:SS] [--timings] [--json]
+  freej edit play PROJECT [--layout NAME] [--start HH:MM:SS] [--pause-at HH:MM:SS] [--gpu off|auto|vulkan] [--font-scale 1|1.5] [--timings] [--json]
   freej edit play PROJECT --note ID [--layout NAME] [--frame N] [--timings] [--json]
       Press R to reload a saved edit at the playhead.
   freej edit preview PROJECT -o FILE [--layout NAME] [--json]
   freej edit preview PROJECT --around CLIP_ID -o DIRECTORY [--context-frames N] [--json]
   freej edit preview PROJECT --around-end CLIP_ID [--proposal PATCH] -o DIRECTORY [--json]
-  freej edit preview PROJECT --screen [--proposal PATCH] [--layout NAME] [--start HH:MM:SS] [--pause-at HH:MM:SS] [--json]
+  freej edit preview PROJECT --screen [--proposal PATCH] [--layout NAME] [--start HH:MM:SS] [--pause-at HH:MM:SS] [--gpu off|auto|vulkan] [--font-scale 1|1.5] [--json]
       A proposal previews a patch before you save it.
   freej edit preview --show SHOW.js --screen
       Rehearse a trusted local script with recording and streaming disabled.
@@ -469,7 +469,7 @@ Audio, captions, layouts and review
         } else if (option=="-o" || option=="--around" || option=="--around-end" ||
                    option=="--proposal" || option=="--context-frames" || option=="--scheduler" ||
                    option=="--layout" || option=="--start" || option=="--pause-at" ||
-                   option=="--note" || option=="--frame") {
+                   option=="--note" || option=="--frame" || option=="--gpu" || option=="--font-scale") {
           if (i+1<argc) ++i;
         }
       }

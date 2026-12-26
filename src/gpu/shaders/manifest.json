@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "compiler": "Glslang Version: 11:15.2.0",
+  "validator": "SPIRV-Tools v2025.1",
+  "flags": [
+    "-V",
+    "--target-env",
+    "vulkan1.0",
+    "-e",
+    "main"
+  ],
+  "shaders": [
+    {
+      "source": "quad.vert",
+      "stage": "vertex",
+      "samplers": 0,
+      "uniform_buffers": 1,
+      "source_sha256": "5e5ddad38022a493c202f2f02307e4388a2a4a4c22e28f308139a5faa5b570e8",
+      "artifact_sha256": "f5ff945d5cc12942fd1982b3054e1ba1695b54f3821c478eb002f8d0b3479b9f"
+    },
+    {
+      "source": "texture.frag",
+      "stage": "fragment",
+      "samplers": 1,
+      "uniform_buffers": 1,
+      "source_sha256": "3dbb6788533d230a82320a142b79c3d1f5982d30f167cd8599b702a47e37e8ea",
+      "artifact_sha256": "016bb11f3598ccdb32e5592f7a896c5a5472fbd891e61d1cf57a670276c7d3c3"
+    },
+    {
+      "source": "solid.frag",
+      "stage": "fragment",
+      "samplers": 0,
+      "uniform_buffers": 1,
+      "source_sha256": "fdcb08776ce8300efa1989059630a1e07582dfe4e12b3394cf8d3a6aa99c6cc3",
+      "artifact_sha256": "a990cc3e59095da6a6d2d1f24602e1f10ce3d36bb4dec9b999443716821cfc44"
+    },
+    {
+      "source": "placement.frag",
+      "stage": "fragment",
+      "samplers": 2,
+      "uniform_buffers": 1,
+      "source_sha256": "336775124cfda07669c8274af5f4237efebc3c466146efb3af1cb0a68ee787c1",
+      "artifact_sha256": "ecc97fa135ff3e321f24eb45e032c407560d4c7afb524792623a22ee32eb0298"
+    },
+    {
+      "source": "placement.vert",
+      "stage": "vertex",
+      "samplers": 0,
+      "uniform_buffers": 1,
+      "source_sha256": "8d45269e974bbc3300c4ac0731afa4dee5c4544572e37e7f700a9a19b00260f5",
+      "artifact_sha256": "01ef33b5e280ea715f6850c28e96936400e443b89cec0b8c602d943468465ab6"
+    },
+    {
+      "source": "present.frag",
+      "stage": "fragment",
+      "samplers": 1,
+      "uniform_buffers": 1,
+      "source_sha256": "128dc8dd6d01a91b33bf9a7c4f843384a2982808fc35378e4093d4440bdca6f0",
+      "artifact_sha256": "c1198632b564fdd22a88cb38a09409297acd1fe84bafa13fe1fd79c1a3224d51"
+    },
+    {
+      "source": "transition.frag",
+      "stage": "fragment",
+      "samplers": 3,
+      "uniform_buffers": 1,
+      "source_sha256": "52f057584006a70a3c8cebab4b189784e6e655cad943731a6e14239c16c91c99",
+      "artifact_sha256": "0303832f1db07a91db4d9e7f5d041b9a8e81c87ccfdfba7c86f4d750fff56fd1"
+    },
+    {
+      "source": "color.frag",
+      "stage": "fragment",
+      "samplers": 1,
+      "uniform_buffers": 1,
+      "source_sha256": "9dd044232849cb48811462ff038d1b6c5802c98635b19c16f3d1cf4704e5728e",
+      "artifact_sha256": "13ec7c1ad286be9ddb697e2d1ef8dfa82e8954c54bfa139d4a3a7a3a75a1993e"
+    },
+    {
+      "source": "generate.frag",
+      "stage": "fragment",
+      "samplers": 0,
+      "uniform_buffers": 1,
+      "source_sha256": "1625cbd1a7e0148f3bf1001456f9018253a59dc2b5d68419f4064cc74aa6c7cd",
+      "artifact_sha256": "3d3cdc40ec5efc0d40241cc9f649c4d4fa4719f9d76c00f78930f04c3121d9a2"
+    },
+    {
+      "source": "blur.frag",
+      "stage": "fragment",
+      "samplers": 1,
+      "uniform_buffers": 1,
+      "source_sha256": "6fdbf624ff6222d03bdd48a56903ba277294f3ad824f87da926757e79805faab",
+      "artifact_sha256": "8b487714f7bd2ed9f3fe4d2b77a24de690b3467e26af0716f0be7e0ce1d1b6fd"
+    },
+    {
+      "source": "fusion.frag",
+      "stage": "fragment",
+      "samplers": 1,
+      "uniform_buffers": 1,
+      "source_sha256": "4389f80b4798bf4291d72f92ad91cedf89137a2e97db1f037afa045a72f0a4ca",
+      "artifact_sha256": "a7d4b4f5dec1f7907d53967d85d541eeb900ef97ef0f4fd1eefd461015e2c03e"
+    },
+    {
+      "source": "editor.frag",
+      "stage": "fragment",
+      "samplers": 3,
+      "uniform_buffers": 1,
+      "source_sha256": "240b24ed2ea93282cd05913a45399b2393f7d56f84a7cfada393683c5ed4b7f8",
+      "artifact_sha256": "0408900594c0092465d57fa6b6e71f8980553e8061aa2f02ec2bef57d39779bc"
+    }
+  ],
+  "portable_sha256": "e672b1942b50e09758685e339f95facbf4fec32a56bd7d629e4a0b99111760fc"
+}

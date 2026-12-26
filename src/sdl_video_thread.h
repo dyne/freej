@@ -5,7 +5,7 @@
 
 // The SDL video thread may differ from a host running the frame loop. Only
 // native window operations cross this boundary. They must never enter JS.
-template<class Work>
+template<bool ReportFailure = true, class Work>
 bool on_sdl_video_thread(Work work) {
     if (SDL_IsMainThread()) {
         work();
@@ -13,6 +13,7 @@ bool on_sdl_video_thread(Work work) {
     }
     if (SDL_RunOnMainThread([](void *data) { (*static_cast<Work *>(data))(); }, &work, true))
         return true;
-    error("Could not run SDL window operation: %s", SDL_GetError());
+    if constexpr (ReportFailure)
+        error("Could not run SDL window operation: %s", SDL_GetError());
     return false;
 }

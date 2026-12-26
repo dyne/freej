@@ -1,5 +1,102 @@
 # Native profiles
 
+## Choose rendering independently of media and plugins
+
+Existing shows keep their scripts and assets. The default is `--gpu off`.
+The shipped automatic qualification table is empty: `--gpu auto` keeps CPU
+rendering on untested hardware and rejects recognized software adapters.
+There is no startup performance benchmark or customer telemetry.
+
+| Path | Selection | Evidence and limits |
+| --- | --- | --- |
+| Existing CPU compositor | Default or `--gpu off` | No GPU device or swapchain creation by FreeJ. |
+| SDL GPU compositor | `--gpu vulkan` on a compatible Linux native SDL output | Explicit opt-in; a missing loader/driver fails before playback. Unsupported operations can remain CPU work. |
+| Automatic compositor | `--gpu auto` | Requires reviewed hardware benefit, matching attached device and eligible frozen features; no class currently qualifies. |
+| Native Picture color/source/blur | `FREEJ_GPU_EFFECTS=ON` and explicit Vulkan | Separate build opt-in; plugins still execute on CPU. CPU implementations remain available. |
+| Reference export, strict static, WASM | CPU defaults | Renderer selection does not accelerate exact exports or establish WebGPU support. |
+| Video decode/encode and Blender | Independent capability controls | Vulkan composition does not imply VA-API, NVENC, Vulkan Video or a Blender GPU backend. See the media and Blender sections below. |
+
+`freej --gpu off --gpu-info` reports selection without opening a show.
+`freej --gpu vulkan --gpu-info` probes a device with a small validated draw,
+then exits. Read `compiled`, `probed`, adapter and `reason`; probe readiness
+does not prove that a show used GPU work. In a show, `picture_trace()` exposes
+actual graph work and transfers. A GPU present without scene draws can still
+be a CPU composite. See [measurements and eligibility](gpu-benchmarks.md).
+
+For a local developer build, reuse a prepared GPU-enabled SDL SDK from the
+Ubuntu recipe below; the compatibility SDK recipe disables SDL Vulkan.
+With the required dependencies and effects fixture already prepared:
+
+```bash
+PKG_CONFIG_PATH="$SDL_SDK/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+cmake -S . -B build-gpu -G Ninja \
+  -DFREEJ_USE_SYSTEM_MOZJS=ON -DFREEJ_SYSTEM_MOZJS_PACKAGE=mozjs-115 \
+  -DFREEJ_USE_SYSTEM_FFMPEG=ON -DFREEJ_SDL3_LINKAGE=STATIC \
+  -DCMAKE_PREFIX_PATH="$SDL_SDK" -DFREEJ_GPU=ON -DFREEJ_GPU_VULKAN=ON \
+  -DFREEJ_GPU_EFFECTS=ON -DFREEJ_FREI0R_BUNDLE="$EFFECTS_FIXTURE" \
+  -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib
+cmake --build build-gpu --parallel
+DESTDIR="$PWD/stage" cmake --install build-gpu
+```
+
+On Debian 13 use `mozjs-128`; that substitution does not verify Ubuntu or ARM64.
+`FREEJ_GPU=OFF` excludes the backend. `AUTO` permits a CPU-only build if inputs
+are missing; explicit `ON` rejects missing build prerequisites. The effects
+switch defaults to `OFF`. SDL archive linkage does not remove its runtime
+driver loading. System FFmpeg may itself depend on the Vulkan loader through
+libplacebo: `--gpu off` cannot remove an ELF dependency of another library.
+It needs no GPU adapter or ICD. Strict static retains its separate CPU closure.
+
+Run the unchanged installed modern show, then the native-effect show from the
+same JavaScript directory. Substitute the absolute staged executable; retain
+the recipe's runtime library paths for a compatibility build:
+
+```bash
+stage=$(realpath stage/usr)
+freej_bin="$stage/bin/freej"
+export LD_LIBRARY_PATH="$stage/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+cd "$stage/share/doc/freej/scripts/javascript"
+"$freej_bin" --gpu off -D 1 -c -s 80x60 -j examples/modern-show.js
+"$freej_bin" --gpu vulkan -D 1 -c -s 80x60 -j examples/modern-show.js
+"$freej_bin" --gpu vulkan -D 1 -c -s 80x60 -j examples/gpu-native-effects.js
+```
+
+The first show prints `Modern show rendered 24 frames`. The second script
+prints `Native effects show:` and its trace. With effects enabled, eligible
+native rendering has nonzero `gpuNodes` and zero `downloadBytes` for display.
+Its trace also reports actual graph `draws`. Ordinary compositor counters can
+show zero draws while presenting a resident Picture override; keep graph work
+and ordinary presentation counters separate.
+With effects disabled or CPU selected, it remains a working CPU show and
+reports zero GPU nodes. Calling `sample()` requests CPU pixels and can cause
+a download; validate those pixels in a separate pass. These finite startup
+scripts call `quit()`, whose established successful script exit status is 1.
+In the extracted static archive, run from `freej/examples` so the sibling
+`lib` directory is available. Vulkan is unavailable there and explicit
+selection exits 2:
+
+```bash
+cd freej/examples
+../bin/freej --gpu off -D 1 -c -s 80x60 -j javascript/modern-show.js
+../bin/freej --gpu off -D 1 -c -s 80x60 -j javascript/gpu-native-effects.js
+```
+
+For an unavailable-driver diagnostic, point `VK_DRIVER_FILES` and
+`VK_ICD_FILENAMES` at an absent JSON file. Auto keeps CPU; explicit Vulkan
+returns nonzero before playback. Force `--gpu off` to roll back on the next
+launch; no script, project, preference or asset is rewritten. For wrong pixels,
+retain the CPU comparison, device/driver, size, feature set and trace. For
+stalls, check byte-budget/CPU fallback reasons and display downloads before
+making a speed claim. Software Vulkan, Xvfb and a successful package smoke
+prove functionality only; physical performance and scanout remain unknown.
+Editor review options follow the project, for example
+`freej edit play project.json --gpu auto` or
+`freej edit preview project.json --screen --gpu vulkan`. Editor auto remains
+CPU before adapter construction; it has no qualified class. The full editor
+guide's "Renderer selection and exact output" section is in `doc/editor.md`
+in source or `share/doc/freej/editor.md` in a regular installation. The static
+archive carries it at `.agents/skills/freej/guide/editor.md`.
+
 ## Moving from FreeJ 1.x to 2.0
 
 Build the Linux amd64 compatibility profile from source if a set uses external
@@ -164,9 +261,10 @@ and SDL3_ttf from pkg-config. The required versions are 3.4.20, 3.4.8 and
 because Ubuntu 24.04 lacks SDL3 at these versions.
 
 The Ubuntu SDL archives retain runtime loading for Wayland, KMS/DRM,
-PipeWire, OpenGL and the Vulkan loader. FreeJ's `-S sdlgl` option selects its
-experimental OpenGL viewport. FreeJ's mixer still composites on the CPU.
-The installed-package test verifies SDL can load Vulkan at runtime.
+PipeWire, OpenGL and the Vulkan loader. `-S sdlgl` selects the separate
+experimental OpenGL viewport. The default compositor stays on CPU;
+`--gpu vulkan` opts into the SDL GPU path on a native SDL output.
+The installed-package test compares real software-Vulkan draws and CPU pixels.
 
 ## Build for this Debian machine
 
@@ -406,3 +504,51 @@ evidence also includes the installed-consumer linker map,
 `readelf` output and file traces. Physical MIDI, joystick, capture and
 audio devices need their respective rigs. glibc’s NSS configuration and
 any external ALSA or OpenSSL providers remain runtime inputs.
+
+## Explicit VA-API recording
+
+Linux compatibility builds with SDL Vulkan and FFmpeg's `h264_vaapi` encoder
+can record a finite show to Matroska:
+
+```sh
+freej --gpu vulkan -s 1280x720 -f 25 \
+  --record-vaapi capture.mkv --record-frames 250 \
+  --record-device /dev/dri/renderD128 -j show.js
+```
+
+This command requires an `on_show_frame` show or a supported local picture
+source. It uses the existing finite show clock, including `set_show_soundtrack`
+PCM, and presents the GPU canvas while recording it. Independently paced live
+sources, legacy scripts that call `cafudda`, Processing, multiple viewports,
+pause, and interactive script controllers are unavailable in this mode. Native
+quit/Escape and Ctrl-F remain responsive during encoder pressure. Use ordinary
+live playback for interactive shows. Frame count and cadence are explicit;
+there are no dropped file frames or implicit encoder changes.
+
+The initial adapter accepts even dimensions up to 4096 with a 32-MiB packed
+image budget, integer CLI cadence 1–1000, and mono/stereo 8–192-kHz soundtrack
+PCM. The private sink also preserves rational frame intervals; intervals that
+collapse on Matroska's actual millisecond clock are rejected. RGB code values
+are interpreted as SDR BT.709, converted to limited-range NV12, and uploaded
+through FFmpeg's own VA-API device. Alpha is discarded for opaque H.264 output.
+The SDL public API does not provide a qualified shared-image/fence contract;
+this is an explicit fenced download/conversion/upload path. Completion reports
+actual download bytes, staged RGB and uploaded NV12 bytes, and observed timings.
+Measure those costs on the intended hardware before choosing this path.
+
+Encoder/device qualification precedes script evaluation and output creation.
+The full format/audio preflight precedes opening a sibling temporary file.
+Only a completely drained recording with unchanged inputs is atomically
+published; cancellation and errors preserve an existing destination. Source
+aliases, symlinks, directories and incompatible containers are rejected.
+No encoder or output is created by default. Strict static, WASM and other
+unsupported profiles fail an explicit recording request. A compatibility build
+whose FFmpeg omits VA-API also returns an actionable error. The pinned portable
+movie SDK may omit this hardware encoder. CPU reference/FFV1/VP9 exports,
+streaming, and delivery presets retain their existing defaults.
+
+Tests use real software codecs through the production recording adapter and
+the native GPU compositor. These tests establish sequencing, colors, sync,
+drain and rollback; they do not establish VA-API hardware support or throughput.
+Physical qualification additionally requires a successful H.264 encode and an
+independent ffprobe/ffmpeg decode on the actual device.

@@ -1,0 +1,83 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Transition
+{
+    int4 mode_progress_size;
+};
+
+struct main0_out
+{
+    float4 pixel [[color(0)]];
+};
+
+fragment main0_out main0(constant Transition& operation [[buffer(0)]], texture2d<float> first [[texture(0)]], texture2d<float> second [[texture(1)]], texture2d<float> matte [[texture(2)]], sampler firstSmplr [[sampler(0)]], sampler secondSmplr [[sampler(1)]], sampler matteSmplr [[sampler(2)]], float4 gl_FragCoord [[position]])
+{
+    main0_out out = {};
+    int2 at = int2(gl_FragCoord.xy);
+    int4 a = int4(round(first.read(uint2(at), 0) * 255.0));
+    int4 b = int4(round(second.read(uint2(at), 0) * 255.0));
+    int mode = operation.mode_progress_size.x;
+    int p = operation.mode_progress_size.y;
+    int4 result = a;
+    if (p == 65536)
+    {
+        result = b;
+    }
+    else
+    {
+        if (p != 0)
+        {
+            if (mode == 0)
+            {
+                result = (((a * int4(65536 - p)) + (b * int4(p))) + int4(32768)) >> int4(16);
+            }
+            else
+            {
+                bool chooseSecond;
+                if (mode == 5)
+                {
+                    int3 m = int3(round(matte.read(uint2(at), 0).xyz * 255.0));
+                    int luma = ((((77 * m.x) + (150 * m.y)) + (29 * m.z)) + 128) >> 8;
+                    chooseSecond = (luma * 256) <= p;
+                }
+                else
+                {
+                    int _142;
+                    if (mode < 3)
+                    {
+                        _142 = operation.mode_progress_size.z;
+                    }
+                    else
+                    {
+                        _142 = operation.mode_progress_size.w;
+                    }
+                    int extent = _142;
+                    int _155;
+                    if (mode < 3)
+                    {
+                        _155 = at.x;
+                    }
+                    else
+                    {
+                        _155 = at.y;
+                    }
+                    int coordinate = _155;
+                    if ((mode == 2) || (mode == 4))
+                    {
+                        coordinate = (extent - 1) - coordinate;
+                    }
+                    chooseSecond = (coordinate * 65536) < (p * extent);
+                }
+                if (chooseSecond)
+                {
+                    result = b;
+                }
+            }
+        }
+    }
+    out.pixel = float4(result) / float4(255.0);
+    return out;
+}

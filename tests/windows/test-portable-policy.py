@@ -169,7 +169,10 @@ class ArchivePolicy(unittest.TestCase):
             root = ET.Element('testsuite')
             cases = [ET.SubElement(root, 'testcase', name=name) for name in sorted(producer.EXPECTED_TESTS)]
             ET.ElementTree(root).write(path)
-            self.assertEqual(producer.verify_suite(path)['passed'], 8)
+            self.assertEqual(producer.EXPECTED_TESTS, {'mixer-portable', 'windows-libraries', 'windows-decoder',
+                'windows-engine-probe', 'windows-playback', 'windows-mix', 'windows-bundle', 'windows-show',
+                'gpu-platforms-windows', 'gpu-platforms-windows-smoke'})
+            self.assertEqual(producer.verify_suite(path)['passed'], 10)
             ET.SubElement(cases[0], 'skipped')
             ET.ElementTree(root).write(path)
             with self.assertRaisesRegex(ValueError, 'failure/error/skip'):

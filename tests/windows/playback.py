@@ -113,6 +113,8 @@ def main():
         check['selected_frames_verified'] = len(rows)
 
     run('short', [base, short], expected, 333000)
+    run('gpu-off', ['--gpu=off', base], expected)
+    run('gpu-auto', ['--gpu=auto', base], expected)
     run('long', [base, long], expected, 1733000)
     run('silent', [silent, short], second_last=333000)
     run('early', [early, long], early_pcm, 1733000)

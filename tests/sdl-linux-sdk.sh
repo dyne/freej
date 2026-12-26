@@ -61,7 +61,7 @@ if [[ $profile == ubuntu ]]; then
     static=ON
     image_flags=(-DSDLIMAGE_BACKEND_STB=OFF)
     harfbuzz=ON
-    video=(-DSDL_WAYLAND=ON -DSDL_KMSDRM=ON -DSDL_VULKAN=ON -DSDL_OPENGL=ON
+    video=(-DSDL_WAYLAND=ON -DSDL_KMSDRM=ON -DSDL_VULKAN=ON -DSDL_GPU=ON -DSDL_OPENGL=ON
            -DSDL_OPENGLES=ON -DSDL_LIBUDEV=ON -DSDL_DBUS=ON -DSDL_DEPS_SHARED=ON)
 else
     video=(-DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF -DSDL_VULKAN=OFF
@@ -78,6 +78,12 @@ fi
 cmake -S "${sources[0]}" -B "$work/core" "${flags[@]}" "-DSDL_STATIC=$static" "-DSDL_SHARED=$shared" \
     -DSDL_TESTS=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_X11=ON "-DSDL_X11_SHARED=$x11_shared" \
     -DSDL_DUMMYVIDEO=ON -DSDL_AUDIO=ON -DSDL_ALSA=ON "${video[@]}"
+if [[ $profile == ubuntu ]]; then
+    config=$work/core/include-config-release/build_config/SDL_build_config.h
+    for backend in VIDEO_VULKAN GPU_VULKAN; do
+        grep -Fx "#define SDL_${backend} 1" "$config"
+    done
+fi
 cmake --build "$work/core" --parallel "$jobs"
 cmake --install "$work/core"
 

@@ -6,6 +6,7 @@
 #include "render.h"
 #include "review_notes.h"
 #include "project_yaml.h"
+#include "play_gpu.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <algorithm>
@@ -186,8 +187,15 @@ struct ApprovalPrompt {
 
 struct Devices {
   Handle<SDL_Window,SDL_DestroyWindow> window{nullptr,SDL_DestroyWindow};
+  Handle<SDL_Surface,SDL_DestroySurface> ui{nullptr,SDL_DestroySurface};
   Handle<SDL_Renderer,SDL_DestroyRenderer> renderer{nullptr,SDL_DestroyRenderer};
   Handle<SDL_Texture,SDL_DestroyTexture> texture{nullptr,SDL_DestroyTexture};
+  std::unique_ptr<ReviewGpu> gpu;
+  float font_scale=1;
+  std::uint64_t composite_uploads=0;
+  ReviewGpu::Present gpu_state=ReviewGpu::Present::submitted;
+  const char *gpu_failure_reason="review-submit";
+  bool gpu_prepared=false,presentation_failed=false;
   AudioOutput &output;
   Handle<SDL_AudioStream,SDL_DestroyAudioStream> &audio;
   std::string name_line,sequence_line,source_line,title,review_status;
@@ -203,9 +211,10 @@ struct Devices {
   int footer,min_width;
   SDL_FRect switch_button{},note_button{},approve_button{},reload_button{},save_button{},confirm_button{},cancel_button{};
 
-  Devices(const Project &p,const SequenceLayout &layout,bool proposed,AudioOutput &audio_output)
+  Devices(const Project &p,const SequenceLayout &layout,bool proposed,AudioOutput &audio_output,const std::string &gpu_mode,float ui_scale)
     :output(audio_output),audio(output.stream),named(!layout.id.empty()),switchable(p.layouts.size()>1),proposal(proposed),footer((named ? 72 : 40)+(proposal ? 24 : 0)),
       min_width(switchable ? 460 : named ? 360 : 190) {
+    font_scale=ui_scale;
     SDL_Rect desktop{};
     check(SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(),&desktop),"get desktop dimensions");
     const double scale=std::min({1.,desktop.w*0.9/layout.width,(desktop.h*0.9-footer)/layout.height});
@@ -213,12 +222,51 @@ struct Devices {
                                   std::max(1,int(layout.height*scale))+footer,SDL_WINDOW_RESIZABLE));
     check(bool(window),"open review window");
     if (named) set_note_window_minimum(false);
+    if(gpu_mode!="off") {
+      if(!review_gpu_factory && gpu_mode=="vulkan")throw Error("unavailable_capability","/gpu","editor GPU vulkan compiled out");
+      bool eligible=std::strcmp(sequence_preview_reason(p,layout),"none")==0;
+      gpu=select_review_gpu(window.get(),gpu_mode,eligible);
+      if(!eligible) {gpu.reset();PlayDiagnostics::print("review_gpu fallback=editor-ineligible");}
+      else if(!review_gpu_factory)PlayDiagnostics::print("review_gpu fallback=compiled-out");
+      else if(gpu_mode=="auto")PlayDiagnostics::print("review_gpu fallback=qualification-unknown");
+    }
+    if(!gpu) {
+      renderer.reset(SDL_CreateRenderer(window.get(),nullptr));
+      check(bool(renderer),"create renderer");
+    }
+  }
+  ~Devices() {
+    if(PlayProfile::active)PlayDiagnostics::print("review_present full_composite_uploads=%llu",(unsigned long long)composite_uploads);
+    gpu.reset();
+  }
+  void use_cpu(const char *reason) {
+    if(!gpu)return;
+    texture.reset();renderer.reset();ui.reset();gpu.reset();
+    width=height=0;
     renderer.reset(SDL_CreateRenderer(window.get(),nullptr));
-    check(bool(renderer),"create renderer");
+    check(bool(renderer),"restore CPU review renderer");
+    gpu_state=ReviewGpu::Present::submitted;
+    presentation_failed=false;gpu_prepared=false;
+    PlayDiagnostics::print("review_gpu fallback=%s",reason);
+  }
+  ReviewGpu::Present prepare_ui() {
+    int w,h;
+    if(!SDL_GetWindowSizeInPixels(window.get(),&w,&h))return ReviewGpu::Present::failed;
+    if(w<1 || h<1)return ReviewGpu::Present::deferred;
+    if(w>8192 || h>8192 || std::uint64_t(w)*h*4>64*1024*1024)return ReviewGpu::Present::failed;
+    if(ui && ui->w==w && ui->h==h)return ReviewGpu::Present::submitted;
+    // Keep the accepted UI alive until both replacements exist. Allocation
+    // failure follows the same immutable-picture fallback as a failed submit.
+    Handle<SDL_Surface,SDL_DestroySurface> surface{SDL_CreateSurface(w,h,SDL_PIXELFORMAT_RGBA32),SDL_DestroySurface};
+    if(!surface)return ReviewGpu::Present::failed;
+    Handle<SDL_Renderer,SDL_DestroyRenderer> next{SDL_CreateSoftwareRenderer(surface.get()),SDL_DestroyRenderer};
+    if(!next)return ReviewGpu::Present::failed;
+    renderer.reset();ui=std::move(surface);renderer=std::move(next);
+    return ReviewGpu::Present::submitted;
   }
   void set_note_window_minimum(bool editing) {
-    const auto min_w=editing ? std::max(min_width,240) : (named ? min_width : 0);
-    const auto min_h=editing ? footer+136 : (named ? footer+32 : 0);
+    const auto min_w=int((editing ? std::max(min_width,240) : (named ? min_width : 0))*font_scale);
+    const auto min_h=int((editing ? footer+136 : (named ? footer+32 : 0))*font_scale);
     check(SDL_SetWindowMinimumSize(window.get(),min_w,min_h),"set review window minimum size");
   }
   void show(const Frame &picture,const std::string &label,const std::string &name,
@@ -231,17 +279,18 @@ struct Devices {
     show_returned_note=show_note;
     review_status=std::move(status);
     if (!paused && focused!=ReviewControl::layout && focused!=ReviewControl::reload) focused=ReviewControl::none;
-    if (width!=int(picture.layout.width) || height!=int(picture.layout.height)) {
+    if (!gpu && (width!=int(picture.layout.width) || height!=int(picture.layout.height))) {
       width=int(picture.layout.width);
       height=int(picture.layout.height);
       texture.reset(SDL_CreateTexture(renderer.get(),SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,width,height));
       check(bool(texture),"create preview texture");
     }
-    check(SDL_UpdateTexture(texture.get(),nullptr,picture.pixels.data(),picture.layout.stride_bytes),"upload composite");
+    if(!gpu){check(SDL_UpdateTexture(texture.get(),nullptr,picture.pixels.data(),picture.layout.stride_bytes),"upload composite");++composite_uploads;}
     refresh();
   }
   void refresh() {
     redraw();
+    if(gpu && gpu_state!=ReviewGpu::Present::submitted)return;
     auto label=title;
     if (show_returned_note) label+=" | "+returned_note->heading+" | "+returned_note->original+" | "+returned_note->source;
     if (draft) label+=draft->error.empty() ? " | Add note" : " | Add note | "+draft->error;
@@ -254,8 +303,8 @@ struct Devices {
   }
   void text(float x,float y,float scale,const std::string &value) {
     auto *r=renderer.get();
-    check(SDL_SetRenderScale(r,scale,scale) && SDL_RenderDebugText(r,x/scale,y/scale,value.c_str())
-        && SDL_SetRenderScale(r,1,1),"draw review text");
+    check(SDL_SetRenderScale(r,scale*font_scale,scale*font_scale) && SDL_RenderDebugText(r,x/scale,y/scale,value.c_str())
+        && SDL_SetRenderScale(r,font_scale,font_scale),"draw review text");
   }
   void draw_layout_footer(int w,float area) {
     auto *r=renderer.get();
@@ -300,7 +349,11 @@ struct Devices {
     return ApprovalControl::none;
   }
   bool hits(SDL_Event event,const SDL_FRect &button) const {
-    check(SDL_ConvertEventToRenderCoordinates(renderer.get(),&event),"read layout switch pointer");
+    int ww,wh,pw,ph;
+    check(SDL_GetWindowSize(window.get(),&ww,&wh) && SDL_GetWindowSizeInPixels(window.get(),&pw,&ph),"read pointer dimensions");
+    const float sx=float(pw)/ww/font_scale,sy=float(ph)/wh/font_scale;
+    if(event.type==SDL_EVENT_MOUSE_MOTION){event.motion.x*=sx;event.motion.y*=sy;}
+    else {event.button.x*=sx;event.button.y*=sy;}
     const SDL_FPoint point=event.type==SDL_EVENT_MOUSE_MOTION ? SDL_FPoint{event.motion.x,event.motion.y} :
         SDL_FPoint{event.button.x,event.button.y};
     return SDL_PointInRectFloat(&point,&button);
@@ -437,16 +490,30 @@ struct Devices {
     if (!second.empty()) text(8,strip.y+19,1,second);
   }
   void redraw() {
-    if (!texture) return;
+    if (!texture && !gpu) return;
+    if(gpu && (presentation_failed || !gpu_prepared)) {
+      gpu_state=presentation_failed?ReviewGpu::Present::failed:ReviewGpu::Present::deferred;return;
+    }
+    if(gpu) {
+      gpu_state=prepare_ui();
+      if(gpu_state!=ReviewGpu::Present::submitted) {
+        if(gpu_state==ReviewGpu::Present::failed) {
+          presentation_failed=true;gpu_failure_reason="review-ui";
+        }
+        return;
+      }
+    }
     auto *r=renderer.get();
     int w,h;
     check(SDL_GetRenderOutputSize(r,&w,&h),"read window size");
+    w=int(w/font_scale);h=int(h/font_scale);
+    check(SDL_SetRenderScale(r,font_scale,font_scale),"scale review controls");
     float area=std::max(1,h-footer);
     const auto footer_top=area+(proposal ? 24 : 0);
     const auto picture_bottom=show_returned_note ? std::max(1.f,area-64) : area;
     float scale=std::min(float(w)/width,picture_bottom/height);
     SDL_FRect image{(w-width*scale)/2,(picture_bottom-height*scale)/2,width*scale,height*scale};
-    check(SDL_SetRenderDrawColor(r,0,0,0,255) && SDL_RenderClear(r) && SDL_RenderTexture(r,texture.get(),nullptr,&image),
+    check(SDL_SetRenderDrawColor(r,0,0,0,gpu?0:255) && SDL_RenderClear(r) && (gpu || SDL_RenderTexture(r,texture.get(),nullptr,&image)),
         "draw composite");
     if (proposal) {
       const SDL_FRect strip{0,area,float(w),24};
@@ -480,6 +547,13 @@ struct Devices {
     else if (approval) draw_approval(w,area);
     else if (!review_status.empty()) draw_review_status(w,picture_bottom);
     check(SDL_RenderPresent(r),"present composite");
+    if(gpu) {
+      const SDL_FRect destination{image.x*font_scale,image.y*font_scale,image.w*font_scale,image.h*font_scale};
+      try {gpu_state=gpu->present(ui.get(),destination);}
+      catch(const std::exception &) {gpu_state=ReviewGpu::Present::failed;}
+      if(gpu_state==ReviewGpu::Present::failed)presentation_failed=true;
+      if(gpu_state!=ReviewGpu::Present::submitted)return;
+    }
     if (auto *profile=PlayProfile::active) profile->presented();
     if (auto *progress=PlayProgress::active) progress->presented();
   }
@@ -551,10 +625,13 @@ public:
               if (paused_ && devices_.named) begin_approval();
               break;
             case SDLK_SPACE:
+              pending_location_.reset();
+              deadline_target_.reset();
               if (paused_) locate(ended_ ? 0 : current_->request.frame,false);
               else {
                 reset_audio();
                 paused_=true;
+                awaiting_anchor_=false;
                 display();
               }
               break;
@@ -572,12 +649,21 @@ public:
       }
       check_preview_interrupt();
       indexes_.check();
-      if (!paused_) advance();
+      if(devices_.gpu)devices_.gpu->poll();
+      if(devices_.gpu && (devices_.gpu_state!=ReviewGpu::Present::submitted || !accepted_ || current_->identity!=accepted_->identity))display();
+      if(pending_location_) {
+        const auto location=*pending_location_;pending_location_.reset();locate(location.first,location.second);
+      }else if (!paused_ && !awaiting_anchor_) {
+        if(devices_.gpu && devices_.gpu_state==ReviewGpu::Present::deferred)queue_audio(played());
+        else advance();
+      }
     }
   }
 
 private:
   void reload() {
+    pending_location_.reset();
+    deadline_target_.reset();
     const auto began=Clock::now();
     if (auto *progress=PlayProgress::active) progress->reload();
     if (auto *profile=PlayProfile::active) {
@@ -639,10 +725,14 @@ private:
         if (auto *profile=PlayProfile::active) profile->device_mix_samples+=end-first;
         if (change_audio) check(SDL_PutAudioStreamData(audio,pcm.data(),int(pcm.size()*sizeof(float))),"prepare reload PCM");
       }
-      const auto &image=*picture->views.front();
-      Handle<SDL_Texture,SDL_DestroyTexture> texture{SDL_CreateTexture(devices_.renderer.get(),
-          SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,image.layout.width,image.layout.height),SDL_DestroyTexture};
-      check(texture && SDL_UpdateTexture(texture.get(),nullptr,image.pixels.data(),image.layout.stride_bytes),"prepare reload picture");
+      const auto image_layout=picture->prepared_views.empty()?picture->views.front()->layout:picture->prepared_views.front()->layout;
+      Handle<SDL_Texture,SDL_DestroyTexture> texture{nullptr,SDL_DestroyTexture};
+      if(!devices_.gpu) {
+        const auto &image=*picture->views.front();
+        texture.reset(SDL_CreateTexture(devices_.renderer.get(),SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,image.layout.width,image.layout.height));
+        check(texture && SDL_UpdateTexture(texture.get(),nullptr,image.pixels.data(),image.layout.stride_bytes),"prepare reload picture");
+        ++devices_.composite_uploads;
+      }
       verify_watched_inputs(*project);
       reset_audio();
       // These nonthrowing swaps publish the same candidate to picture, PCM,
@@ -654,7 +744,7 @@ private:
       committed=true;
       layout_=selected; stop_=stop; paused_=pause; ended_=clamped; ++epoch_;
       origin_=submitted_=first;
-      devices_.width=image.layout.width; devices_.height=image.layout.height;
+      devices_.width=image_layout.width; devices_.height=image_layout.height;
       devices_.named=!p_->layouts[layout_].id.empty(); devices_.switchable=p_->layouts.size()>1;
       devices_.proposal=false;
       devices_.footer=devices_.named ? 72 : 40;
@@ -669,17 +759,16 @@ private:
         if (end==limit) check(SDL_FlushAudioStream(devices_.audio.get()),"flush reload PCM");
       }
       if (auto *profile=PlayProfile::active) profile->reload_pending=true;
+      awaiting_anchor_=!paused_;
       display();
       indexes_.start(*p_);
-      anchored_=Clock::now();
-      if (!paused_ && devices_.audio) check(SDL_ResumeAudioStreamDevice(devices_.audio.get()),"resume reload audio");
       PlayDiagnostics::print("%s | Sequence %s",reload_status_.c_str(),timecode(current_->request.begin).c_str());
     } catch (const Error &error) {
       if (error.code=="interrupted") throw;
       if (auto *progress=PlayProgress::active) progress->failed();
       if (committed) throw;
       anchored_+=Clock::now()-began;
-      if (!paused_ && devices_.audio) check(SDL_ResumeAudioStreamDevice(devices_.audio.get()),"resume previous audio");
+      if (!paused_ && !awaiting_anchor_ && devices_.audio) check(SDL_ResumeAudioStreamDevice(devices_.audio.get()),"resume previous audio");
       reload_status_="Reload failed: "+error.message+" | Loaded revision "+p_->document.at("revision").dump();
       PlayDiagnostics::print("%s [%s %s]",reload_status_.c_str(),error.code.c_str(),error.field.c_str());
       display();
@@ -687,7 +776,7 @@ private:
       if (auto *progress=PlayProgress::active) progress->failed();
       if (committed) throw;
       anchored_+=Clock::now()-began;
-      if (!paused_ && devices_.audio) check(SDL_ResumeAudioStreamDevice(devices_.audio.get()),"resume previous audio");
+      if (!paused_ && !awaiting_anchor_ && devices_.audio) check(SDL_ResumeAudioStreamDevice(devices_.audio.get()),"resume previous audio");
       reload_status_="Reload failed: "+std::string(error.what())+" | Loaded revision "+p_->document.at("revision").dump();
       PlayDiagnostics::print("%s",reload_status_.c_str());
       display();
@@ -723,6 +812,7 @@ private:
     }
   }
   void begin_approval() {
+    if(!visible_current())return;
     if (devices_.proposal) return;
     reload_status_.clear();
     devices_.review_status.clear();
@@ -736,6 +826,7 @@ private:
     devices_.refresh();
   }
   void save_approval() {
+    if(!visible_current())return;
     const auto began=Clock::now();
     const auto &prompt=*devices_.approval;
     try {
@@ -768,6 +859,7 @@ private:
     }
   }
   void begin_note() {
+    if(!visible_current())return;
     if (devices_.proposal) return;
     reload_status_.clear();
     const auto &layout=p_->layouts[layout_];
@@ -787,6 +879,7 @@ private:
     devices_.refresh();
   }
   void save_note() {
+    if(!visible_current())return;
     auto &draft=*devices_.draft;
     if (!draft.composition.empty()) return;
     std::string id;
@@ -827,6 +920,7 @@ private:
     options.stall_watchdog=true;
     options.interrupted=InterruptSignal::requested;
     options.request_at=[&p](auto n,const auto &r){return p.request(n,r.epoch);};
+    if(devices_.gpu)return sequence_preview_clock(p,layout,options);
     std::vector<std::shared_ptr<CompositionSource>> sources{review_picture_source(p,layout)};
     std::vector<CompositionView> views{{unsigned(layout.width),unsigned(layout.height),{0}}};
     return std::make_unique<CompositionClock>(std::move(sources),std::move(views),options);
@@ -839,6 +933,13 @@ private:
     return scaled.num/scaled.den;
   }
   void display() {
+    if(devices_.gpu && devices_.gpu_state==ReviewGpu::Present::failed) {
+      devices_.use_cpu(devices_.gpu_failure_reason);gpu_frame_.reset();cpu_frame_.reset();
+      // The visible timestamp is independent of a newer rejected submission.
+      // A committed reload has its own revision and must keep that identity.
+      if(accepted_ && accepted_->request.revision==current_->request.revision && accepted_->request.epoch==current_->request.epoch)current_=accepted_;
+    }
+    if(devices_.gpu && current_->prepared_views.empty())devices_.use_cpu("editor-ineligible");
     const auto t=current_->request.begin;
     const auto &layout=p_->layouts[layout_];
     const auto &project=std::get<std::string>(p_->document.at("id").value);
@@ -855,7 +956,40 @@ private:
     if (paused_) label+=ended_ ? " | End" : " | Paused";
     const auto &note=devices_.returned_note;
     const bool show_note=note && paused_ && note->frame==current_->request.frame && note->layout==layout_;
-    devices_.show(*current_->views.front(),label,name,"Sequence "+timecode(t),"Source   "+source,paused_,show_note,reload_status_);
+    if(devices_.gpu) {
+      if(gpu_frame_!=current_->identity) {
+        devices_.gpu_prepared=false;
+        devices_.gpu->expect(current_->request);devices_.gpu->poll();
+        try {devices_.gpu_state=devices_.gpu->prepare(current_);}
+        catch(const std::exception &) {devices_.gpu_state=ReviewGpu::Present::failed;}
+        if(devices_.gpu_state!=ReviewGpu::Present::submitted) {
+          if(devices_.gpu_state==ReviewGpu::Present::failed)devices_.presentation_failed=true;
+          if(devices_.gpu_state==ReviewGpu::Present::failed)display();
+          return;
+        }
+        gpu_frame_=current_->identity;
+        devices_.gpu_prepared=true;
+      }
+      devices_.width=layout.width;devices_.height=layout.height;
+      Frame metadata;metadata.layout={unsigned(layout.width),unsigned(layout.height),std::size_t(layout.width)*4,FrameFormat::rgba32};
+      devices_.show(metadata,label,name,"Sequence "+timecode(t),"Source   "+source,paused_,show_note,reload_status_);
+    }else {
+      if(!current_->prepared_views.empty() && cpu_frame_identity_!=current_->identity) {
+        cpu_frame_=materialize_sequence_preview(*std::static_pointer_cast<const SequencePreview>(current_->prepared_views.front()->payload));
+        cpu_frame_identity_=current_->identity;
+      }
+      devices_.show(current_->prepared_views.empty()?*current_->views.front():*cpu_frame_,label,name,"Sequence "+timecode(t),"Source   "+source,paused_,show_note,reload_status_);
+    }
+    if(devices_.gpu && devices_.gpu_state==ReviewGpu::Present::failed){display();return;}
+    if(!devices_.gpu || devices_.gpu_state==ReviewGpu::Present::submitted)accepted_=current_;
+    if(awaiting_anchor_ && visible_current()) {
+      awaiting_anchor_=false;anchored_=Clock::now();
+      if(devices_.audio)check(SDL_ResumeAudioStreamDevice(devices_.audio.get()),"start accepted audio playback");
+    }
+    if(deadline_target_ && (!devices_.gpu || devices_.gpu_state==ReviewGpu::Present::submitted)) {
+      auto target=std::move(deadline_target_);
+      if(current_->identity!=target->identity){current_=std::move(target);display();return;}
+    }
     if (timings_ && paused_) PlayDiagnostics::print("%s",label.c_str());
   }
   void reset_audio() {
@@ -870,18 +1004,21 @@ private:
       for (const auto &[name,input]:layout.scene->review_inputs) input->verify();
   }
   void locate(std::int64_t frame,bool pause) {
+    pending_location_.reset();
+    deadline_target_.reset();
     const bool starting=!current_;
     const bool step=paused_ && pause && current_ && frame-current_->request.frame==1;
     reset_audio();
     ended_=false;
     if (stop_ && frame==*stop_) { pause=true; stop_.reset(); }
     paused_=pause;
+    awaiting_anchor_=!paused_;
     try {
       const auto began=Clock::now();
       const auto *profile=PlayProfile::active;
       const auto pictures=profile ? profile->picture_ms : 0.;
       if (!step) ++epoch_;
-      current_=clock_->evaluate(p_->request(frame,epoch_));
+      current_=evaluate(p_->request(frame,epoch_));
       if (auto *active=PlayProfile::active; active && !active->presented_once) {
         active->first_decode_ms=active->picture_ms-pictures;
         active->first_evaluate_ms=ms(began,Clock::now());
@@ -889,6 +1026,12 @@ private:
       origin_=current_->request.first_sample;
       submitted_=origin_;
       if (!paused_) queue_audio(origin_);
+    } catch (const CompositionFailure &error) {
+      if(error.code!=CompositionError::capacity)throw;
+      pending_location_=std::pair{frame,pause};
+      if(!capacity_episode_)PlayDiagnostics::print("review_gpu deferred=clock-capacity");
+      capacity_episode_=true;
+      return;
     } catch (...) {
       // Rewrites that break decoding must report the same source-change error
       // as rewrites that preserve the indexed presentation timestamps.
@@ -897,9 +1040,6 @@ private:
     }
     if (starting) verify_watched_inputs(*p_);
     display();
-    if (paused_) return;
-    anchored_=Clock::now();
-    if (devices_.audio) check(SDL_ResumeAudioStreamDevice(devices_.audio.get()),"start audio playback");
   }
   void queue_audio(std::int64_t played) {
     auto *audio=devices_.audio.get();
@@ -938,10 +1078,14 @@ private:
     return origin_+std::int64_t(std::chrono::duration<double>(Clock::now()-anchored_).count()*p_->sample_rate);
   }
   void switch_layout() {
+    pending_location_.reset();
+    deadline_target_.reset();
     layout_=(layout_+1)%p_->layouts.size();
+    if(devices_.gpu)++epoch_;
     clock_=picture_clock(*p_,layout_);
     if (paused_) {
-      current_=clock_->evaluate(current_->request);
+      auto request=current_->request;request.epoch=epoch_;
+      current_=evaluate(request);
       display();
     } else advance(true);
   }
@@ -953,18 +1097,37 @@ private:
     // Keep effect history sequential during ordinary playback when presentation
     // falls behind. A switched view evaluates at the actual transport position.
     if (!layout_changed && clock_->requires_sequential_frames()) frame=std::min(frame,current_->request.frame+1);
-    if (stop_ && frame==*stop_) {
-      stop_.reset();
-      paused_=true;
-    } else if (frame==last && sample>=p_->sample_at(p_->finish)) {
-      paused_=ended_=true;
-    }
-    if (layout_changed || frame!=current_->request.frame || paused_) {
-      current_=clock_->evaluate(p_->request(frame,epoch_));
+    const bool stop_reached=stop_ && frame==*stop_;
+    const bool finished=!stop_reached && frame==last && sample>=p_->sample_at(p_->finish);
+    if (layout_changed || frame!=current_->request.frame || paused_ || stop_reached || finished) {
+      try {current_=evaluate(p_->request(frame,epoch_));}
+      catch(const CompositionFailure &error) {
+        if(error.code!=CompositionError::capacity)throw;
+        if(!capacity_episode_)PlayDiagnostics::print("review_gpu dropped=clock-capacity");
+        capacity_episode_=true;return;
+      }
+      if(stop_reached){stop_.reset();paused_=true;}
+      if(finished)paused_=ended_=true;
+      if(stop_reached || finished)deadline_target_=current_;
       display();
     }
   }
   std::unique_ptr<Project> p_;
+  std::shared_ptr<const CompositionRequest> gpu_frame_;
+  CompositionLease accepted_;
+  CompositionLease deadline_target_;
+  FrameLease cpu_frame_;
+  std::shared_ptr<const CompositionRequest> cpu_frame_identity_;
+  std::optional<std::pair<std::int64_t,bool>> pending_location_;
+  bool capacity_episode_=false;
+  bool awaiting_anchor_=false;
+  bool visible_current() const {
+    return !devices_.gpu || (devices_.gpu_state==ReviewGpu::Present::submitted && accepted_ && accepted_->identity==current_->identity);
+  }
+  CompositionLease evaluate(const CompositionRequest &request) {
+    if(devices_.gpu){devices_.gpu->expect(request);devices_.gpu->poll();}
+    auto result=clock_->evaluate(request);capacity_episode_=false;return result;
+  }
   Devices &devices_;
   std::unique_ptr<AudioWindow> mix_;
   std::size_t layout_;
@@ -987,9 +1150,20 @@ int play_command(int argc,char **argv,bool screen_preview,Clock::time_point ente
   std::optional<std::string> layout_id,note_id,proposal;
   std::optional<std::int64_t> frame_override;
   bool timings=false,json=false,allow_scripts=false;
+  std::optional<std::string> gpu_mode;
+  std::optional<float> font_scale;
   for (int i=3;i<argc;++i) {
     std::string arg=argv[i];
-    if (arg=="--start" && !start && i+1<argc) start=parse_time(argv[++i]);
+    if(arg=="--gpu" && !gpu_mode && i+1<argc) {
+      gpu_mode=argv[++i];
+      if(*gpu_mode!="off" && *gpu_mode!="auto" && *gpu_mode!="vulkan")throw Error("invalid_request","/gpu","expected off, auto or vulkan");
+    }
+    else if(arg=="--font-scale" && !font_scale && i+1<argc) {
+      const std::string value=argv[++i];
+      if(value!="1" && value!="1.5")throw Error("invalid_request","/font-scale","expected 1 or 1.5");
+      font_scale=value=="1"?1.f:1.5f;
+    }
+    else if (arg=="--start" && !start && i+1<argc) start=parse_time(argv[++i]);
     else if (arg=="--pause-at" && !stop && i+1<argc) stop=parse_time(argv[++i]);
     else if (arg=="--layout" && !layout_id && i+1<argc) layout_id=argv[++i];
     else if (screen_preview && arg=="--proposal" && !proposal && i+1<argc) {
@@ -1082,7 +1256,7 @@ int play_command(int argc,char **argv,bool screen_preview,Clock::time_point ente
     if (timings) PlayDiagnostics::print("play_device video_driver=%s audio_driver=%s",
         SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "none",
         SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none");
-    Devices devices(p,p.layouts[selected],proposal.has_value(),output);
+    Devices devices(p,p.layouts[selected],proposal.has_value(),output,gpu_mode.value_or("off"),font_scale.value_or(1));
     interrupt.watch_window();
     device_timer.finish();
     opening.finish();

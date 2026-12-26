@@ -310,7 +310,8 @@ class VersionWorkflow(unittest.TestCase):
         })
         self.assertEqual(native["jobs"]["ubuntu-dynamic"], {
             "uses": "./.github/workflows/ubuntu-dynamic.yml",
-            "with": {"version": "${{ inputs.version || '' }}"},
+            "with": {"version": "${{ inputs.version || '' }}",
+                     "gpu_heavy": "${{ inputs.version == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"},
         })
         compatibility = native["jobs"]["compatibility"]
         self.assertNotIn("needs", compatibility)
@@ -329,10 +330,61 @@ class VersionWorkflow(unittest.TestCase):
         self.assertTrue(all('ctest --test-dir "$work/bundle-reference"' in line for line in ctest_commands))
         ubuntu = load_yaml(SOURCE / ".github/workflows/ubuntu-dynamic.yml")
         self.assertNotIn("if", ubuntu["jobs"]["build"])
+        self.assertEqual(ubuntu['on']['workflow_call']['inputs']['gpu_heavy'],
+                         {'type': 'boolean', 'default': 'false'})
+        quick, = [step for step in ubuntu['jobs']['build']['steps'] if step.get('name') == 'Short Vulkan policy smoke']
+        self.assertNotIn('if', quick)
+        self.assertIn('FREEJ_GPU_TEST_ICD=', quick['run'])
+        heavy, = [step for step in ubuntu['jobs']['build']['steps'] if step.get('name') == 'Scheduled software Vulkan diagnostics']
+        self.assertEqual(heavy['if'], 'inputs.gpu_heavy')
+        self.assertIn('--heavy', heavy['run'])
+        retained, = [step for step in ubuntu['jobs']['build']['steps']
+                     if step.get('with', {}).get('name') == 'gpu-software-diagnostics-${{ matrix.arch }}']
+        self.assertEqual(retained['if'], 'always()')
+        self.assertEqual(retained['with']['retention-days'], '7')
         focused, = [step["run"] for step in ubuntu["jobs"]["build"]["steps"]
                     if "ctest --test-dir" in step.get("run", "")]
         self.assertIn("mixer-reference-driver", focused)
         self.assertIn("|mixer-reference|", focused)
+        sdk, = [step["run"] for step in ubuntu["jobs"]["build"]["steps"]
+                if step.get("name") == "Build SDL archives with runtime driver loading"]
+        self.assertIn("GPU_VULKAN", sdk)
+        recipe = (SOURCE / "tests/sdl-linux-sdk.sh").read_text()
+        self.assertIn("-DSDL_GPU=ON", recipe)
+        self.assertNotIn("-DSDL_GPU_VULKAN=ON", recipe)
+        self.assertIn('for backend in VIDEO_VULKAN GPU_VULKAN;', recipe)
+        self.assertIn("-DFREEJ_GPU=ON", focused)
+        self.assertIn("-DFREEJ_GPU_VULKAN=ON", focused)
+        development, = [step["run"] for step in ubuntu["jobs"]["build"]["steps"]
+                        if step.get("name") == "Install Ubuntu development packages"]
+        self.assertIn("glslang-tools", development)
+        self.assertIn("spirv-tools", development)
+        package, = [step["run"] for step in ubuntu["jobs"]["build"]["steps"]
+                    if step.get("name") == "Package the runtime"]
+        self.assertIn("tests/ubuntu-package.py", package)
+        installed, = [step["run"] for step in ubuntu["jobs"]["installed"]["steps"]
+                      if step.get("name") == "Install with APT and run the installed show"]
+        self.assertIn("/usr/bin/freej --gpu off --gpu-info", installed)
+        self.assertIn("SDL_VULKAN_LIBRARY=/nonexistent/", installed)
+        self.assertIn("VK_DRIVER_FILES=/nonexistent/", installed)
+        self.assertIn("compiled=vulkan requested=off probed=not-run", installed)
+        self.assertIn('--gpu off --gpu-info 2>&1 | tee', installed)
+        self.assertIn("-DFREEJ_INSTALLED_GPU_PROBE=ON", focused)
+        self.assertIn("ubuntu-vulkan-observe", focused)
+        self.assertIn('--observer "$RUNNER_TEMP/installed-probe/libubuntu-vulkan-observe.so"', installed)
+        self.assertIn('icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)', installed)
+        self.assertIn('FREEJ_GPU_TEST_ICD="${icds[0]}"', installed)
+        probe_uploads = [step["with"] for step in ubuntu["jobs"]["build"]["steps"]
+                         if step.get("with", {}).get("name") == "candidate-ubuntu-probe-${{ matrix.arch }}"]
+        self.assertEqual(len(probe_uploads), 1)
+        self.assertEqual(probe_uploads[0]["path"], "${{ runner.temp }}/build/tests/libubuntu-vulkan-observe.so")
+        evidence = [step for step in ubuntu["jobs"]["installed"]["steps"]
+                    if step.get("with", {}).get("name") == "ubuntu-gpu-evidence-${{ matrix.arch }}"]
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0]["if"], "always()")
+        self.assertEqual(evidence[0]["with"]["overwrite"], "true")
+        self.assertEqual(evidence[0]["with"]["retention-days"], "7")
+        self.assertNotIn("ubuntu-package", evidence[0]["with"]["path"])
         musl = native["jobs"]["musl"]
         self.assertNotIn("needs", musl)
         self.assertNotIn("if", musl)

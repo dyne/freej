@@ -1,5 +1,66 @@
 # Windows native playback
 
+## GPU selection boundary
+
+The supported `windows-lite` application uses the existing CPU SDL surface
+presenter. Offline DXIL/SPIR-V assets do not enable a driver in this profile.
+`--gpu=off` and `--gpu=auto` preserve CPU playback and scripted shows;
+`--gpu-info` reports `compiled=none`, `used=cpu`, and an unverified draw.
+Explicit `--gpu=vulkan`, `--gpu=direct3d12` or `--gpu=metal` returns status 2
+before opening media. GPU syntax errors also return 2. Other Windows CLI
+errors retain status 1. No GPU vendor DLL or shader compiler is needed for
+the CPU package. Existing SDL/media capability limits remain in force.
+
+The portable parser runs in both native suites. CMake profile selection controls
+additionally run on non-Windows test hosts.
+The Windows production suite contains ten cases, including
+`gpu-platforms-windows` and `gpu-platforms-windows-smoke`. Both Setup and ZIP
+smoke paths invoke the actual packaged executable, require the diagnostics
+above, reject ignored forced-driver options, and compare default/off/auto
+captures at matched decoded source timestamps. Their checksum-locked media
+fixtures are silent: zero sample rate/channels and empty PCM are required.
+`windows-playback` separately checks nonempty primary PCM against its tone
+oracle with both off and auto. Raw captures and `gpu-results.json` are retained
+by the existing Windows runtime evidence artifact.
+
+On an already prepared, authorized native Windows build, run:
+
+```powershell
+cmake --build BUILD --parallel 4
+$build = (Resolve-Path BUILD).Path
+ctest --test-dir $build --no-tests=error --output-on-failure --output-junit "$build/windows-engine.xml"
+cmake --build BUILD --target windows-portable-zip
+python tests/windows/portable-smoke.py prepare-fixtures --output FIXTURES
+python tests/windows/portable-smoke.py test --archive ARCHIVE.zip --fixtures FIXTURES --scratch ZIP-RESULTS --expected-sha256 PRODUCER_SHA256
+New-Item -ItemType Directory -Path INSTALL-RESULTS
+python tests/windows/portable-smoke.py test-installed --freej INSTALLED/bin/freej.exe --fixtures FIXTURES --logs INSTALL-RESULTS
+```
+
+The existing Windows workflow supplies its pinned toolchain and verified
+engine stages and runs both archive and Setup paths. A Linux wide-argument
+harness can exercise the actual playback and show sources; it proves neither
+Windows ABI/package support nor a GPU driver. A Linux configure of
+`-DFREEJ_NATIVE_PROFILE=windows-lite` deliberately fails with
+`requires a native Windows toolchain`. No Windows host or native GPU draw was
+available for this milestone. Native Direct3D12/Vulkan remain unavailable
+until a Windows driver fixture and application pipeline have real draw receipts.
+
+The outstanding physical desktop matrix is explicit:
+
+| Window | Windows scale | CPU/native paired capture | Text |
+| --- | --- | --- | --- |
+| 800×600 | 100% | Unavailable; Windows GPU presenter unqualified | Unsupported in windows-lite |
+| 800×600 | 150% | Unavailable; Windows GPU presenter unqualified | Unsupported in windows-lite |
+| 1280×720 | 100% | Unavailable; Windows GPU presenter unqualified | Unsupported in windows-lite |
+| 1280×720 | 150% | Unavailable; Windows GPU presenter unqualified | Unsupported in windows-lite |
+
+For future qualification, use the same corner tile, alpha ramp and crop
+fixtures as the Vulkan suite; record actual driver/device identity, nonzero
+draws and presents, and compare pre-display pixels before pairing desktop
+captures at each size/scale. The current CPU smoke cannot substitute for that
+matrix. Enabling the full compositor here requires a separately reviewed
+application integration, beyond the reduced profile boundary.
+
 The `windows-lite` CMake profile uses the qualified UCRT64 media SDK,
 pinned SpiderMonkey stage and a static frei0r bundle. Build the stages with
 `tests/windows/build-engine-stages.ps1`; it records source identities,

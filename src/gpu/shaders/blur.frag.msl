@@ -1,0 +1,43 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Blur
+{
+    int4 axis_radius_size;
+    int4 weights[3];
+};
+
+struct main0_out
+{
+    float4 pixel [[color(0)]];
+};
+
+fragment main0_out main0(constant Blur& operation [[buffer(0)]], texture2d<float> source [[texture(0)]], sampler sourceSmplr [[sampler(0)]], float4 gl_FragCoord [[position]])
+{
+    main0_out out = {};
+    int2 at = int2(gl_FragCoord.xy);
+    int4 p = operation.axis_radius_size;
+    int4 sum = int4(0);
+    int _38 = -p.y;
+    int2 _54;
+    for (int d = _38; d <= p.y; d++)
+    {
+        if (p.x == 0)
+        {
+            _54 = int2(d, 0);
+        }
+        else
+        {
+            _54 = int2(0, d);
+        }
+        int2 delta = _54;
+        int2 pos = clamp(at + delta, int2(0), p.zw - int2(1));
+        int i = abs(d);
+        int weight = operation.weights[i / 4][i % 4];
+        sum += (int4(round(source.read(uint2(pos), 0) * 255.0)) * int4(weight));
+    }
+    out.pixel = float4((sum + int4(8192)) / int4(16384)) / float4(255.0);
+    return out;
+}

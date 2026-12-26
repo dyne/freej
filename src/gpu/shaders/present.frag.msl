@@ -1,0 +1,41 @@
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Scale
+{
+    int4 _step;
+    int4 bounds;
+};
+
+struct main0_out
+{
+    float4 pixel [[color(0)]];
+};
+
+fragment main0_out main0(constant Scale& scale [[buffer(0)]], texture2d<float> image [[texture(0)]], sampler imageSmplr [[sampler(0)]], float4 gl_FragCoord [[position]])
+{
+    main0_out out = {};
+    if (scale._step.z != 0)
+    {
+        int2 extent = int2(image.get_width(), image.get_height());
+        int2 point = int2(gl_FragCoord.xy) - scale.bounds.xy;
+        int2 fixed_point = (((scale._step.xy + int2(1)) / int2(2)) - int2(32768)) + (point * scale._step.xy);
+        fixed_point = clamp(fixed_point, int2(0), (extent - int2(1)) * int2(65536));
+        int2 low = fixed_point >> int2(16);
+        int2 high = min((low + int2(1)), (extent - int2(1)));
+        uint2 weight = uint2((fixed_point >> int2(9)) & int2(127));
+        uint4 a = uint4((image.read(uint2(low), 0) * 255.0) + float4(0.5));
+        uint4 b = uint4((image.read(uint2(int2(low.x, high.y)), 0) * 255.0) + float4(0.5));
+        uint4 c = uint4((image.read(uint2(int2(high.x, low.y)), 0) * 255.0) + float4(0.5));
+        uint4 d = uint4((image.read(uint2(high), 0) * 255.0) + float4(0.5));
+        uint4 left = ((a * uint4(128u - weight.y)) + (b * uint4(weight.y))) >> uint4(int4(7));
+        uint4 right = ((c * uint4(128u - weight.y)) + (d * uint4(weight.y))) >> uint4(int4(7));
+        out.pixel = float4(((left * uint4(128u - weight.x)) + (right * uint4(weight.x))) >> uint4(int4(7))) / float4(255.0);
+        return out;
+    }
+    int2 source = ((scale._step.xy / int2(2)) + (int2(gl_FragCoord.xy) * scale._step.xy)) >> int2(16);
+    out.pixel = image.read(uint2(source), 0);
+    return out;
+}
