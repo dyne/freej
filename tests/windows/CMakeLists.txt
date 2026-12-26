@@ -72,9 +72,14 @@ add_test(NAME windows-powershell-help COMMAND "${FREEJ_TEST_PWSH}" -NoProfile -F
     "${CMAKE_CURRENT_SOURCE_DIR}/powershell-help.ps1" -FreeJ "$<TARGET_FILE:freej>")
 set_tests_properties(windows-powershell-help PROPERTIES TIMEOUT 20)
 
+# Hosted Windows CI exercises the Win32 presenter in addition to the portable
+# dummy-driver composition checks. Local builds can run artwork.py --desktop.
+if(DEFINED ENV{GITHUB_ACTIONS})
+    set(freej_artwork_desktop --desktop)
+endif()
 add_test(NAME windows-artwork COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/artwork.py" --freej "$<TARGET_FILE:freej>"
     --ffmpeg "${FREEJ_FIXTURE_FFMPEG}" --repo "${PROJECT_SOURCE_DIR}"
-    --scratch "${CMAKE_CURRENT_BINARY_DIR}/artwork" $<$<BOOL:${FREEJ_WITH_LUNASVG}>:--svg>
+    --scratch "${CMAKE_CURRENT_BINARY_DIR}/artwork" $<$<BOOL:${FREEJ_WITH_LUNASVG}>:--svg> ${freej_artwork_desktop}
     COMMAND_EXPAND_LISTS)
 set_tests_properties(windows-artwork PROPERTIES TIMEOUT 90)

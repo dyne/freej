@@ -27,7 +27,14 @@
 
 
 #include <config.h>
+#ifdef FREEJ_WINDOWS_SHOW_HOST
+class Context;
+class JsParser;
+class Layer;
+class VideoEncoder;
+#else
 #include <context.h>
+#endif
 #include <jsapi.h>
 #include <js/Array.h>
 #include <js/CallAndConstruct.h>
