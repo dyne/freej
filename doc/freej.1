@@ -12,6 +12,21 @@ FreeJ video mixer composes layers for live shows and renders saved sequences
 with picture, audio and timed titles. Run freej -h for the live CLI options
 or freej edit --help for the commands in your installed build.
 .SH OPTIONS
+.IP "--gpu auto|off|vulkan"
+Select live rendering at startup. The default is off, using the existing CPU
+compositor without creating a FreeJ GPU device or swapchain. Auto keeps
+unqualified devices on CPU; the shipped hardware qualification table is empty.
+Vulkan is an explicit opt-in on a compatible native SDL output. A missing
+driver fails before playback. Unsupported operations can retain CPU work;
+a presentation alone does not establish accelerated scene draws.
+Strict static, WASM and reference exports retain CPU defaults. Renderer
+selection does not enable a hardware codec, change frei0r plugins or choose
+a Blender backend. System media libraries can have independent loader dependencies.
+.IP "--gpu-info"
+Probe and describe selection, then exit without opening a show. Inspect the
+compiled driver, adapter and reason. A validated probe draw does not prove
+that a live show used GPU work. Force --gpu off on the next launch to compare
+or roll back; scripts, assets and projects are not rewritten.
 .IP "--scheduler live|timeline"
 Select one playback policy at startup. The default is live, preserving
 independent layer timing and presentation of the latest available frames.
@@ -63,9 +78,22 @@ Dry-run reports conservative affected ranges and an inverse patch. Stale
 revisions, including retries, are rejected without applying twice. Assets
 remain read only. See editor.md and the installed JSON schemas for details.
 .SH EXAMPLES
+From the installed share/doc/freej/scripts/javascript directory:
+.PP
+freej --gpu off -c -s 80x60 -j examples/modern-show.js
+.br
+freej --gpu vulkan -c -s 80x60 -j examples/gpu-native-effects.js
+.PP
+The first script is unchanged. The native-effect example requires a Vulkan
+compatibility build with FREEJ_GPU_EFFECTS=ON, prints picture_trace work and
+transfer counters, and also runs on CPU with --gpu off. Nonzero GPU nodes and
+zero display download bytes are separate checks. Both finite examples use
+startup-script quit(), whose established exit status is 1. See native-profiles.md
+and gpu-benchmarks.md for staging, software-driver limits and validation passes.
+.PP
 From the extracted static package's examples/layouts directory:
 .PP
-../../bin/freej -s 960x540 -j live-layout.js
+\&../../bin/freej -s 960x540 -j live-layout.js
 .PP
 For an interview edit with captions and ducked music, run the packaged
 examples/interview/interview.py recipe. See its README for arguments.

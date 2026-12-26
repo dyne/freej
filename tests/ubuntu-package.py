@@ -2,10 +2,15 @@
 """Audit a native runtime package without installing it or loading its libraries."""
 
 import argparse
+import importlib.util
+import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+
+sys.dont_write_bytecode = True
 
 
 def output(*argv):
@@ -15,6 +20,34 @@ def output(*argv):
 def require(condition, diagnostic):
     if not condition:
         raise RuntimeError(diagnostic)
+
+
+def embedded_shaders(library, executable, source):
+    tool = Path(__file__).resolve().parents[1] / "tools/gpu/nv12_shader.py"
+    spec = importlib.util.spec_from_file_location("package_shader_tools", tool)
+    shaders = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shaders)
+    manifest = json.loads((source / "manifest.json").read_text())
+    require(type(manifest.get("schema")) is int and manifest["schema"] == 1 and
+            isinstance(manifest.get("shaders"), list) and manifest["shaders"], "shader manifest schema/empty set")
+    shaders.base.verify(source)  # Exact declared modules, metadata and source/artifact hashes.
+    expected = {entry["source"] + ".spv" for entry in manifest["shaders"]}
+    require({path.name for path in source.glob("*.spv")} == expected, "shader artifact set differs from manifest")
+    for name in sorted(expected):
+        require((source / name).read_bytes() in library, f"missing embedded shader: {name}")
+    # NV12 is linked into the release CLI separately from the compositor registry.
+    nv12 = source.parent
+    artifact = (nv12 / "nv12.frag.spv").read_bytes()
+    include = (nv12 / "nv12_shader.h").read_bytes()
+    lock = json.loads((nv12 / "nv12-shader.json").read_text())
+    require(lock == dict(source=shaders.digest((nv12 / "nv12.frag").read_bytes()),
+                        artifact=shaders.digest(artifact), header=shaders.digest(include),
+                        compiler=shaders.base.COMPILER, validator=shaders.base.VALIDATOR,
+                        flags=shaders.base.FLAGS), "NV12 shader lock mismatch")
+    shaders.base.validate_stage(artifact, "fragment")
+    require(include == shaders.header(artifact), "NV12 embedded bytes mismatch")
+    require(artifact in executable, "missing embedded shader: nv12.frag.spv (CLI)")
+    return len(expected)
 
 
 def audit(package, arch, distribution, forbidden=()):
@@ -47,13 +80,10 @@ def audit(package, arch, distribution, forbidden=()):
                             for name in needed), needed)
             for prefix in (*forbidden, str(Path(__file__).resolve().parents[1])):
                 require(prefix.encode() not in path.read_bytes(), f"checkout/build path: {prefix}")
-        # All seven compiled SPIR-V modules must be present in the installed library.
-        data = (libraries / "libfreej.so.2").read_bytes()
         source = Path(__file__).resolve().parents[1] / "src/gpu/shaders"
-        for shader in source.glob("*.spv"):
-            require(shader.read_bytes() in data, f"missing embedded shader: {shader.name}")
-        require(len(list(source.glob("*.spv"))) == 7, "expected seven source shaders")
-    print(f"Package audit passed: {distribution} {arch}; system dependencies, seven shaders, relocatable ELF.")
+        count = embedded_shaders((libraries / "libfreej.so.2").read_bytes(),
+                                 (root / "usr/bin/freej").read_bytes(), source)
+    print(f"Package audit passed: {distribution} {arch}; system dependencies, {count} compositor shaders + NV12 CLI shader, relocatable ELF.")
 
 
 if __name__ == "__main__":

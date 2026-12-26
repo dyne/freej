@@ -17,4 +17,11 @@ public:
 };
 using ReviewGpuFactory=std::unique_ptr<ReviewGpu>(*)(SDL_Window*,const std::string&);
 inline ReviewGpuFactory review_gpu_factory=nullptr;
+inline std::unique_ptr<ReviewGpu> select_review_gpu(SDL_Window *window,const std::string &mode,bool eligible) {
+  // No editor/review workload has shipped qualification data. Do this before
+  // invoking even a usable factory; hardware discovery alone is insufficient.
+  if(mode=="off" || mode=="auto")return {};
+  if(review_gpu_factory && (eligible || mode=="vulkan"))return review_gpu_factory(window,mode);
+  return {};
+}
 }

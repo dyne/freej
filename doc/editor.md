@@ -976,6 +976,38 @@ are separate from the source-built SpiderMonkey musl build/smoke gate.
 
 ## Timeline and project commands
 
+### Renderer selection and exact output
+
+Saved preview/render commands keep the CPU reference path. `--gpu vulkan`
+selects native live display composition; it does not change the project's
+export preset, decoder or encoder. Interactive preview can use an eligible
+GPU path with the same project clock and canonical canvas. CPU observation,
+screenshots and export consumers can require materialization, which is an
+explicit download boundary. Display-only frames should not download.
+
+The default is `--gpu off`; `auto` keeps unqualified hardware on CPU because
+the shipped qualification table is empty. Force `--gpu off` on the next launch
+to compare or roll back without migrating a project. Probe readiness from
+`--gpu-info` is not a scene-work measurement. Keep device/driver, frame hash,
+viewport, fallback reason and work/transfer counters with a mismatch report.
+See [benchmark rules](gpu-benchmarks.md) for measurements and eligibility.
+Renderer, codec, frei0r and Blender
+capabilities must be checked independently.
+
+Put editor rendering options after the editor command and project path:
+
+```bash
+freej edit play project.json --gpu off
+freej edit play project.json --gpu auto
+freej edit preview project.json --screen --gpu vulkan
+```
+
+Editor `auto` stays on CPU before creating an adapter, including for otherwise
+eligible projects and usable hardware; no editor class is qualified. Explicit
+Vulkan remains the diagnostic opt-in for eligible review. A headless preview
+without `--screen` and exact export remain CPU. The top-level live-show option
+is a different route; do not put it before `edit` to select an editor renderer.
+
 Interactive movie playback uses `freej --scheduler live clip.mov` or
 `freej --scheduler timeline clip.mov`. Existing invocations and native `Context`
 entry points default to live. Live keeps independently paced layers and presents

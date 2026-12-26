@@ -84,6 +84,8 @@ static const char *help =
 " .       compiled drivers: none; explicit vulkan fails before playback\n"
 #endif
 " .   --gpu-info   diagnose selection and exit without opening a show\n"
+" .       auto keeps CPU for unqualified devices; no hardware classes enabled\n"
+" .       probe readiness does not prove a rendered GPU frame\n"
 " .   --record-vaapi FILE.mkv --record-frames N [--record-device /dev/dri/renderD128]\n"
 " .                finite GPU show recording; requires --gpu vulkan\n"
 " .   --scheduler live|timeline   startup policy (default live)\n"
@@ -227,6 +229,9 @@ static std::optional<int> gpu_startup(int argc, char **argv) {
   const bool headless=observation.video_driver=="offscreen" || observation.video_driver=="dummy";
   if(!info && !headless && mode==Mode::vulkan && decision.available && observation.draw_verified) {
     enable_live();decision.status=0;decision.reason="live-opt-in";
+  }
+  if(!info && !headless && mode==Mode::automatic && decision.available) {
+    enable_qualified_live(observation);decision.reason="qualified-benefit";
   }
 #endif
   fprintf(stderr,"%s\n",describe(mode,compiled,observation,decision).c_str());

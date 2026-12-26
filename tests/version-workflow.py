@@ -310,7 +310,8 @@ class VersionWorkflow(unittest.TestCase):
         })
         self.assertEqual(native["jobs"]["ubuntu-dynamic"], {
             "uses": "./.github/workflows/ubuntu-dynamic.yml",
-            "with": {"version": "${{ inputs.version || '' }}"},
+            "with": {"version": "${{ inputs.version || '' }}",
+                     "gpu_heavy": "${{ inputs.version == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"},
         })
         compatibility = native["jobs"]["compatibility"]
         self.assertNotIn("needs", compatibility)
@@ -329,6 +330,18 @@ class VersionWorkflow(unittest.TestCase):
         self.assertTrue(all('ctest --test-dir "$work/bundle-reference"' in line for line in ctest_commands))
         ubuntu = load_yaml(SOURCE / ".github/workflows/ubuntu-dynamic.yml")
         self.assertNotIn("if", ubuntu["jobs"]["build"])
+        self.assertEqual(ubuntu['on']['workflow_call']['inputs']['gpu_heavy'],
+                         {'type': 'boolean', 'default': 'false'})
+        quick, = [step for step in ubuntu['jobs']['build']['steps'] if step.get('name') == 'Short Vulkan policy smoke']
+        self.assertNotIn('if', quick)
+        self.assertIn('FREEJ_GPU_TEST_ICD=', quick['run'])
+        heavy, = [step for step in ubuntu['jobs']['build']['steps'] if step.get('name') == 'Scheduled software Vulkan diagnostics']
+        self.assertEqual(heavy['if'], 'inputs.gpu_heavy')
+        self.assertIn('--heavy', heavy['run'])
+        retained, = [step for step in ubuntu['jobs']['build']['steps']
+                     if step.get('with', {}).get('name') == 'gpu-software-diagnostics-${{ matrix.arch }}']
+        self.assertEqual(retained['if'], 'always()')
+        self.assertEqual(retained['with']['retention-days'], '7')
         focused, = [step["run"] for step in ubuntu["jobs"]["build"]["steps"]
                     if "ctest --test-dir" in step.get("run", "")]
         self.assertIn("mixer-reference-driver", focused)

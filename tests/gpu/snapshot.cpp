@@ -1,7 +1,10 @@
 #include "gpu/snapshot.h"
+#include "gpu/auto_workload.h"
+#include <filter_instance.h>
 #include "replay_fixture.h"
 #include <blitter.h>
 #include <soft_screen.h>
+#include <sdl_screen.h>
 #include <fastmemcpy.h>
 #include <cstring>
 #include <iostream>
@@ -127,6 +130,24 @@ int main(int argc, char **argv) {
       first->active = true;
       first->opened = false;
       require(freeze_layers(screen, 17).empty(), "closed source captured");
+    } else if(test=="auto-features") {
+      SdlScreen native(true);require(native.init(30,20,32),"native CPU surface");
+      SnapshotTile actual(1,5,3,true);require(native.add_layer(&actual),"native owner");actual.publish(0);
+      require(actual.set_blit("SDL"),"copy blit");
+      actual.blitter->set_placement(SDL_Rect{0,0,10,6},LayoutFit::stretch,127);
+      FilterInstance marker;actual.filters.append(&marker);
+      freej_gpu::CanvasInput input;input.width=30;input.height=20;input.clear=false;
+      input.draws=freeze_layers(native,17,true);marker.rem();
+      require(input.draws.size()==1&&input.draws[0].filtered,"frozen filter feature");
+      auto work=freej_gpu::auto_workload(input,2,true);
+      const auto required=freej_gpu::auto_composite|freej_gpu::auto_alpha|freej_gpu::auto_transform|
+          freej_gpu::auto_cpu_effect|freej_gpu::auto_history|freej_gpu::auto_multi_output|freej_gpu::auto_picture;
+      require(work.features==std::uint64_t(required),"actual frozen workload features");
+      actual.blitter->set_placement(SDL_Rect{0,0,5,3},LayoutFit::stretch,255);
+      input.draws=freeze_layers(native,17,true);input.clear=true;
+      work=freej_gpu::auto_workload(input,1,false);
+      require(work.features==freej_gpu::auto_composite,"feature removal after new freeze");
+      native.rem_layer(&actual);
     } else throw std::runtime_error("unknown case");
     if (first) screen.rem_layer(first.get());
     std::cout << "PASS " << test << '\n';

@@ -4,6 +4,8 @@ class ViewPort;
 namespace freej_gpu {
 // Register once before Contexts are constructed. Lifetime is the executable's.
 void enable_live(Mode mode=Mode::vulkan);
+// Production automatic registration requires shipped qualification data.
+void enable_qualified_live(const Observation&);
 bool live_failed();
 // Native-only, with a live attached viewport and no engine/list/surface locks.
 // Consumers may supply a cloned immutable whole-canvas lease. The caller keeps

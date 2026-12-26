@@ -6,6 +6,9 @@ on:
       version:
         type: string
         required: true
+      gpu_heavy:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,7 +25,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       FREEJ_BUILD_VERSION: ${{ inputs.version || '0.0.0' }}
       FREEJ_CI_JOBS: '4'
@@ -46,7 +49,8 @@ jobs:
             libgl-dev libegl-dev libgles-dev libglu1-mesa-dev libwayland-dev wayland-protocols \
             libdrm-dev libgbm-dev libudev-dev libpulse-dev libvulkan-dev libdbus-1-dev \
             libibus-1.0-dev libfribidi-dev libthai-dev libpng-dev libjpeg-dev libtiff-dev \
-            libwebp-dev libharfbuzz-dev libpoppler-cpp-dev frei0r-plugins
+            libwebp-dev libharfbuzz-dev libpoppler-cpp-dev frei0r-plugins \
+            xvfb xauth libvulkan1 mesa-vulkan-drivers
       - name: Build SDL archives with runtime driver loading
         run: |
           tests/sdl-linux-sdk.sh ubuntu "$RUNNER_TEMP/sdl"
@@ -66,15 +70,43 @@ jobs:
             -DFREEJ_USE_SYSTEM_FFMPEG=ON -DFREEJ_FREI0R_BACKEND=DIRECTORY \
             -DFREEJ_WITH_OPENGL=ON -DFREEJ_WITH_PDF=ON -DFREEJ_SDL3_LINKAGE=STATIC \
             -DFREEJ_GPU=ON -DFREEJ_GPU_VULKAN=ON \
+            -DFREEJ_GPU_EFFECTS=${{ inputs.gpu_heavy && 'ON' || 'OFF' }} \
             -DFREEJ_INSTALLED_GPU_PROBE=ON \
             "-DCMAKE_C_FLAGS=-ffile-prefix-map=$GITHUB_WORKSPACE=. -ffile-prefix-map=$RUNNER_TEMP=/build" \
             "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=$GITHUB_WORKSPACE=. -ffile-prefix-map=$RUNNER_TEMP=/build" \
             "-DCMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl/sdk" \
             -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib/freej
           cmake --build "$build" --parallel "$FREEJ_CI_JOBS" \
-            --target freej freej-jsdoc freej-script-test movie-replay-test mixer-reference-driver ubuntu-vulkan-observe
+            --target freej freej-jsdoc freej-script-test movie-replay-test mixer-reference-driver ubuntu-vulkan-observe \
+              gpu-auto-matrix gpu-auto-identity-driver gpu-policy-driver gpu-editor-auto-driver
           ctest --test-dir "$build" --output-on-failure --no-tests=error \
             -R '^(freej-script-(scheduling|show-unload|show-reload|running-stop)|svg-js-(lifetime|animation)|movie-replay-test|mixer-reference|windows-show)$'
+      - name: Short Vulkan policy smoke
+        run: |
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test "${#icds[@]}" = 1
+          test -f "${icds[0]}"
+          FREEJ_GPU_TEST_ICD="${icds[0]}" python3 tests/gpu/rollout-ci.py \
+            --build "$RUNNER_TEMP/build" --output "$RUNNER_TEMP/gpu-quick"
+      - name: Scheduled software Vulkan diagnostics
+        if: inputs.gpu_heavy
+        run: |
+          cmake --build "$RUNNER_TEMP/build" --parallel "$FREEJ_CI_JOBS"
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test "${#icds[@]}" = 1
+          test -f "${icds[0]}"
+          FREEJ_GPU_TEST_ICD="${icds[0]}" python3 tests/gpu/rollout-ci.py --heavy \
+            --build "$RUNNER_TEMP/build" --output "$RUNNER_TEMP/gpu-heavy"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: gpu-software-diagnostics-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/gpu-quick/
+            ${{ runner.temp }}/gpu-heavy/
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
       - name: Package the runtime
         run: |
           bash .github/scripts/package-ubuntu-dynamic.sh "$FREEJ_BUILD_VERSION" \

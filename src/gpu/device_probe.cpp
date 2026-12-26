@@ -1,4 +1,5 @@
 #include "device_probe.h"
+#include "device_identity.h"
 #include "device_owner.h"
 #include "shader_registry.h"
 #include <SDL3/SDL.h>
@@ -53,22 +54,8 @@ ProbeResult draw(DeviceOwner &owner,Resources &resources,ProbeResult result,int 
         owner.fail();
         return result;
     };
-    observation.driver=bounded(SDL_GetGPUDeviceDriver(resources.device));
+    observation=device_identity(resources.device,std::move(observation));
     if (observation.driver != "vulkan") { SDL_SetError("requested Vulkan driver was not selected"); return fail("driver"); }
-    const auto props=SDL_GetGPUDeviceProperties(resources.device);
-    if (props) {
-        observation.device_name=bounded(SDL_GetStringProperty(props,SDL_PROP_GPU_DEVICE_NAME_STRING,nullptr));
-        observation.driver_name=bounded(SDL_GetStringProperty(props,SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING,nullptr));
-        observation.driver_version=bounded(SDL_GetStringProperty(props,SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING,nullptr));
-        observation.driver_info=bounded(SDL_GetStringProperty(props,SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING,nullptr));
-    } else observation.device_name=observation.driver_name=observation.driver_version=observation.driver_info="unknown";
-    // Never parse the free-form device name. Exact known software driver IDs
-    // are a conservative deny list. Forced devices otherwise remain unknown.
-    // SDL's hardware filter includes virtual GPUs; this is not physical-device
-    // identification or evidence of hardware acceleration.
-    if (observation.driver_name == "llvmpipe" || observation.driver_name == "lavapipe" ||
-        observation.driver_name == "SwiftShader driver") observation.adapter=Adapter::software;
-    else if (observation.hardware_required) observation.adapter=Adapter::hardware;
     if (!(SDL_GetGPUShaderFormats(resources.device)&SDL_GPU_SHADERFORMAT_SPIRV) ||
         !SDL_GPUTextureSupportsFormat(resources.device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
                                       SDL_GPU_TEXTURETYPE_2D,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {

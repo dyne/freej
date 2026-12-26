@@ -16,7 +16,7 @@ int main() {
             throw std::runtime_error("false GPU usage or missing reason");
         ++controls;
     };
-    const Observation ready{ProbeState::ready,Adapter::hardware,"vulkan",true};
+    Observation ready{ProbeState::ready,Adapter::hardware,"vulkan",true};ready.hardware_required=true;
     check(Mode::off,true,true,true,{},0,"off",false);
     check(Mode::automatic,false,true,true,{},0,"compiled-out",false);
     check(Mode::vulkan,false,true,true,{},2,"compiled-out",false);
@@ -30,8 +30,8 @@ int main() {
         check(mode,true,true,true,{ProbeState::failed},status,"probe-failed",false);
         check(mode,true,true,true,{ProbeState::ready,Adapter::hardware,"metal",true},status,"wrong-driver",false);
         check(mode,true,true,true,{ProbeState::ready,Adapter::hardware,"vulkan",false},status,"draw-unverified",false);
-        check(mode,true,true,true,ready,0,"draw-verified",true);
-        check(mode,true,true,false,ready,status,"live-rendering-unavailable",true);
+        check(mode,true,true,true,ready,0,mode==Mode::automatic?"qualification-unknown":"draw-verified",mode!=Mode::automatic);
+        check(mode,true,true,false,ready,status,mode==Mode::automatic?"qualification-unknown":"live-rendering-unavailable",mode!=Mode::automatic);
     }
     check(Mode::automatic,true,true,true,{ProbeState::ready,Adapter::software,"vulkan",true},0,"software-rejected",false);
     check(Mode::automatic,true,true,true,{ProbeState::ready,Adapter::unknown,"vulkan",true},0,"adapter-unknown",false);

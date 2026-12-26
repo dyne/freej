@@ -52,3 +52,52 @@ with tempfile.TemporaryDirectory(prefix='freej-shader-assets-') as tmp:
         source.write('\n// changed input\n')
     reject('source hash')
 print('gpu-shader-assets: 6 controls passed (valid, corrupt hash, corrupt magic, wrong stage, truncated entry, stale source)')
+
+spec = importlib.util.spec_from_file_location('package_audit', repo / 'tests/ubuntu-package.py')
+package = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(package)
+with tempfile.TemporaryDirectory(prefix='freej-package-shaders-') as tmp:
+    source = Path(tmp) / 'shaders'
+    shutil.copytree(repo / 'src/gpu/shaders', source)
+    for name in ('nv12.frag', 'nv12.frag.spv', 'nv12_shader.h', 'nv12-shader.json'):
+        shutil.copyfile(repo / 'src/gpu' / name, source.parent / name)
+    library = b''.join((source / (name + '.spv')).read_bytes() for name, _, _ in module.SHADERS)
+    executable = (source.parent / 'nv12.frag.spv').read_bytes()
+    if package.embedded_shaders(library, executable, source) != len(module.SHADERS):
+        raise RuntimeError('package shader inventory differs')
+    def reject_package(expected, data=library, cli=executable):
+        try:
+            package.embedded_shaders(data, cli, source)
+        except (ValueError, RuntimeError) as error:
+            if expected not in str(error):
+                raise RuntimeError(str(error))
+        else:
+            raise RuntimeError('invalid package shader accepted: ' + expected)
+    blob = (source / 'editor.frag.spv').read_bytes()
+    reject_package('missing embedded shader: editor.frag.spv', library.replace(blob, b''))
+    reject_package('missing embedded shader: nv12.frag.spv (CLI)', cli=b'')
+    manifest_path = source / 'manifest.json'
+    original = manifest_path.read_bytes()
+    for mutation in ('schema', 'bool-schema', 'empty', 'duplicate'):
+        manifest = json.loads(original)
+        if mutation == 'schema': manifest['schema'] = 2
+        if mutation == 'bool-schema': manifest['schema'] = True
+        if mutation == 'empty': manifest['shaders'] = []
+        if mutation == 'duplicate': manifest['shaders'][-1]['source'] = 'quad.vert'
+        manifest_path.write_text(json.dumps(manifest))
+        reject_package('shader metadata contract' if mutation == 'duplicate' else 'shader manifest schema/empty set')
+        manifest_path.write_bytes(original)
+    extra = source / 'unexpected.frag.spv'
+    extra.write_bytes(blob)
+    reject_package('shader artifact set differs from manifest')
+    extra.unlink()
+    shader = source / 'editor.frag.spv'
+    shader.write_bytes(blob + b'altered')
+    reject_package('artifact hash: editor.frag')
+    shader.write_bytes(blob)
+    lock_path = source.parent / 'nv12-shader.json'
+    lock = json.loads(lock_path.read_text())
+    lock['artifact'] = '0' * 64
+    lock_path.write_text(json.dumps(lock))
+    reject_package('NV12 shader lock mismatch')
+print('gpu-package-shaders: 10 controls passed (complete, missing compositor/CLI bytes, schema/type, empty/duplicate/extra set, artifact hash, NV12 lock)')
