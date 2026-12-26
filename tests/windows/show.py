@@ -143,7 +143,7 @@ def main():
         cases.append(dict(case=name,exit=run.returncode))
     if a.platform=='windows':
         for name,source in [('busy.js','while(true) {}'),('running.js','while(true) run(0);'),
-                            ('long-run.js','run(3600);'),('backend.js','new TextLayer();')]:
+                            ('long-run.js','run(3600);'),('backend.js','new CamLayer();')]:
             (root/name).write_text(source)
             run=subprocess.run([freej,'-j',name],cwd=root,env=dict(env,FREEJ_TEST_QUIT_MS='150'),capture_output=True,timeout=5)
             (root/(name+'.log')).write_bytes(run.stdout+run.stderr)

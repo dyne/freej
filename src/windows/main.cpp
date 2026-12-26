@@ -1,18 +1,125 @@
 #include "playback.h"
 #include "show_host.h"
 #include "gpu_options.h"
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cwctype>
 #include <filesystem>
 #include <iostream>
+#include <numeric>
+#include <stdexcept>
 #include <string>
-#include <algorithm>
-#include <cwctype>
+#include <string_view>
 
 namespace {
+
+constexpr char show_usage[] =
+    "       freej edit render --show SHOW.js --size WIDTH HEIGHT --fps FPS\n"
+    "                         --duration SECONDS -o SHOW.mkv\n";
+
+std::string utf8(const std::filesystem::path &path) {
+  const auto bytes = path.u8string();
+  return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
+}
+
 bool png(const wchar_t *path) {
   auto extension = std::filesystem::path(path).extension().wstring();
   std::transform(extension.begin(), extension.end(), extension.begin(), std::towlower);
   return extension == L".png";
 }
+
+template<typename Number>
+Number number(std::wstring_view input, const char *name) {
+  const std::string ascii(input.begin(), input.end());
+  if (!std::all_of(input.begin(), input.end(), [](wchar_t c) { return c >= 0 && c <= 127; }))
+    throw std::runtime_error(std::string("invalid ") + name);
+  Number value{};
+  const auto [end, error] = std::from_chars(ascii.data(), ascii.data() + ascii.size(), value);
+  if (error != std::errc{} || end != ascii.data() + ascii.size())
+    throw std::runtime_error(std::string("invalid ") + name);
+  return value;
+}
+
+int export_show(int argc, wchar_t **argv) {
+  if (argc == 2 && std::wstring_view(argv[1]) == L"--help") {
+    std::cout << show_usage;
+    return 0;
+  }
+  try {
+    freej_windows::ShowExport output;
+    std::string source;
+    double duration = 0;
+    for (int i = 1; i < argc; ++i) {
+      const std::wstring_view option(argv[i]);
+      const auto next = [&]() -> std::wstring_view {
+        if (++i == argc) throw std::runtime_error("missing value for " + utf8(option));
+        return argv[i];
+      };
+      if (option == L"--show" && source.empty()) source = utf8(next());
+      else if (option == L"--size" && !output.width) {
+        output.width = number<int>(next(), "width");
+        output.height = number<int>(next(), "height");
+        if (output.width < 1 || output.height < 1 || output.width > 4096 || output.height > 4096)
+          throw std::runtime_error("show dimensions must be in [1, 4096]");
+      } else if (option == L"--fps" && !output.fps_num) {
+        const auto rate = next();
+        const auto slash = rate.find(L'/');
+        output.fps_num = number<int>(rate.substr(0, slash), "frame rate");
+        if (slash != rate.npos) output.fps_den = number<int>(rate.substr(slash + 1), "frame rate denominator");
+        if (output.fps_num < 1 || output.fps_den < 1 || output.fps_den > 10000 ||
+            double(output.fps_num) / output.fps_den < 1 || double(output.fps_num) / output.fps_den > 240)
+          throw std::runtime_error("show frame rate must be in [1, 240]");
+        const int divisor = std::gcd(output.fps_num, output.fps_den);
+        output.fps_num /= divisor;
+        output.fps_den /= divisor;
+      } else if (option == L"--duration" && duration == 0) {
+        const auto time = next();
+        const auto slash = time.find(L'/');
+        duration = number<double>(time.substr(0, slash), "duration");
+        if (slash != time.npos) duration /= number<double>(time.substr(slash + 1), "duration denominator");
+        if (!std::isfinite(duration) || duration <= 0 || duration > 86400)
+          throw std::runtime_error("show duration must be positive and at most one day");
+      } else if ((option == L"-o" || option == L"--output") && output.destination.empty())
+        output.destination = next();
+      else throw std::runtime_error("unexpected render argument: " + utf8(option));
+    }
+    const auto extension = output.destination.extension().wstring();
+    if (source.empty() || !output.width || !output.fps_num || duration <= 0 ||
+        (extension != L".mkv" && extension != L".MKV"))
+      throw std::runtime_error("show export requires --show, --size, --fps, --duration and a .mkv output");
+    const double count = duration * output.fps_num / output.fps_den;
+    output.frames = static_cast<int>(std::ceil(count - 1e-9));
+    if (output.frames < 1) output.frames = 1;
+    return freej_windows::show(source, &output);
+  } catch (const std::exception &error) {
+    std::cerr << "freej: " << error.what() << '\n' << show_usage;
+    return 1;
+  }
+}
+
+void help() {
+  std::cout << "FreeJ Windows live playback and show rendering\n"
+               "usage: freej BASE [SECOND] [OVERLAY.png]\n"
+               "       freej BASE OVERLAY.png\n"
+               "       freej -j SHOW.js\n"
+            << show_usage
+            << "       freej --help\n\n"
+               "JavaScript layers: MovieLayer, ImageLayer, GeometryLayer, VectorLayer,\n"
+               "TextLayer, GeneratorLayer"
+#ifdef WITH_LUNASVG
+               ", SVGLayer (LunaSvgLayer)"
+#endif
+               ".\n"
+               "Shows use add_layer, start/stop, place, set_blit, Filter, run and quit.\n"
+               "Headless show output is lossless FFV1 video in Matroska.\n"
+               "BASE and SECOND are local movies. Only BASE supplies live sound.\n"
+               "SECOND starts at 50% opacity. PNG keeps its source alpha.\n"
+               "Quote Unicode or space-containing paths in PowerShell.\n"
+               "GPU options: --gpu auto|off|vulkan|direct3d12|metal; --gpu-info\n"
+               "Compiled GPU drivers: none (CPU playback). Default off.\n";
+}
+
 }
 
 int wmain(int argc, wchar_t **argv) {
@@ -21,30 +128,13 @@ int wmain(int argc, wchar_t **argv) {
   if (gpu.stop) return gpu.status;
   argc = static_cast<int>(gpu.arguments.size());
   argv = gpu.arguments.data();
-  const auto utf8 = [](const wchar_t *path) {
-    const auto bytes = std::filesystem::path(path).u8string();
-    return std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
-  };
-  if (argc==3 && std::wstring(argv[1])==L"-j") return freej_windows::show(utf8(argv[2]));
-  if (argc == 2 && (std::wstring(argv[1]) == L"-h" || std::wstring(argv[1]) == L"--help")) {
-    std::cout << "FreeJ Windows local playback\nusage: freej BASE [SECOND] [OVERLAY.png]\n"
-                 "       freej BASE OVERLAY.png\n"
-                 "       freej -j SHOW.js\n"
-                 "       --gpu auto|off|vulkan|direct3d12|metal; --gpu-info\n"
-                 "GPU compiled drivers: none (windows-lite CPU presenter). Default off.\n"
-                 "Auto retains CPU playback; explicit GPU drivers fail before playback.\n"
-                 "Shows support MovieLayer/ImageLayer(filename), add_layer, start/stop,\n"
-                 "place({x,y,width,height,opacity}), set_blit, Filter(registration),\n"
-                 "add_filter, set_parameter(name or one-based index, values), run(seconds), quit.\n"
-                 "The first attached movie supplies sound. Device, text, geometry, SVG,\n"
-                 "PDF, Blender, encoder and controller backends are unavailable.\n"
-                 "BASE and SECOND are local movies. Only BASE supplies sound.\n"
-                 "SECOND starts at 50% opacity; PNG starts fully visible with source alpha.\n"
-                 "Layers fit BASE without stretching. Resizing letterboxes the composition.\n"
-                 "Unicode paths are supported; quote paths containing spaces.\n"
-                 "Close the window to stop. -h, --help display this help.\n";
+  if (argc == 2 && (std::wstring_view(argv[1]) == L"-h" || std::wstring_view(argv[1]) == L"--help")) {
+    help();
     return 0;
   }
+  if (argc == 3 && std::wstring_view(argv[1]) == L"-j") return freej_windows::show(utf8(argv[2]));
+  if (argc >= 3 && std::wstring_view(argv[1]) == L"edit" && std::wstring_view(argv[2]) == L"render")
+    return export_show(argc - 2, argv + 2);
   if (argc < 2 || argc > 4) {
     std::cerr << "freej: expected BASE [SECOND] [OVERLAY.png]; use -h for help\n";
     return 1;

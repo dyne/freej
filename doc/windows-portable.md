@@ -24,7 +24,7 @@ path. Paths with spaces and Unicode are supported:
 
 ```powershell
 $freej = 'C:\Apps\FreeJ 日本\bin\freej.exe'
-& $freej -h
+& $freej --help
 & $freej '.\base é.mkv'
 & $freej '.\base é.mkv' '.\second 日本.mkv'
 & $freej '.\base é.mkv' '.\overlay é.png'
@@ -50,11 +50,10 @@ sound plays. Validation fixtures are delivered separately from this runtime.
 For maintainers, `tests/windows/desktop-fixtures.py` generates those inputs
 using a development Python and FFmpeg installation before the clean-PATH run.
 
-See `windows.md` for supported JavaScript calls, timing, geometry limits and
-explicit unsupported backend errors. Errors return 1; normal completion and
-window close return 0. This Windows profile provides local playback and scripted
-composition; device capture, text/geometry layers, encoding and controllers are
-unavailable.
+See [the Windows guide](windows.md) for JavaScript layer APIs, timing, and
+lossless headless show export. The bundled `share/freej/svg` example animates
+retained SVG parts over a procedural drawing. Live shows open an SDL window.
+Errors return 1. Normal completion and window close return 0.
 
 GPU selection is CPU-only in this package: `--gpu=off` and `--gpu=auto`
 retain playback, and `--gpu-info` reports the compiled driver set as `none`.

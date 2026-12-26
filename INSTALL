@@ -106,8 +106,8 @@ Windows native dependency profile (not yet a supported release)
 
 Configure from the repository root. Native Windows defaults to windows-lite;
 Linux still defaults to compatibility. windows-lite builds the production movie
-decoder and three qualification probes, excluding the Linux device/editor/SDK
-graph. It also builds src/freej.exe for BASE [SECOND] [OVERLAY.png] local playback,
+decoder, Cairo drawing and text, retained LunaSVG, frei0r sources and filters,
+and lossless JavaScript show export. It also builds src/freej.exe for BASE [SECOND] [OVERLAY.png] local playback,
 including BASE OVERLAY.png without a second movie. Quote Unicode/space paths.
 SECOND starts at 50% opacity and PNG at full opacity with its source alpha.
 Every layer fits BASE while preserving its aspect ratio. Resizing fits that
@@ -129,7 +129,7 @@ Install the following packages in an MSYS2 UCRT64 shell:
         mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
         mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-ccache \
         mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-sdl3-image \
-        mingw-w64-ucrt-x86_64-ffmpeg
+        mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-cairo
 
 The verified build uses native PowerShell from the repository directory:
 
@@ -239,9 +239,9 @@ toolchain effort. Re-estimate after the pinned engine and bundle probe.
 Windows JS/frei0r ABI probe
 --------------------------
 
-Root windows-lite configurations with BUILD_TESTING=ON register four tests:
-windows-libraries, windows-decoder, windows-engine-probe and mixer-portable. The
-mixer test uses the production freej_mixer target, compares 19 normalized CPU
+Root windows-lite configurations with BUILD_TESTING=ON register native probes for
+media, the script engine, rendering and PowerShell. The mixer test uses the
+production freej_mixer target, compares 19 normalized CPU
 fixtures against the original Linux pixels, and exercises ordered base/movie/PNG
 composition. Run it separately with ctest --test-dir build-win -R mixer-portable
 --output-on-failure --no-tests=error. See tests/mixer/README.md for its recipe.

@@ -15,6 +15,8 @@
 #include <memory>
 #include <stdexcept>
 #include "show_host.h"
+#include "artwork.h"
+#include <frei0r_freej.h>
 #include <js/Initialization.h>
 #include <js/Interrupt.h>
 #include <atomic>
@@ -367,10 +369,17 @@ namespace freej_windows {
 struct ShowLayer {
   std::unique_ptr<Source> movie;
   freej_mixer::Surface image{nullptr,SDL_DestroySurface};
+  std::unique_ptr<Drawing> drawing;
+#ifdef WITH_LUNASVG
+  std::unique_ptr<SvgArtwork> svg;
+#endif
+  std::shared_ptr<FilterInstance> generator;
+  int width = 0, height = 0;
   freej_engine::FilterChain filters;
   freej_show::Placement placement;
   freej_mixer::Operation operation=freej_mixer::Operation::sdl;
-  bool attached=false,started=false;
+  bool attached=false,started=false,natural_size=false;
+  int x = 0, y = 0;
   std::int64_t start_time=0;
 };
 struct ShowHost::State {
@@ -387,7 +396,11 @@ struct ShowHost::State {
   std::int64_t clock=0;
   Clock::time_point opened=Clock::now();
   std::optional<Clock::time_point> playback_origin;
-  bool sized=false;
+  bool sized=false, clear=true;
+  double fps = 25;
+  const ShowExport *output = nullptr;
+  std::unique_ptr<ShowWriter> writer;
+  int exported = 0;
   std::atomic<bool> stopped{false};
   std::mutex queue_mutex,interrupt_mutex;
   std::deque<std::function<void()>> tasks;
@@ -425,8 +438,23 @@ struct ShowHost::State {
         throw std::runtime_error("primary audio device was removed during show");
     }
   }
+  void size(int width, int height) {
+    canvas.reset(SDL_CreateSurface(width, height, freej_mixer::pixel_format()));
+    check(bool(canvas), "create show canvas");
+    if (window) check(SDL_SetWindowSize(window.get(), width, height), "size show window");
+    check(SDL_ClearSurface(canvas.get(), 0, 0, 0, 1), "initialize show surface");
+  }
+  ShowLayer *own(std::unique_ptr<ShowLayer> layer) {
+    if (!sized && !layer->natural_size) {
+      size(layer->width, layer->height);
+      sized = true;
+    }
+    auto *result = layer.get();
+    layers.push_back(std::move(layer));
+    return result;
+  }
   void render() {
-    check(SDL_ClearSurface(canvas.get(),0,0,0,1),"clear show surface");
+    if (clear) check(SDL_ClearSurface(canvas.get(),0,0,0,1),"clear show surface");
     std::vector<freej_mixer::Draw> draws;
     for (auto *layer : stack) {
       if (!layer->started) continue;
@@ -437,13 +465,32 @@ struct ShowHost::State {
         layer->movie->select(local);
         if (layer->movie->current.pixels.empty()) continue;
         frame={layer->movie->current.pixels.data(),layer->movie->decoder.width(),layer->movie->decoder.height(),layer->movie->decoder.width()*4};
-      } else frame={layer->image->pixels,layer->image->w,layer->image->h,layer->image->pitch};
+      } else if (layer->image) {
+        frame = {layer->image->pixels, layer->image->w, layer->image->h, layer->image->pitch};
+      } else if (layer->drawing) {
+        frame = layer->drawing->frame();
+#ifdef WITH_LUNASVG
+      } else if (layer->svg) {
+        frame = layer->svg->frame();
+#endif
+      } else if (layer->generator) {
+        auto *pixels = layer->generator->process_at(double(clock - layer->start_time) / million, nullptr);
+        if (!pixels) throw std::runtime_error("cannot render frei0r source");
+        frame = {pixels, layer->width, layer->height, layer->width * 4};
+      }
+      if (!frame.pixels) continue;
       frame=layer->filters.process(frame,double(clock)/million);
-      draws.push_back({frame,layer->placement.box.value_or(SDL_Rect{0,0,canvas->w,canvas->h}),
+      const SDL_Rect box = layer->natural_size ? SDL_Rect{layer->x, layer->y, frame.width, frame.height} :
+                                                SDL_Rect{0, 0, canvas->w, canvas->h};
+      draws.push_back({frame,layer->placement.box.value_or(box),
         layer->placement.fit,layer->placement.opacity,layer->operation});
     }
     if (audio) audio->start();
     if (const auto *failure=mixer.render(canvas.get(),draws)) throw std::runtime_error(failure);
+    if (writer) {
+      writer->write(*canvas, exported++);
+      return;
+    }
     auto *display=SDL_GetWindowSurface(window.get());
     check(display!=nullptr,"get show window surface");
     SDL_Rect destination{0,0,display->w,display->h};contain_layout_rect(destination,canvas->w,canvas->h);
@@ -489,30 +536,83 @@ ShowLayer *ShowHost::load(bool image,const std::string &file) {
   ShowLayer *result=nullptr;
   state_->invoke([&] {
     auto layer=std::make_unique<ShowLayer>();
-    int width,height;
     if (image) {
       freej_mixer::Surface loaded{IMG_Load(file.c_str()),SDL_DestroySurface};
       check(bool(loaded),("open image '"+file+"'").c_str());
       layer->image.reset(SDL_ConvertSurface(loaded.get(),freej_mixer::pixel_format()));
       check(bool(layer->image),"convert show image");
-      width=layer->image->w;height=layer->image->h;
+      layer->width=layer->image->w;layer->height=layer->image->h;
       layer->operation=freej_mixer::Operation::source_alpha;
     } else {
       layer->movie=std::make_unique<Source>(file);
-      width=layer->movie->decoder.width();height=layer->movie->decoder.height();
+      layer->width=layer->movie->decoder.width();layer->height=layer->movie->decoder.height();
     }
-    if (!state_->sized) {
-      state_->canvas.reset(SDL_CreateSurface(width,height,freej_mixer::pixel_format()));
-      check(bool(state_->canvas),"create show canvas");
-      check(SDL_SetWindowSize(state_->window.get(),width,height),"size show window");state_->sized=true;
+    result = state_->own(std::move(layer));
+  });
+  return result;
+}
+
+ShowLayer *ShowHost::create(Artwork kind, int width, int height, const std::string &registration) {
+  if (width < 1 || height < 1 || width > 4096 || height > 4096)
+    throw std::runtime_error("layer dimensions must be in [1, 4096]");
+  ShowLayer *result = nullptr;
+  state_->invoke([&] {
+    auto layer = std::make_unique<ShowLayer>();
+    layer->width = width;
+    layer->height = height;
+    layer->operation = freej_mixer::Operation::source_alpha;
+    layer->natural_size = kind == Artwork::text;
+    if (kind == Artwork::generator) {
+      std::string_view identity(registration);
+      if (identity.starts_with("builtin:")) identity.remove_prefix(8);
+      const auto catalog = state_->registry.catalog();
+      const auto found = std::find_if(catalog.begin(), catalog.end(),
+        [&](const auto &entry) { return entry.first == identity; });
+      auto *plugin = found == catalog.end() ? nullptr : dynamic_cast<Freior *>(found->second.get());
+      if (!plugin || plugin->info.plugin_type != F0R_PLUGIN_TYPE_SOURCE)
+        throw std::runtime_error("GeneratorLayer requires a frei0r source registration: " + registration);
+      auto source = std::make_shared<FilterInstance>(plugin);
+      if (!source->prepare_frame(width, height))
+        throw std::runtime_error("cannot initialize frei0r source (dimensions must be multiples of 8 in [8, 2048])");
+      layer->generator = std::move(source);
+#ifdef WITH_LUNASVG
+    } else if (kind == Artwork::svg) {
+      layer->svg = std::make_unique<SvgArtwork>(width, height);
+#endif
+    } else {
+      layer->drawing = std::make_unique<Drawing>(width, height);
+      if (kind == Artwork::geometry)
+        layer->drawing->paint().apply({VectorOp::color, {double(0xffffffffu)}, 1});
     }
-    result=layer.get();state_->layers.push_back(std::move(layer));
-  });return result;
+    result = state_->own(std::move(layer));
+  });
+  return result;
+}
+
+// JS can edit its artwork between run() calls. The event thread only reads the
+// artwork during run(), when the JS worker is waiting for its native request.
+Drawing &ShowHost::drawing(ShowLayer *layer) {
+  if (!layer->drawing) throw std::runtime_error("expected a drawing layer");
+  return *layer->drawing;
+}
+#ifdef WITH_LUNASVG
+SvgArtwork &ShowHost::svg(ShowLayer *layer) { return *layer->svg; }
+#endif
+std::shared_ptr<FilterInstance> ShowHost::generator(ShowLayer *layer) {
+  if (!layer->generator) throw std::runtime_error("expected a GeneratorLayer");
+  return layer->generator;
+}
+void ShowHost::set_fps(double fps) {
+  if (fps < 1 || fps > 240) throw std::runtime_error("show frame rate must be in [1, 240]");
+  state_->invoke([&] { state_->fps = fps; });
+}
+void ShowHost::set_clear(bool clear) {
+  state_->invoke([&] { state_->clear = clear; });
 }
 void ShowHost::attach(ShowLayer *layer) {
   state_->invoke([&] {
     if (layer->attached) throw std::runtime_error("layer is already attached");
-    if (!state_->primary && layer->movie) {
+    if (!state_->output && !state_->primary && layer->movie) {
       state_->primary=layer;
       state_->capture=std::make_unique<Capture>(layer->movie->decoder);
       state_->audio=std::make_unique<Audio>(layer->movie->decoder,*state_->capture);
@@ -524,10 +624,23 @@ void ShowHost::start(ShowLayer *layer,bool active) {
   state_->invoke([&] { if (!layer->started && active) layer->start_time=state_->clock;layer->started=active; });
 }
 int ShowHost::dimension(ShowLayer *layer,bool height) {
-  // Geometry is immutable after load and all decoder/image access stays on SDL.
-  int value=0;
-  state_->invoke([&] {value=layer->movie ? (height ? layer->movie->decoder.height():layer->movie->decoder.width()) :
-    (height ? layer->image->h:layer->image->w);});return value;
+  if (layer->drawing)
+    return height ? cairo_image_surface_get_height(layer->drawing->surface()) :
+                    cairo_image_surface_get_width(layer->drawing->surface());
+  return height ? layer->height : layer->width;
+}
+int ShowHost::canvas_dimension(bool height) {
+  int value = 0;
+  state_->invoke([&] { value = height ? state_->canvas->h : state_->canvas->w; });
+  return value;
+}
+void ShowHost::move(ShowLayer *layer, int x, int y) {
+  state_->invoke([&] {
+    layer->natural_size = true;
+    layer->x = x;
+    layer->y = y;
+    layer->placement.box.reset();
+  });
 }
 void ShowHost::place(ShowLayer *layer,const freej_show::Placement &placement) {
   state_->invoke([&] { if(!layer->attached) throw std::runtime_error("attach the layer before placing it");layer->placement=placement; });
@@ -553,6 +666,19 @@ std::shared_ptr<FilterInstance> ShowHost::filter(const std::string &id) {
 void ShowHost::run(double seconds) {
   state_->invoke([&] {
     if (seconds<0) throw std::runtime_error("Windows run duration must be nonnegative");
+    if (state_->output) {
+      const auto &output = *state_->output;
+      const int remaining = output.frames - state_->exported;
+      const int count = seconds == 0 ? std::min(1, remaining) :
+        static_cast<int>(std::min<double>(remaining, std::ceil(seconds * output.fps_num / output.fps_den)));
+      for (int i = 0; i < count; ++i) {
+        state_->clock = std::int64_t(state_->exported) * million * output.fps_den / output.fps_num;
+        state_->render();
+      }
+      state_->clock = std::int64_t(state_->exported) * million * output.fps_den / output.fps_num;
+      if (state_->exported == output.frames) state_->stop();
+      return;
+    }
     const auto begin=state_->clock;
     const auto origin=Clock::now();
     auto progress=origin;
@@ -572,15 +698,21 @@ void ShowHost::run(double seconds) {
       SDL_Delay(1);
     }
     if (!state_->stopped) state_->snapshot();
-    if(seconds==0) SDL_Delay(40); // Existing run()/run(0) makes one paced frame.
+    if (seconds == 0) SDL_Delay(static_cast<Uint32>(std::lround(1000 / state_->fps)));
   });
 }
-int ShowHost::execute(const std::string &file) {
-  check(SDL_Init(SDL_INIT_VIDEO),"initialize show video");
-  state_->window.reset(SDL_CreateWindow("FreeJ",640,360,SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY));
-  check(bool(state_->window),"create show window");
-  state_->canvas.reset(SDL_CreateSurface(640,360,freej_mixer::pixel_format()));
-  check(bool(state_->canvas),"create initial show canvas");
+int ShowHost::execute(const std::string &file, const ShowExport *output) {
+  state_->output = output;
+  check(SDL_Init(output ? 0 : SDL_INIT_VIDEO), "initialize show");
+  if (output) {
+    state_->size(output->width, output->height);
+    state_->sized = true;
+    state_->writer = std::make_unique<ShowWriter>(*output);
+  } else {
+    state_->window.reset(SDL_CreateWindow("FreeJ",640,360,SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY));
+    check(bool(state_->window), "create show window");
+    state_->size(640, 360);
+  }
   if (!JS_Init()) throw std::runtime_error("cannot initialize pinned SpiderMonkey");
   struct Shutdown { ~Shutdown() { JS_ShutDown(); } } shutdown;
   if (std::strcmp(JS_GetImplementationVersion(),"JavaScript-C" FREEJ_MOZJS_VERSION)!=0)
@@ -588,7 +720,7 @@ int ShowHost::execute(const std::string &file) {
   auto worker=std::async(std::launch::async,[&] { return evaluate_show(*this,file); });
   try {
     while(worker.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {
-      state_->events();
+      if (!output) state_->events();
       std::function<void()> task;
       { std::lock_guard lock(state_->queue_mutex);
         if (!state_->tasks.empty()) { task=std::move(state_->tasks.front());state_->tasks.pop_front(); } }
@@ -607,11 +739,18 @@ int ShowHost::execute(const std::string &file) {
     try { worker.get(); } catch (...) {}
     std::rethrow_exception(failure);
   }
-  return worker.get();
+  const int result = worker.get();
+  if (result == 0 && output) {
+    if (state_->exported != output->frames)
+      throw std::runtime_error("show ended before the requested frame count (wrote " +
+                               std::to_string(state_->exported) + " frames)");
+    state_->writer->finish();
+  }
+  return result;
 }
-int show(const std::string &file) {
+int show(const std::string &file, const ShowExport *output) {
   int result;
-  try { ShowHost host;result=host.execute(file); }
+  try { ShowHost host;result=host.execute(file, output); }
   catch(const std::exception &failure) {std::cerr<<"freej: "<<failure.what()<<'\n';result=1;}
   SDL_Quit();return result;
 }

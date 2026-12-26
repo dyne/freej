@@ -8,15 +8,15 @@ Use PowerShell to find the executable even when Setup used a custom directory.
 
 ```powershell
 $freej = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Dyne\FreeJ' -Name Executable
-& $freej -h
+& $freej --help
 & $freej '.\base.mkv' '.\overlay.png'
 & $freej -j '.\show.js'
 ```
 
 For the portable ZIP, set `$freej` to the extracted `bin\freej.exe` instead.
-Author local playback or a [JavaScript show](#run-a-javascript-show) using
-the Windows calls below. This executable has no `freej edit` command, Blender
-backend or export encoder. Use a full FreeJ build for those tasks.
+FreeJ writes help to PowerShell stdout and opens an SDL window for live
+playback. Use [JavaScript shows](#run-a-javascript-show) for composition and
+[headless rendering](#render-a-javascript-show) for video export.
 
 ## GPU selection boundary
 
@@ -31,8 +31,8 @@ the CPU package. Existing SDL/media capability limits remain in force.
 
 The portable parser runs in both native suites. CMake profile selection controls
 additionally run on non-Windows test hosts.
-The Windows production suite contains ten cases, including
-`gpu-platforms-windows` and `gpu-platforms-windows-smoke`. Both Setup and ZIP
+The Windows production suite covers direct PowerShell help, plotted artwork,
+show export, and GPU selection. Both Setup and ZIP
 smoke paths invoke the actual packaged executable, require the diagnostics
 above, reject ignored forced-driver options, and compare default/off/auto
 captures at matched decoded source timestamps. Their checksum-locked media
@@ -67,10 +67,10 @@ The outstanding physical desktop matrix is explicit:
 
 | Window | Windows scale | CPU/native paired capture | Text |
 | --- | --- | --- | --- |
-| 800×600 | 100% | Unavailable; Windows GPU presenter unqualified | Unsupported in windows-lite |
-| 800×600 | 150% | Unavailable; Windows GPU presenter unqualified | Unsupported in windows-lite |
-| 1280×720 | 100% | Unavailable; Windows GPU presenter unqualified | Unsupported in windows-lite |
-| 1280×720 | 150% | Unavailable; Windows GPU presenter unqualified | Unsupported in windows-lite |
+| 800×600 | 100% | Unavailable; Windows GPU presenter unqualified | Desktop text capture pending |
+| 800×600 | 150% | Unavailable; Windows GPU presenter unqualified | Desktop text capture pending |
+| 1280×720 | 100% | Unavailable; Windows GPU presenter unqualified | Desktop text capture pending |
+| 1280×720 | 150% | Unavailable; Windows GPU presenter unqualified | Desktop text capture pending |
 
 For future qualification, use the same corner tile, alpha ramp and crop
 fixtures as the Vulkan suite; record actual driver/device identity, nonzero
@@ -129,8 +129,21 @@ chromatic RGBA canary and filter-before-opacity composition checks.
 freej -j .\show.js
 ```
 
-Windows supports `new MovieLayer(filename)`, `new ImageLayer(filename)`,
-`add_layer(layer)`, `layer.start()`/`stop()` and `layer.w`/`h`.
+Windows includes these JavaScript layers.
+
+| Layer | Common calls |
+| --- | --- |
+| `MovieLayer(filename)`, `ImageLayer(filename)` | Load a local movie or raster image. |
+| `VectorLayer(width, height)` | Draw with Cairo paths, curves, fills, strokes and gradients. Use `draw(target => ...)` for atomic redraws, `path()` for measured paths and `rgba()` for pixels. |
+| `GeometryLayer(width, height)` | Draw pixels, rectangles, lines and circles. The scoped `draw()` target supports measured paths. |
+| `SVGLayer(width, height)`, `LunaSvgLayer(width, height)` | Open local SVG or inline XML. Select elements by ID or CSS, edit their paint and transforms, then render the next frame. |
+| `TextLayer()` | Set a system font family with `font()`, set `size()` and `color()`, then `print()`. Use `calculate_size()` for placement. |
+| `GeneratorLayer(width, height, registration)` | Use an embedded frei0r source such as `builtin:test_pat_B`. Set controls by name or one-based index. |
+
+Attach layers with `add_layer(layer)` or `new Screen().add_layer(layer)` and
+call `layer.start()` and `layer.stop()` to control visibility. Read the layer
+dimensions with `layer.w` and `layer.h`, or the canvas with `get_width()` and
+`get_height()`.
 `layer.place({x,y,width,height,opacity}, fit)` accepts the existing
 `contain`, `cover` or `stretch` fit and opacity from zero to one.
 `layer.set_blit` supports `SDL`, `RGB`, `SRCALPHA` and `NEG`.
@@ -151,15 +164,31 @@ busy JavaScript and an active `run`, then releases the runtime and native media.
 The first attached movie supplies BASE sound; other movies are silent and use
 that clock. Silent movies and early audio EOF retain monotonic progression.
 
-The first loaded source determines the Windows canvas. Local UTF-8 media paths
-are resolved from the current directory. The Windows host supports the calls
-above; device capture, text, geometry, SVG, PDF, Blender, encoders and controllers
-are unavailable and report an explicit backend error. The Linux host retains
-its complete existing API and display-name filter aliases. Script file,
-syntax, media and plugin errors produce diagnostics. Windows returns zero
-for success and one for errors. Linux retains its existing CLI conventions,
-including live-show success status one and missing-script status zero with
-mandatory diagnostics; its existing recoverable-error behavior is unchanged.
+The first loaded movie, image, drawing or generator determines the live
+canvas size. Local media paths resolve from the current directory. Windows
+reports script, media and plugin errors on stderr and exits with status 1.
+
+## Render a JavaScript show
+
+Run the bundled SVG example from the directory containing both its files. The
+first command opens the preview window. The second writes a 48-frame lossless
+FFV1 Matroska video using the built-in FFmpeg libraries.
+
+```powershell
+$examples = Join-Path (Split-Path (Split-Path $freej)) 'share/freej/svg'
+Set-Location $examples
+& $freej -j '.\bolt-washer.js'
+& $freej edit render --show '.\bolt-washer.js' --size 320 192 --fps 24 --duration 2 -o "$env:TEMP/bolt-washer.mkv"
+```
+
+Headless export writes video only and uses the requested output cadence.
+`run()` advances by one frame, and `run(seconds)` advances the corresponding
+number of frames. A show that ends early reports an error. Choose a new
+destination for each export.
+
+The Windows guide covers the supported subset of the full skill. Saved
+timeline and cue commands, timed text captions, live device capture,
+controllers, PDF and Blender playback require other backends.
 
 For a visible, audible desktop check, generate sixteen-second local inputs and
 copy the exact reference show into their directory:

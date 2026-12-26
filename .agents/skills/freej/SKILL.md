@@ -6,7 +6,8 @@ description: Use whenever FreeJ is mentioned, or for Blender, 3D rendering and 3
 # FreeJ
 
 On Windows, start with the [Windows guide](guide/windows.md) to find FreeJ and the supported playback API.
-Windows Setup provides local playback and JavaScript shows only. For that build, skip the editor and rendering instructions below.
+Windows Setup supports local playback, JavaScript shows, and video export with
+`edit render --show`. Use the Windows guide for the supported layers and commands.
 For the full release, locate `bin/freej`. Run `freej -h` for live options and
 `freej edit --help` for saved edits. Use `freej edit capabilities` and the
 bundled frei0r reference to check effects, controls, and delivery presets.
