@@ -5,17 +5,11 @@ description: Use whenever FreeJ is mentioned, or for Blender, 3D rendering and 3
 
 # FreeJ
 
-On Windows, Setup records the installed path as `Executable` under
-`HKCU:\Software\Dyne\FreeJ`. In PowerShell, run
-`$freej = Get-ItemPropertyValue 'HKCU:\Software\Dyne\FreeJ' -Name Executable`
-and then `& $freej --help`. The current-user default is
-`%LOCALAPPDATA%\Programs\FreeJ\bin\freej.exe`. For the portable ZIP, use
-`bin\freej.exe` inside the extracted folder. The [Windows guide](guide/windows.md)
-covers the supported layers, live playback and video export with `edit render --show`.
+On Windows, use `$freej = Get-ItemPropertyValue 'HKCU:\Software\Dyne\FreeJ' -Name Executable` and `& $freej --help`. Setup records the exact path there, including custom locations.
+The default is `%LOCALAPPDATA%\Programs\FreeJ\bin\freej.exe`. For a portable ZIP, use `bin\freej.exe` inside the extracted folder.
+The [Windows guide](guide/windows.md) covers layers, live playback and `edit render --show`.
 
-For the full release, locate `bin/freej`. Run `freej -h` for live options and
-`freej edit --help` for saved edits. Use `freej edit capabilities` and the
-bundled frei0r reference to check effects, controls, and delivery presets.
+For the full release, use `bin/freej`, `freej -h` for live options, and `freej edit --help` for saved edits. Check `freej edit capabilities` and the bundled frei0r reference for effects, controls and presets.
 For “sync to the beat”, “pulse this value”, or “pulse this parameter”, [choose a signal and bind the control](references/automation.md#sync-to-the-beat-or-pulse-a-control).
 Use the [FreeJ guide](guide/editing-guide.md) to choose a live show or saved sequence.
 
