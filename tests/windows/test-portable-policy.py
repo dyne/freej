@@ -29,6 +29,36 @@ producer = load_script('stage-portable-ci')
 
 
 class ArchivePolicy(unittest.TestCase):
+    def test_windows_skill_is_self_contained_without_checkout_symlinks(self):
+        with tempfile.TemporaryDirectory(prefix='freej-skill-') as temp:
+            root = Path(temp)
+            source = root / 'source'
+            skill = source / '.agents/skills/freej'
+            shutil.copytree(REPO / '.agents/skills/freej', skill,
+                            ignore=shutil.ignore_patterns('guide', '__pycache__'))
+            # Windows Git may materialize the tracked guide link as plain text.
+            (skill / 'guide').write_text('../../../doc')
+            (skill / 'scripts/__pycache__').mkdir()
+            (skill / 'scripts/__pycache__/local.py').touch()
+            shutil.copytree(REPO / 'doc/editor-demo/keynote', source / 'doc/editor-demo/keynote')
+            for page in (REPO / 'doc').glob('*.md'):
+                shutil.copyfile(page, source / 'doc' / page.name)
+            (source / 'CMakeLists.txt').write_text(
+                'cmake_minimum_required(VERSION 3.20)\nproject(skill NONE)\n'
+                'set(freej_skill "share/doc/freej/skills/freej")\n'
+                f'include("{(REPO / "cmake/InstallSkill.cmake").as_posix()}")\n', encoding='utf-8')
+            build = root / 'build'
+            stage = root / 'stage é 日本'
+            subprocess.run(['cmake', '-S', source, '-B', build], check=True, stdout=subprocess.PIPE)
+            subprocess.run(['cmake', '--install', build, '--prefix', stage], check=True, stdout=subprocess.PIPE)
+            installed = stage / 'share/doc/freej/skills/freej'
+            for path in skill.rglob('*'):
+                if path.is_file() and path.name != 'guide' and '__pycache__' not in path.parts:
+                    self.assertEqual((installed / path.relative_to(skill)).read_bytes(), path.read_bytes())
+            for name in ('windows.md', 'editing-guide.md', 'editor-demo/keynote/project.json'):
+                self.assertEqual((installed / 'guide' / name).read_bytes(), (REPO / 'doc' / name).read_bytes())
+            self.assertFalse(any(p.is_symlink() or p.name == '__pycache__' for p in installed.rglob('*')))
+
     def test_configured_install_preserves_native_paths_and_runtime_prefix(self):
         with tempfile.TemporaryDirectory(prefix='freej-cmake-') as temp:
             root = Path(temp)

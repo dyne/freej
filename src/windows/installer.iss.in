@@ -30,3 +30,99 @@ SolidCompression=yes
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Use a real directory even on machines where creating symlinks requires elevation.
+Source: "{#StageDir}\share\doc\freej\skills\freej\*"; DestDir: "{%USERPROFILE}\.agents\skills\freej"; Flags: ignoreversion recursesubdirs uninsneveruninstall
+
+[Registry]
+Root: HKCU; Subkey: "Software\Dyne\FreeJ"; ValueType: string; ValueName: "Executable"; ValueData: "{app}\@CMAKE_INSTALL_BINDIR@\freej.exe"; Flags: uninsdeletevalue uninsdeletekeyifempty
+
+[Code]
+function IsReparsePoint(Path: String): Boolean;
+var
+  Entry: TFindRec;
+begin
+  Result := FindFirst(Path, Entry);
+  if Result then begin
+    Result := (Entry.Attributes and $400) <> 0;
+    FindClose(Entry);
+  end;
+end;
+
+function SkillPath: String;
+var
+  Root: String;
+begin
+  Result := '';
+  Root := GetEnv('USERPROFILE');
+  if (Root = '') or not DirExists(Root) then Exit;
+  Root := AddBackslash(Root) + '.agents';
+  if IsReparsePoint(Root) or IsReparsePoint(Root + '\skills') or
+     IsReparsePoint(Root + '\skills\freej') then Exit;
+  Result := Root + '\skills\freej';
+end;
+
+function OwnsSkill: Boolean;
+var
+  Binary: String;
+begin
+  Result := RegQueryStringValue(HKCU, 'Software\Dyne\FreeJ', 'Executable', Binary) and
+    (CompareText(Binary, ExpandConstant('{app}\@CMAKE_INSTALL_BINDIR@\freej.exe')) = 0);
+end;
+
+// Compare against the previous installation before upgrading. At uninstall,
+// remove only identical files, leaving edits, additions and other skills alone.
+function CheckSkill(Home, Packaged: String; Removing: Boolean): Boolean;
+var
+  Entry: TFindRec;
+  Target, Source: String;
+begin
+  Result := True;
+  if FindFirst(Home + '\*', Entry) then begin
+    try
+      repeat
+        if (Entry.Name <> '.') and (Entry.Name <> '..') then begin
+          Target := Home + '\' + Entry.Name;
+          Source := Packaged + '\' + Entry.Name;
+          if (Entry.Attributes and $400) <> 0 then
+            Result := False
+          else if (Entry.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then begin
+            if not DirExists(Source) or not CheckSkill(Target, Source, Removing) then
+              Result := False;
+          end else if not FileExists(Source) then
+            Result := False
+          else if GetSHA256OfFile(Target) <> GetSHA256OfFile(Source) then
+            Result := False
+          else if Removing then
+            DeleteFile(Target);
+        end;
+      until not FindNext(Entry);
+    finally
+      FindClose(Entry);
+    end;
+  end;
+  if Removing then RemoveDir(Home);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Home: String;
+begin
+  Result := '';
+  Home := SkillPath;
+  if Home = '' then
+    Result := 'FreeJ needs a user profile with a regular .agents\skills directory.'
+  else if FileExists(Home) or (DirExists(Home) and
+      (not OwnsSkill or not CheckSkill(Home, ExpandConstant('{app}\share\doc\freej\skills\freej'), False))) then
+    Result := 'Move the existing or modified FreeJ skill aside before installing: ' + Home;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Home: String;
+begin
+  if CurUninstallStep = usUninstall then begin
+    Home := SkillPath;
+    if (Home <> '') and OwnsSkill then
+      CheckSkill(Home, ExpandConstant('{app}\share\doc\freej\skills\freej'), True);
+  end;
+end;

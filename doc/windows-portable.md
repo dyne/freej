@@ -9,6 +9,16 @@ Python, FFmpeg executable or plugin directory is needed to play local inputs.
 under this documentation directory records DLL imports, package versions,
 licenses, static engine identities, patches and plugin inventory.
 
+Setup also installs the FreeJ agent skill by default. Its entry point is
+`%USERPROFILE%\.agents\skills\freej\SKILL.md`. Refresh your agent's skill
+list or start a new session. The [Windows guide](windows.md) shows how the
+agent can locate `freej.exe` without changing PATH.
+
+Setup updates an unmodified skill in place. Move a manually installed or
+customized `freej` directory aside before installing again. Uninstall keeps
+edited and added files. Extracting the ZIP leaves your profile untouched.
+Its copy of the skill is under `share\doc\freej\skills\freej`.
+
 Run these PowerShell commands from your media directory, adjusting the package
 path. Paths with spaces and Unicode are supported:
 

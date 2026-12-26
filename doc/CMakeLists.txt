@@ -66,17 +66,7 @@ if(Perl_FOUND AND html_template_status STREQUAL "0")
 endif()
 
 set(freej_skill "${CMAKE_INSTALL_DOCDIR}/skills/freej")
-install(DIRECTORY "${PROJECT_SOURCE_DIR}/.agents/skills/freej"
-    DESTINATION "${CMAKE_INSTALL_DOCDIR}/skills"
-    FILES_MATCHING PATTERN "*.md" PATTERN "*.py" PATTERN "*.js"
-    PATTERN "*.json" PATTERN "*.yaml"
-    PATTERN "clicks.wav" PATTERN "colors.mkv"
-    PATTERN "__pycache__" EXCLUDE PATTERN "guide" EXCLUDE)
-install(FILES editor.md editing-guide.md scripting-picture.md scripting-recipes.md
-    blender-export.md blender-javascript.md gpu-benchmarks.md
-    DESTINATION "${freej_skill}/guide")
-install(DIRECTORY editor-demo/keynote DESTINATION "${freej_skill}/guide/editor-demo"
-    FILES_MATCHING PATTERN "*.json")
+include("${PROJECT_SOURCE_DIR}/cmake/InstallSkill.cmake")
 
 # Generate from the exact executable, including rejected embedded descriptors.
 # Running during install also supports production builds of only target freej.

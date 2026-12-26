@@ -5,7 +5,9 @@ description: Use whenever FreeJ is mentioned, or for Blender, 3D rendering and 3
 
 # FreeJ
 
-Locate `bin/freej` in the user's release. Run `freej -h` for live options and
+On Windows, start with the [Windows guide](guide/windows.md) to find FreeJ and the supported playback API.
+Windows Setup provides local playback and JavaScript shows only. For that build, skip the editor and rendering instructions below.
+For the full release, locate `bin/freej`. Run `freej -h` for live options and
 `freej edit --help` for saved edits. Use `freej edit capabilities` and the
 bundled frei0r reference to check effects, controls, and delivery presets.
 For “sync to the beat”, “pulse this value”, or “pulse this parameter”, [choose a signal and bind the control](references/automation.md#sync-to-the-beat-or-pulse-a-control).
