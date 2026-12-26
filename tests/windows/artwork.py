@@ -60,7 +60,7 @@ quit();
 """
 
 
-def check_window(executable, work, env, show):
+def check_window(executable, work, env, show, expected):
     import ctypes
     from ctypes import wintypes
 
@@ -75,7 +75,7 @@ def check_window(executable, work, env, show):
     script.write_text(show.replace("quit();", "run(); run(3); quit();"), encoding="utf-8")
     capture = work / "desktop.rgba"
     desktop_env = dict(env, SDL_VIDEO_DRIVER="windows", FREEJ_SHOW_CAPTURE=str(capture))
-    with subprocess.Popen([executable, str(script)], cwd=work, env=desktop_env,
+    with subprocess.Popen([executable, "-j", str(script)], cwd=work, env=desktop_env,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         visible = False
 
@@ -102,7 +102,8 @@ def check_window(executable, work, env, show):
             if process.poll() is None:
                 process.kill()
         assert process.returncode == 0 and visible and capture.is_file(), (visible, stderr)
-    print("Win32 reported a visible FreeJ window and SDL recorded composed pixels after presentation.")
+        assert capture.read_bytes().startswith(expected), "Visible Win32 window presented unexpected frames"
+    print("Win32 reported a visible FreeJ window and SDL presented the expected composed frames.")
 
 
 def main():
@@ -158,7 +159,7 @@ def main():
         assert capture.read_bytes() == rgba
 
         if args.desktop:
-            check_window(executable, work, env, live)
+            check_window(executable, work, env, live, rgba)
 
         if args.svg:
             shutil.copyfile(args.repo / "doc/editor-demo/svg/bolt-washer.js", work / "bolt-washer.js")
