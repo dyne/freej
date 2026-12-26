@@ -18,7 +18,7 @@ struct ResourcePool::Slot {
   SDL_GPUCommandBuffer *command=nullptr;
   SDL_GPUFence *fence=nullptr;
   bool completed=false,released=false,cancel_requested=false;
-  bool download_queued=false;
+  bool download_queued=false,history=false;
   unsigned pins=0;
   std::vector<FrameToken> parents;
   std::vector<UploadResult> sources;
@@ -174,7 +174,21 @@ bool ResourcePool::available(std::uint64_t output) {
   for(const auto &slot:it->second->slots)if(slot.state==Slot::idle)return true;
   return false;
 }
-FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned height,bool download,const std::vector<FrozenDraw> &sources,bool scratch,unsigned slots) {
+std::uint64_t ResourcePool::history_reserve(std::uint64_t output,std::uint64_t pending,const Slot *reading) const {
+  // A lone canvas can reclaim its own completed sources and previous target.
+  // With siblings, allow even a busy output to keep every pin. Each history
+  // target needs room for a download unless it already owns one or can trade
+  // its private scratch. Count reservations only, never allocate on display.
+  bool shared=false;
+  for(const auto &[id,entry]:outputs_)for(const auto &slot:entry->slots) {
+    if(!slot.target)continue;
+    if(id!=output)shared=true;
+    if(&slot!=reading && slot.history && slot.state!=Slot::idle && !slot.released && !slot.scratch && !slot.download)
+      pending+=std::uint64_t(slot.width)*slot.height*4;
+  }
+  return shared?pending:0;
+}
+FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned height,bool download,const std::vector<FrozenDraw> &sources,bool scratch,unsigned slots,Target kind) {
   if (!DeviceOwner::is_native_thread() || lost_ || !alive_()) return {{},"owner-unavailable"};
   if (encoding_) return {{},"encode-reentry"};
   if(slots<2 || slots>512)return {{},"slot-limit"};
@@ -211,7 +225,10 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
   if (std::string(estimate.reason)=="source-limit") { uploads_.evict_idle(sources);estimate=uploads_.estimate(sources); }
   if (std::string(estimate.reason)!="none") return {{},estimate.reason};
   const auto bytes=std::uint64_t(width)*height*4;
-  const auto output_bytes=(slot->target ? 0:bytes)+(download && !slot->download ? bytes:0)+(scratch && !slot->scratch ? bytes:0);
+  const bool history=kind==Target::history;
+  if(history && bytes>stats_.limit/2)return {{},"byte-budget"};
+  const auto reserve=history_reserve(output,history && !download && !scratch && !slot->scratch?bytes:0);
+  const auto output_bytes=(slot->target ? 0:bytes)+(download && !slot->download ? bytes:0)+(scratch && !slot->scratch ? bytes:0)+reserve;
   if (estimate.bytes>std::numeric_limits<std::uint64_t>::max()-output_bytes) return {{},"size-overflow"};
   if (!fits(stats_,estimate.bytes+output_bytes)) {
     uploads_.evict_idle(sources);
@@ -252,7 +269,7 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
   }
   slot->sources=std::move(images);slot->state=Slot::recording;
   slot->released=slot->completed=slot->cancel_requested=false;slot->serial=++serial_;
-  slot->download_queued=false;
+  slot->download_queued=false;slot->history=history;
   ++stats_.inflight;if (stats_.inflight>stats_.peak_inflight) stats_.peak_inflight=stats_.inflight;
   rollback.active=false;return {{epoch_,output,slot->serial},"none"};
 }
@@ -358,7 +375,11 @@ void ResourcePool::trim_graph(std::uint64_t output,unsigned reusable) {
 }
 bool ResourcePool::graph_upload_budget(std::uint64_t bytes,unsigned additions) {
   if(!DeviceOwner::is_native_thread() || lost_ || encoding_ || !alive_())return false;
-  poll();if(fits(stats_,bytes) && uploads_.capacity(additions))return true;
+  poll();
+  const auto reserve=history_reserve(0,0);
+  if(reserve>stats_.limit || bytes>stats_.limit-reserve)return false;
+  bytes+=reserve;
+  if(fits(stats_,bytes) && uploads_.capacity(additions))return true;
   uploads_.evict_idle();return fits(stats_,bytes) && uploads_.capacity(additions);
 }
 bool ResourcePool::release(FrameToken token) {
@@ -474,11 +495,12 @@ bool ResourcePool::materialize(FrameToken token,std::vector<unsigned char> &byte
   const auto count=std::uint64_t(slot->width)*slot->height*4;
   if(!slot->download_queued) {
     if(!slot->download) {
-      if(!fits(stats_,count)) {
-        // Explicit CPU transition may wait. After completion the retained
-        // target still matters, but its scratch is no longer an input to any
-        // command. Reclaim it before allocating a
-        // readback, so a full history pool cannot strand dependent CPU work.
+      // Spend only this slot's reservation. Free bytes may belong to a
+      // sibling that cannot exchange scratch for its own download.
+      const auto required=count+history_reserve(token.output,0,slot);
+      if(!fits(stats_,required)) {
+        // Explicit CPU transition may wait. The completed target must
+        // survive readback, but its scratch and inputs are no longer in use.
 #ifdef FREEJ_GPU_TESTING
         if(fail_wait_){abandon();lost_callback_();return false;}
 #endif
@@ -487,10 +509,20 @@ bool ResourcePool::materialize(FrameToken token,std::vector<unsigned char> &byte
         if(hold_)return false;
 #endif
         slot->completed=true;poll();
-        if(!fits(stats_,count) && slot->scratch) {
+        if(!fits(stats_,required) && slot->scratch) {
           SDL_ReleaseGPUTexture(device_,slot->scratch);slot->scratch=nullptr;released(stats_,count);
         }
-        if(!fits(stats_,count))return false;
+        if(!fits(stats_,required)) {
+          // Opaque copies have no scratch. Drop this submission's source
+          // pins only after its fence. Other consumers and upload fences
+          // still protect shared entries from eviction.
+          slot->sources.clear();
+          uploads_.evict_idle();
+        }
+        // A no-clear copy may have filled the ring. Its previous target
+        // becomes idle only after the consuming fence above has signalled.
+        if(!fits(stats_,required))trim_graph(token.output,0);
+        if(!fits(stats_,required))return false;
       }
       const SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,Uint32(count),0};
       if(allowed_allocation())slot->download=SDL_CreateGPUTransferBuffer(device_,&info);

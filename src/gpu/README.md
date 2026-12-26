@@ -422,9 +422,18 @@ upload and readback payloads remain in the shared device ledger.
 Unsupported frames select CPU before drawing. `cpu_base` provides the prior
 canvas once per revision, or a transparent base when clear/resize/Picture
 departure discards history. Explicit CPU materialization may wait without a
-list/layer/JS/audio/surface lock held. Under pressure it settles the retained
-frame and exchanges its now-unused scratch allocation for an equally sized
-download buffer; it never exceeds the byte bound. A retained CPU snapshot is
+list/layer/JS/audio/surface lock held. History admission rejects a canvas if
+its target and a single download alone would exceed the pool limit. Under
+pressure, materialization waits for the retained frame's fence and reclaims
+unused scratch, idle uploads and idle target slots on that output as needed.
+The committed target and inputs still in use stay pinned. When another output
+uses the pool, admission leaves room for each retained or pending canvas to
+download independently. Materialization preserves the other canvases'
+reservations in any read order. A canvas with its own scratch can exchange
+that allocation for the download after its fence signals. This accounting schedules
+no transfers. A clear or resize observed before drawing can switch just that
+window to CPU on queue or byte pressure, including in forced mode.
+A retained CPU snapshot is
 at most 64 MiB with checked dimensions. `commit_cpu` accepts an owned complete
 CPU result. The next GPU frame uploads that snapshot and continues no-clear.
 Validation uses explicit `capture`; display-only submissions queue no download.

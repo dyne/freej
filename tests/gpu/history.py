@@ -30,8 +30,10 @@ def run(mode):
     if result.returncode==77 and not forced:sys.exit(77)
     if result.returncode:raise RuntimeError(f'exit {result.returncode}: {target}/driver.log')
     r=json.loads((target/'results.json').read_text())
-    if r['controls']!=8 or r['pressure']!={'limit':16,'peakBytes':16,'downloadBytes':4,'finalBytes':0}:
+    if r['controls']!=13 or r['pressure']!={'limit':16,'peakBytes':16,'downloadBytes':4,'finalBytes':0}:
         raise RuntimeError(('ownership/pressure coverage',r.get('controls'),r.get('pressure')))
+    if r['sdlPressure']!={'limit':12,'peakBytes':12,'downloadBytes':4,'finalBytes':0}:
+        raise RuntimeError(('SDL pressure coverage',r.get('sdlPressure')))
     if r['mode']!=mode or r['device']['driver']!='vulkan' or r['elapsedNs']<=0:raise RuntimeError('runtime observation')
     if mode!='clear':
         if (r['productions'],r['gpuCommits'],r['cpuCommits'],r['resets'],len(r['warnings']))!=(28,19,3,1,1):

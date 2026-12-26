@@ -161,6 +161,36 @@ void run(const std::filesystem::path &dest,const char *font_path,int scale,bool 
   std::ofstream release(dest/"lifecycle.json");release<<Json(lifecycle).dump()<<'\n';
   b.close();a.close();TTF_Quit();
 }
+void forced_pressure(){
+  enable_live();
+  {
+    SdlScreen large,small;
+    require(large.init(3840,2160,32)&&small.init(1280,720,32),"pressure windows");
+    for(unsigned tick=1;tick<=4;++tick){
+      for(auto *screen:{&large,&small}){
+        screen->blit_layers();screen->show();
+        const auto stats=live_stats(*screen);
+        require(stats.presents==tick && stats.fatal.empty() && !stats.costs.warnings && !stats.costs.resets,
+          "shared pressure lost a presentation or history");
+      }
+      // Isolate byte pressure from latency on machines with slow presentation.
+      live_resources_for_test(large,true);
+    }
+    require(!live_stats(large).cpu_device && live_stats(small).cpu_device,"late sibling pressure stays local");
+    require(!live_resources_for_test(large,false).downloads,"display-only pressure downloaded history");
+  }
+  {
+    SdlScreen wide;require(wide.init(4096,2160,32),"oversized observation window");
+    wide.clear();
+    auto *pixels=static_cast<std::uint32_t*>(wide.get_surface());
+    require(pixels && !pixels[0] && !pixels[4096*2160-1],"oversized clear observation");
+    pixels[0]=0xff368925;
+    wide.blit_layers();wide.show();
+    auto stats=live_stats(wide);
+    require(stats.cpu_device && stats.presents==1 && stats.fatal.empty() && !stats.costs.warnings &&
+      static_cast<std::uint32_t*>(wide.get_surface())[0]==0xff368925,"forced observation pressure lost CPU pixels");
+  }
+}
 void consumer_pressure(const std::filesystem::path &dest){
   Context context;context.clear_all=false;context.poll_events=false;
   auto *text=SDL_CreateSurface(1,1,SDL_PIXELFORMAT_ARGB8888);require(text,"consumer fixture");
@@ -188,5 +218,6 @@ int main(int argc,char **argv)try{
   const bool bridge=std::string(argv[3])!="no-bridge";
   for(int scale:{100,150}){auto path=dest/std::to_string(scale);std::filesystem::create_directories(path);run(path,argv[2],scale,bridge);}
   consumer_pressure(dest);
+  forced_pressure();
   std::cout<<"gpu-output-isolation: real two-output ticks, input/audio, held completions and window/device isolation passed\n";return 0;
 }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
