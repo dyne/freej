@@ -1,9 +1,14 @@
 #include "lunasvg_layer_js.h"
+#ifdef FREEJ_WINDOWS_SHOW_HOST
+#include "windows/artwork.h"
+#include "windows/show_host.h"
+#else
 #include "lunasvg_layer.h"
-
-#include <callbacks_js.h>
 #include <factory.h>
 #include <jsparser.h>
+#endif
+
+#include <callbacks_js.h>
 #include <js/GCAPI.h>
 #include <js/PropertyDescriptor.h>
 #include <js/experimental/TypedData.h>
@@ -20,6 +25,23 @@
 namespace {
 
 using Document = freej::SvgDocument;
+#ifdef FREEJ_WINDOWS_SHOW_HOST
+using SvgLayer = freej_windows::SvgArtwork;
+
+SvgLayer *native_svg(JSContext *cx, JSObject *object) {
+    auto *layer = static_cast<freej_windows::ShowLayer *>(js_private(object));
+    return layer ? &freej_windows::show_owner(cx).svg(layer) : nullptr;
+}
+
+JSObject *part_prototype(JSContext *cx, bool text) { return freej_windows::svg_node_prototype(cx, text); }
+Document::Target layer_target(const SvgLayer &layer) { return layer.target; }
+#else
+using SvgLayer = LunaSvgLayer;
+
+SvgLayer *native_svg(JSContext *, JSObject *object) { return static_cast<SvgLayer *>(js_private(object)); }
+JSObject *part_prototype(JSContext *cx, bool text) { return js_execution(cx)->svg_node_prototype(text); }
+Document::Target layer_target(const SvgLayer &layer) { return {layer.geo.w, layer.geo.h, Document::Fit::Contain}; }
+#endif
 
 enum LayerSlot { NativeLayer, NodeCache, CacheGenerationLow, CacheGenerationHigh, LayerSlots };
 enum NodeSlot { Owner, PartIndex, NodeGenerationLow, NodeGenerationHigh, NodeSlots };
@@ -88,7 +110,7 @@ bool wrap_part(JSContext *cx, JS::HandleObject layer, SelectedPart part, JS::Mut
     if (value.isObject())
         return true;
 
-    JS::RootedObject prototype(cx, js_execution(cx)->svg_node_prototype(part.text));
+    JS::RootedObject prototype(cx, part_prototype(cx, part.text));
     JS::RootedObject node(cx, JS_NewObjectWithGivenProto(cx, &svg_node_class, prototype));
     if (!node)
         return false;
@@ -125,7 +147,7 @@ bool with_node(JSContext *cx, JS::HandleValue receiver, JS::MutableHandleObject 
     owner.set(&JS::GetReservedSlot(node, Owner).toObject());
     const auto handle = Document::Handle{get_generation(node, NodeGenerationLow, NodeGenerationHigh),
         static_cast<std::uint32_t>(JS::GetReservedSlot(node, PartIndex).toNumber())};
-    auto *layer = static_cast<LunaSvgLayer *>(js_private(owner));
+    auto *layer = native_svg(cx, owner);
     bool valid = false;
     if (layer) {
         layer->with_svg_document([&](Document &document) {
@@ -586,7 +608,8 @@ bool node_property(JSContext *cx, unsigned argc, JS::Value *frame) {
 }
 
 JSP(svg_root) {
-    GET_LAYER(LunaSvgLayer);
+    auto *lay = native_svg(cx, obj);
+    if (!lay) JS_ERROR("expected a live SVG layer");
     SelectedPart root;
     lay->with_svg_document([&](Document &document) { root = selected_part(document, document.root()); });
     return wrap_part(cx, obj, root, vp);
@@ -596,7 +619,8 @@ enum class Lookup { Id, First, All };
 
 template<Lookup lookup>
 JS(svg_lookup) {
-    GET_LAYER(LunaSvgLayer);
+    auto *lay = native_svg(cx, obj);
+    if (!lay) JS_ERROR("expected a live SVG layer");
     JS_CHECK_ARGC(1);
     std::string key;
     if (!js_get_string(cx, argv[0], key))
@@ -629,7 +653,8 @@ JS(svg_lookup) {
 
 template<bool file>
 JS(svg_load) {
-    GET_LAYER(LunaSvgLayer);
+    auto *lay = native_svg(cx, obj);
+    if (!lay) JS_ERROR("expected a live SVG layer");
     JS_CHECK_ARGC(1);
     std::string source;
     if (!js_get_string(cx, argv[0], source))
@@ -646,14 +671,16 @@ JS(svg_load) {
 }
 
 JS(svg_close) {
-    GET_LAYER(LunaSvgLayer);
+    auto *lay = native_svg(cx, obj);
+    if (!lay) JS_ERROR("expected a live SVG layer");
     lay->close();
     JS::SetReservedSlot(obj, NodeCache, JS::UndefinedValue());
     return true;
 }
 
 JS(svg_stylesheet) {
-    GET_LAYER(LunaSvgLayer);
+    auto *lay = native_svg(cx, obj);
+    if (!lay) JS_ERROR("expected a live SVG layer");
     JS_CHECK_ARGC(1);
     std::string css;
     if (!js_get_string(cx, argv[0], css))
@@ -670,7 +697,8 @@ enum class Pick { Viewport, Pixels, Convert };
 
 template<Pick operation>
 JS(svg_pick) {
-    GET_LAYER(LunaSvgLayer);
+    auto *lay = native_svg(cx, obj);
+    if (!lay) JS_ERROR("expected a live SVG layer");
     JS_CHECK_ARGC(2);
     float x, y;
     if (!read_float(cx, argv[0], x) || !read_float(cx, argv[1], y))
@@ -681,7 +709,7 @@ JS(svg_pick) {
         if constexpr (operation == Pick::Viewport) {
             hit = selected_part(document, document.hitTest(x, y));
         } else {
-            const Document::Target target{lay->geo.w, lay->geo.h, Document::Fit::Contain};
+            const auto target = layer_target(*lay);
             if constexpr (operation == Pick::Pixels)
                 hit = selected_part(document, document.hitTestPixels(x, y, target));
             else
@@ -699,11 +727,19 @@ JS(svg_pick) {
 template<bool explicit_backend>
 JS(svg_construct) {
     return report_allocation_failure(cx, [&] {
-        if (!js_get_owner(cx))
-            return false;
         JS_CHECK_ARGC(2);
         int width, height;
         if (!read_dimension(cx, argv[0], width) || !read_dimension(cx, argv[1], height))
+            return false;
+#ifdef FREEJ_WINDOWS_SHOW_HOST
+        return freej_windows::script_call(cx, [&] {
+            auto *layer = freej_windows::show_owner(cx).create(freej_windows::Artwork::svg, width, height);
+            js_set_private(obj, layer);
+            freej_windows::root_object(cx, obj);
+            return true;
+        });
+#else
+        if (!js_get_owner(cx))
             return false;
         std::unique_ptr<Layer> layer(explicit_backend ? Factory<Layer>::new_instance("SVGLayer", "lunasvg")
                                                     : Factory<Layer>::new_instance("SVGLayer"));
@@ -713,6 +749,7 @@ JS(svg_construct) {
         svg->jsclass = &svg_layer_class;
         js_set_private(obj, svg);
         return js_own_layer(cx, obj, layer.release());
+#endif
     });
 }
 

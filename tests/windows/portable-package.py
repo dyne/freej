@@ -90,6 +90,11 @@ def stage(a):
     examples = root / 'share/freej'
     examples.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(a.repo / 'tests/windows/show.js', examples / 'show.js')
+    if (docs / 'lunasvg' / 'LunaSVG-LICENSE').is_file():
+        svg = examples / 'svg'
+        svg.mkdir(exist_ok=True)
+        for source in ['doc/editor-demo/svg/bolt-washer.js', 'website/live/examples/bolt-washer.svg']:
+            shutil.copyfile(a.repo / source, svg / Path(source).name)
     provenance = docs / 'provenance'
     provenance.mkdir(exist_ok=True)
     for filename in ['manifest.json', 'plugins.json', 'omissions.json', 'provenance.json']:

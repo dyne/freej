@@ -1,5 +1,6 @@
 #pragma once
 #include "../show_contract.h"
+#include "show_export.h"
 #include <functional>
 #include <exception>
 #include <memory>
@@ -11,16 +12,29 @@ struct ShowCancelled : std::exception {
   const char *what() const noexcept override { return "show cancelled by window close"; }
 };
 struct ShowLayer;
+class Drawing;
+class SvgArtwork;
+enum class Artwork { geometry, vector, text, generator, svg };
 class ShowHost {
 public:
   ShowHost();
   ~ShowHost();
   ShowHost(const ShowHost &)=delete;
-  int execute(const std::string &file);
+  int execute(const std::string &file, const ShowExport *output = nullptr);
   ShowLayer *load(bool image,const std::string &file);
+  ShowLayer *create(Artwork, int width, int height, const std::string &registration = {});
+  Drawing &drawing(ShowLayer *);
+#ifdef WITH_LUNASVG
+  SvgArtwork &svg(ShowLayer *);
+#endif
+  std::shared_ptr<FilterInstance> generator(ShowLayer *);
+  void set_fps(double);
+  void set_clear(bool);
   void attach(ShowLayer *);
   void start(ShowLayer *,bool active=true);
   int dimension(ShowLayer *,bool height);
+  int canvas_dimension(bool height);
+  void move(ShowLayer *, int x, int y);
   void place(ShowLayer *,const freej_show::Placement &);
   void blit(ShowLayer *,const std::string &);
   void add_filter(ShowLayer *,const std::shared_ptr<FilterInstance> &);
@@ -33,13 +47,16 @@ private:
   struct State;
   std::unique_ptr<State> state_;
 };
-int show(const std::string &file);
+int show(const std::string &file, const ShowExport *output = nullptr);
 // JS runs on one worker. SDL and native mutations are marshalled to the main
 // event thread, which continues receiving close events during busy JavaScript.
 int evaluate_show(ShowHost &,const std::string &file);
 ShowHost &show_owner(JSContext *);
 bool register_context(JSContext *,JS::HandleObject);
 bool register_layers(JSContext *,JS::HandleObject);
+bool register_artwork(JSContext *, JS::HandleObject, JS::HandleObject);
+JSObject *svg_node_prototype(JSContext *, bool);
+bool register_show_svg(JSContext *, JS::HandleObject, JS::HandleObject);
 bool register_filters(JSContext *,JS::HandleObject);
 void root_object(JSContext *,JS::HandleObject);
 void root_filter(JSContext *,JS::HandleObject,std::shared_ptr<FilterInstance>);

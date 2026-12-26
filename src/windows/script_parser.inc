@@ -1,4 +1,8 @@
 #include "show_host.h"
+#include <callbacks_js.h>
+#ifdef WITH_LUNASVG
+#include "../lunasvg_layer_js.h"
+#endif
 #include <js/CompilationAndEvaluation.h>
 #include <js/CompileOptions.h>
 #include <js/ErrorReport.h>
@@ -14,12 +18,29 @@
 #include <iostream>
 #include <vector>
 
+const JSClassOps freej_wrapper_ops = {};
+
+void *js_get_native(JSContext *, JS::Value value, const JSClass *type) {
+  if (!value.isObject() || JS::GetClass(&value.toObject()) != type) return nullptr;
+  return js_private(&value.toObject());
+}
+JSObject *js_new_wrapper(JSContext *cx, const JSClass *type) {
+  JS::RootedObject global(cx, JS::CurrentGlobalOrNull(cx));
+  JS::RootedValue constructor(cx), prototype(cx);
+  if (!JS_GetProperty(cx, global, type->name, &constructor) || !constructor.isObject()) return nullptr;
+  JS::RootedObject ctor(cx, &constructor.toObject());
+  if (!JS_GetProperty(cx, ctor, "prototype", &prototype) || !prototype.isObject()) return nullptr;
+  JS::RootedObject proto(cx, &prototype.toObject());
+  return JS_NewObjectWithGivenProto(cx, type, proto);
+}
+
 namespace freej_windows {
 namespace {
 struct Execution {
   ShowHost &host;
   std::vector<std::unique_ptr<JS::PersistentRootedObject>> roots;
   std::vector<std::shared_ptr<FilterInstance>> filters;
+  JS::PersistentRootedObject svg_node, svg_text;
 };
 thread_local Execution *active_execution=nullptr;
 const JSClass global_class={"FreeJ",JSCLASS_GLOBAL_FLAGS,&JS::DefaultGlobalClassOps};
@@ -34,13 +55,24 @@ void root_filter(JSContext *cx,JS::HandleObject object,std::shared_ptr<FilterIns
   active_execution->filters.push_back(std::move(filter));
   root_object(cx,object);
 }
-ShowLayer *layer_object(JSContext *cx,JS::Value value) {
+ShowLayer *layer_object(JSContext *cx, JS::Value value) {
   if (value.isObject()) {
-    const auto *clasp=JS::GetClass(&value.toObject());
-    if (std::string(clasp->name)=="MovieLayer" || std::string(clasp->name)=="ImageLayer")
-      return JS::GetMaybePtrFromReservedSlot<ShowLayer>(&value.toObject(),0);
+    if (auto *layer = static_cast<ShowLayer *>(js_private(&value.toObject()))) return layer;
   }
-  JS_ReportErrorASCII(cx,"expected a live MovieLayer or ImageLayer"); return nullptr;
+  JS_ReportErrorASCII(cx, "expected a live layer");
+  return nullptr;
+}
+JSObject *svg_node_prototype(JSContext *, bool text) {
+  return text ? active_execution->svg_text.get() : active_execution->svg_node.get();
+}
+bool register_show_svg(JSContext *cx, JS::HandleObject global, JS::HandleObject base) {
+#ifdef WITH_LUNASVG
+  JS::RootedObject node(cx), text(cx);
+  if (!register_svg_layer(cx, global, base, &node, &text)) return false;
+  active_execution->svg_node.init(cx, node);
+  active_execution->svg_text.init(cx, text);
+#endif
+  return true;
 }
 std::shared_ptr<FilterInstance> filter_object(JSContext *cx,JS::Value value) {
   if (value.isObject() && std::string(JS::GetClass(&value.toObject())->name)=="Filter") {

@@ -201,8 +201,8 @@ class ArchivePolicy(unittest.TestCase):
             ET.ElementTree(root).write(path)
             self.assertEqual(producer.EXPECTED_TESTS, {'mixer-portable', 'windows-libraries', 'windows-decoder',
                 'windows-engine-probe', 'windows-playback', 'windows-mix', 'windows-bundle', 'windows-show',
-                'gpu-platforms-windows', 'gpu-platforms-windows-smoke'})
-            self.assertEqual(producer.verify_suite(path)['passed'], 10)
+                'gpu-platforms-windows', 'gpu-platforms-windows-smoke', 'windows-powershell-help', 'windows-artwork'})
+            self.assertEqual(producer.verify_suite(path)['passed'], 12)
             ET.SubElement(cases[0], 'skipped')
             ET.ElementTree(root).write(path)
             with self.assertRaisesRegex(ValueError, 'failure/error/skip'):
