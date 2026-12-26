@@ -4,7 +4,9 @@
 
 Setup installs the `freej` skill in `%USERPROFILE%\.agents\skills\freej`.
 Agents that scan this directory can use it after refreshing their skills.
-Use PowerShell to find the executable even when Setup used a custom directory.
+The current-user default is `%LOCALAPPDATA%\Programs\FreeJ\bin\freej.exe`.
+Setup records the actual executable path in the current user's registry,
+including when you choose a custom directory. Read it in PowerShell.
 
 ```powershell
 $freej = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Dyne\FreeJ' -Name Executable
@@ -13,7 +15,8 @@ $freej = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Dyne\FreeJ' -Name Ex
 & $freej -j '.\show.js'
 ```
 
-For the portable ZIP, set `$freej` to the extracted `bin\freej.exe` instead.
+For the portable ZIP, set `$freej` to `bin\freej.exe` inside the extracted
+FreeJ folder, for example `C:\Apps\FreeJ\bin\freej.exe`.
 FreeJ writes help to PowerShell stdout and opens an SDL window for live
 playback. Use [JavaScript shows](#run-a-javascript-show) for composition and
 [headless rendering](#render-a-javascript-show) for video export.
