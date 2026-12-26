@@ -1,4 +1,5 @@
 #include "device_owner.h"
+#include "device_identity.h"
 #include "resources.h"
 #include "../sdl_video_thread.h"
 #include <exception>
@@ -162,7 +163,7 @@ Observation DeviceOwner::start(Mode mode) {
     observation.generation=generation_;
     state_=DeviceState::ready;
     if (stopping()) { close_native(); observation.state=ProbeState::failed; observation.stage="cancelled"; return observation; }
-    return observation;
+    return device_identity(device_,std::move(observation));
 }
 bool DeviceOwner::operate(std::uint64_t generation,const std::function<void(SDL_GPUDevice*)>& work) {
     bool admitted=false;

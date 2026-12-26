@@ -1,4 +1,5 @@
 #include "device_policy.h"
+#include "qualification.h"
 #include <stdexcept>
 #include <string_view>
 
@@ -38,6 +39,10 @@ Decision select(Mode mode, bool compiled, bool compatible, bool diagnostic,
     if (!observation.draw_verified) return {failure, "draw-unverified", false};
     if (mode == Mode::automatic && observation.adapter != Adapter::hardware)
         return {0, observation.adapter == Adapter::software ? "software-rejected" : "adapter-unknown", false};
+    if (mode == Mode::automatic) {
+        const auto qualified=decide_auto(observation);
+        return {0,qualified.reason,qualified.eligible};
+    }
     // Discovery and diagnostic readiness never enable the live compositor.
     if (!diagnostic) return {failure, "live-rendering-unavailable", true};
     return {0, observation.adapter == Adapter::software ? "software-validation" :

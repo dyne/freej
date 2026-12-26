@@ -1,7 +1,7 @@
 install(FILES freej.1 DESTINATION "${CMAKE_INSTALL_MANDIR}/man1")
 install(FILES legacy-reference.md capabilities.md native-dependencies.md native-profiles.md
     native-ci.md scripting-contracts.md scripting-picture.md scripting-recipes.md spidermonkey-port.md wasm-portability.md
-    editor.md editing-guide.md pdf-builds.md blender-javascript.md blender-export.md
+    editor.md editing-guide.md pdf-builds.md blender-javascript.md blender-export.md gpu-benchmarks.md
     DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 install(FILES editor-project.schema.json editor-example.json editor-sequence.schema.json editor-sequence-example.json
     editor-patch.schema.json editor-title.schema.json editor-control.schema.json
@@ -73,7 +73,8 @@ install(DIRECTORY "${PROJECT_SOURCE_DIR}/.agents/skills/freej"
     PATTERN "clicks.wav" PATTERN "colors.mkv"
     PATTERN "__pycache__" EXCLUDE PATTERN "guide" EXCLUDE)
 install(FILES editor.md editing-guide.md scripting-picture.md scripting-recipes.md
-    blender-export.md blender-javascript.md DESTINATION "${freej_skill}/guide")
+    blender-export.md blender-javascript.md gpu-benchmarks.md
+    DESTINATION "${freej_skill}/guide")
 install(DIRECTORY editor-demo/keynote DESTINATION "${freej_skill}/guide/editor-demo"
     FILES_MATCHING PATTERN "*.json")
 

@@ -1,4 +1,24 @@
-# Historical Linux capability ledger
+# Capability ledger
+
+## Current renderer and accelerator boundaries
+
+| Capability | Current selection and evidence | Qualification boundary |
+| --- | --- | --- |
+| CPU rendering | Default, `--gpu off`, strict static and reference exports | Preserved independent oracle; CPU-only startup creates no FreeJ GPU device. |
+| Linux SDL GPU/Vulkan | Explicit `--gpu vulkan`; installed pixel/draw/present checks | Software Vulkan is functional evidence; physical performance is unknown. |
+| Automatic GPU use | `--gpu auto` checks shipped backend/device/driver and frozen features | Shipped physical qualification data is empty; unqualified stacks stay CPU. |
+| Native Picture effects | `FREEJ_GPU_EFFECTS=ON`, eligible explicit Vulkan graph | CPU versions remain available; arbitrary frei0r callbacks still run on CPU. |
+| Video acceleration | Separate decode/recording capability paths | A compositor draw proves no codec or zero-copy capability. |
+| Blender | Separate renderer and baked playback/export controls | Ray CPU and software EGL checks establish no physical GPU benefit. |
+| Metal/Direct3D/WebGPU | Portable assets/policy fixtures, where tested | No native platform/driver support inferred from Linux or WASI checks. |
+
+See [operator commands](native-profiles.md), [measurement rules](gpu-benchmarks.md)
+and [CI coverage](native-ci.md). `--gpu-info` reports discovery, not show usage.
+Build capability, adapter discovery, scene work, media codecs and plugin
+availability are separate observations. Dynamic system libraries may retain
+their own loader dependencies even with FreeJ GPU selection off.
+
+## Historical Linux reference
 
 This ledger covers the assertion-enabled FreeJ 1.0 reference described in
 [the Linux build recipe](legacy-reference.md). The observations below were
