@@ -15,6 +15,10 @@ $fixturesPath = (Resolve-Path -LiteralPath $Fixtures).Path
 $logs = (New-Item -ItemType Directory -Path "$Work/logs" -Force).FullName
 $destination = Join-Path $Work 'Installed FreeJ é 日本 spaces'
 $silent = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+$skill = Join-Path $env:USERPROFILE '.agents/skills/freej'
+$entry = Join-Path $skill 'SKILL.md'
+$registry = 'HKCU:\Software\Dyne\FreeJ'
+$prefix = 'share/doc/freej/skills/freej/'
 
 function Invoke-SetupProcess($Executable, $Arguments) {
     $process = Start-Process -FilePath $Executable -ArgumentList $Arguments -Wait -PassThru
@@ -23,6 +27,9 @@ function Invoke-SetupProcess($Executable, $Arguments) {
 
 $digest = (Get-FileHash -LiteralPath $setupPath).Hash.ToLowerInvariant()
 if ($digest -cne $ExpectedSha256) { throw 'Downloaded Setup differs from the producer output.' }
+if ((Test-Path -LiteralPath $skill) -or (Test-Path -LiteralPath $registry)) {
+    throw 'The Setup smoke test needs a fresh profile without FreeJ.'
+}
 Invoke-SetupProcess $setupPath "/SP- $silent /DIR=`"$destination`" /LOG=`"$logs/install.log`""
 $uninstaller = @(Get-ChildItem -LiteralPath $destination -Filter 'unins*.exe')
 if ($uninstaller.Count -ne 1) { throw 'Expected exactly one registered uninstaller.' }
@@ -52,6 +59,23 @@ try {
     if ((Get-FileHash -LiteralPath $binary).Hash -ne $deliveryInfo.executable_sha256) {
         throw 'Setup installed a different executable from the full Windows CTest suite.'
     }
+    if ((Get-ItemPropertyValue -LiteralPath $registry -Name Executable) -ne $binary) {
+        throw 'Agents cannot locate the tested executable in the custom installation directory.'
+    }
+    $files = @($manifest.files.Keys | Where-Object { $_.StartsWith($prefix) })
+    foreach ($required in 'SKILL.md','guide/windows.md','guide/editor-demo/keynote/project.json',
+                          'scripts/freej_edit.py','references/scripting.md','examples/beat-sync/sequence.yaml') {
+        if ($files -cnotcontains ($prefix + $required)) { throw "Missing packaged skill file $required." }
+    }
+    if ((Get-Content -Raw -LiteralPath $entry) -cnotmatch '(?m)^name: freej\r?$') {
+        throw 'Setup did not install a discoverable freej skill.'
+    }
+    foreach ($file in $files) {
+        $copy = Join-Path $skill $file.Substring($prefix.Length)
+        if ((Get-FileHash -LiteralPath $copy).Hash -ne $manifest.files[$file]) {
+            throw "Skill copy differs from the tested ZIP for $file."
+        }
+    }
     python (Join-Path $PSScriptRoot 'portable-smoke.py') test-installed `
         --freej $binary --fixtures $fixturesPath --logs $logs
 } finally {
@@ -61,7 +85,38 @@ foreach ($file in $manifest.files.Keys) {
     if (Test-Path -LiteralPath (Join-Path $destination $file)) { throw "Uninstall left $file behind." }
 }
 if (Test-Path -LiteralPath $registration[0].PSPath) { throw 'Uninstall left the Installed Apps entry behind.' }
+if ((Test-Path -LiteralPath $skill) -or (Test-Path -LiteralPath $registry)) {
+    throw 'Uninstall left an unmodified skill or executable registration behind.'
+}
+
+# Verify repair, conflict handling and uninstall without touching other skills.
+$installArgs = "/SP- $silent /DIR=`"$destination`""
+Invoke-SetupProcess $setupPath "$installArgs /LOG=`"$logs/second-install.log`""
+try {
+    Remove-Item -LiteralPath $entry
+    Invoke-SetupProcess $setupPath "$installArgs /LOG=`"$logs/repair.log`""
+    if ((Get-FileHash -LiteralPath $entry).Hash -ne $manifest.files[$prefix + 'SKILL.md']) {
+        throw 'Reinstallation did not restore the skill.'
+    }
+    Add-Content -LiteralPath $entry -Value 'Local changes'
+    $edited = (Get-FileHash -LiteralPath $entry).Hash
+    $conflict = Start-Process -FilePath $setupPath -Wait -PassThru -ArgumentList "$installArgs /LOG=`"$logs/conflict.log`""
+    if ($conflict.ExitCode -eq 0 -or (Get-FileHash -LiteralPath $entry).Hash -ne $edited) {
+        throw 'Setup did not protect an edited skill.'
+    }
+    Set-Content -LiteralPath "$skill/local.txt" -Value 'Local notes'
+} finally {
+    Invoke-SetupProcess $uninstaller[0].FullName "$silent /LOG=`"$logs/second-uninstall.log`""
+}
+if ((Get-FileHash -LiteralPath $entry).Hash -ne $edited -or
+    (Get-Content -LiteralPath "$skill/local.txt") -ne 'Local notes' -or
+    (Test-Path -LiteralPath "$skill/guide/windows.md")) {
+    throw 'Uninstall must keep only local edits and additions.'
+}
+Remove-Item -LiteralPath $entry, "$skill/local.txt"
+[IO.Directory]::Delete($skill)
 [ordered]@{
+    skill_files = $files.Count
     sha256 = $digest
     executable_sha256 = $deliveryInfo.executable_sha256
     version = $deliveryInfo.version

@@ -35,7 +35,7 @@ cp "$repo/lib/btrack/"{LICENSE.txt,NOTICE} "$docs/btrack/"
 cp "$repo/lib/mini-yaml/LICENSE" "$docs/mini-yaml/"
 cp "$skill/SKILL.md" "$docs/skills/freej/"
 mkdir -p "$docs/skills/freej/guide"
-cp "$repo/doc/"{blender-export,blender-javascript,gpu-benchmarks}.md "$docs/skills/freej/guide/"
+cp "$repo/doc/"{blender-export,blender-javascript,gpu-benchmarks,windows}.md "$docs/skills/freej/guide/"
 cp "$skill"/scripts/*.py "$skill"/scripts/*.js "$skill"/scripts/*.json "$docs/skills/freej/scripts/"
 cp "$skill"/references/*.md "$docs/skills/freej/references/"
 cp "$skill"/examples/path-reveal.yaml "$docs/skills/freej/examples/"
@@ -88,6 +88,7 @@ freej/.agents/skills/freej/examples/path-reveal.yaml
 freej/.agents/skills/freej/guide/blender-export.md
 freej/.agents/skills/freej/guide/blender-javascript.md
 freej/.agents/skills/freej/guide/gpu-benchmarks.md
+freej/.agents/skills/freej/guide/windows.md
 freej/.agents/skills/freej/references/automation.md
 freej/.agents/skills/freej/references/choreography.md
 freej/.agents/skills/freej/references/design.md
@@ -304,6 +305,7 @@ test -f "$work/legacy-home/.agents/skills/freej/guide/editing-guide.md"
 test -f "$work/legacy-home/.agents/skills/freej/guide/scripting-picture.md"
 test -f "$work/legacy-home/.agents/skills/freej/guide/blender-export.md"
 test -f "$work/legacy-home/.agents/skills/freej/guide/blender-javascript.md"
+test -f "$work/legacy-home/.agents/skills/freej/guide/windows.md"
 test ! -L "$work/legacy-home/.agents/skills/freej"
 test ! -e "$work/legacy-home/.agents/skills/$legacy_name"
 test ! -e "$work/legacy-home/.local/share/freej/current/.agents/skills/$legacy_name"

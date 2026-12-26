@@ -15,6 +15,9 @@ set(FREEJ_WINDOWS_MOZJS_NOTICES "${FREEJ_MOZJS_STAGE}/share/${FREEJ_MOZJS_LIBRAR
 set(FREEJ_WINDOWS_FREI0R_NOTICES "${FREEJ_FREI0R_BUNDLE}/notices" CACHE PATH "Frei0r source license notices")
 configure_file("${CMAKE_CURRENT_LIST_DIR}/WindowsPortableInstall.cmake.in"
     "${PROJECT_BINARY_DIR}/WindowsPortableInstall.cmake" @ONLY)
+# Include the skill in the hashed runtime before generating the ZIP and Setup.
+set(freej_skill "share/doc/freej/skills/freej")
+include("${CMAKE_CURRENT_LIST_DIR}/InstallSkill.cmake")
 install(SCRIPT "${PROJECT_BINARY_DIR}/WindowsPortableInstall.cmake")
 
 set(FREEJ_WINDOWS_ARCHIVE_NAME "freej-${PROJECT_VERSION}-windows-x86_64")

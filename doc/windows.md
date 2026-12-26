@@ -1,5 +1,23 @@
 # Windows native playback
 
+## Find FreeJ from any project
+
+Setup installs the `freej` skill in `%USERPROFILE%\.agents\skills\freej`.
+Agents that scan this directory can use it after refreshing their skills.
+Use PowerShell to find the executable even when Setup used a custom directory.
+
+```powershell
+$freej = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Dyne\FreeJ' -Name Executable
+& $freej -h
+& $freej '.\base.mkv' '.\overlay.png'
+& $freej -j '.\show.js'
+```
+
+For the portable ZIP, set `$freej` to the extracted `bin\freej.exe` instead.
+Author local playback or a [JavaScript show](#run-a-javascript-show) using
+the Windows calls below. This executable has no `freej edit` command, Blender
+backend or export encoder. Use a full FreeJ build for those tasks.
+
 ## GPU selection boundary
 
 The supported `windows-lite` application uses the existing CPU SDL surface
