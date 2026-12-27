@@ -1,4 +1,5 @@
 #include "render.h"
+#include "sheet.h"
 
 #include "delivery.h"
 #include "layout.h"
@@ -6,6 +7,56 @@
 #include "../rgba_pixels.h"
 
 namespace freej_edit {
+
+freej_preview::Frames preview_frames(std::string_view input) {
+  try { return freej_preview::parse_frames(input); }
+  catch (const std::invalid_argument &error) { throw Error("invalid_request","/frames",error.what()); }
+}
+
+void check_sheet_path(const std::filesystem::path &output) {
+  const auto final=std::filesystem::absolute(output);
+  if (final.extension()!=".png" || !std::filesystem::is_directory(final.parent_path()) ||
+      std::filesystem::exists(std::filesystem::symlink_status(final)))
+    throw Error("invalid_request","/output","expected a new .png file in an existing directory");
+}
+
+Json publish_sheet(freej_preview::Sheet &sheet,const freej_preview::Frames &frames,
+                   const std::filesystem::path &output) {
+  auto surface=sheet.finish();
+  const auto final=std::filesystem::absolute(output);
+  Json::Object report{{"ok",true},{"command","preview"},{"output",final.string()},
+      {"width",surface->w},{"height",surface->h},{"frames",Json::Array(frames.begin(),frames.end())}};
+  save_layout({std::move(surface),{},{}},final.string());
+  return report;
+}
+
+Json preview_sheet(const Project &project,const freej_preview::Frames &frames,
+                   const std::filesystem::path &output) {
+  if (!project.sequence)
+    throw Error("unavailable_capability","/project","contact sheets require a version-2 sequence");
+  if (frames.back()>=project.output_count())
+    throw Error("invalid_request","/frames","preview frame outside the sequence");
+  const auto &layout=project.layout();
+  const auto identity=delivery_identity(project);
+  freej_preview::Sheet sheet(frames,layout.width,layout.height);
+  freej_engine::CompositionClock clock({review_picture_source(project,layout)},
+      {{unsigned(layout.width),unsigned(layout.height),{0}}});
+  // A discontinuous request resets stateful sources and replays from zero.
+  // Keep their clock sequential, but let stateless sources skip unsampled ticks.
+  const bool sequential=clock.requires_sequential_frames();
+  int next=0;
+  for (const int frame:frames) {
+    if (sequential)
+      while (next<frame) clock.evaluate(project.request(next++));
+    auto composed=clock.evaluate(project.request(frame));
+    sheet.capture(composed->views.front()->pixels.data(),layout.width*4);
+    next=frame+1;
+  }
+  check_delivery_inputs(project);
+  if (identity_digest(delivery_identity(project))!=identity_digest(identity))
+    throw Error("media_error","/layout","layout inputs changed during preview");
+  return publish_sheet(sheet,frames,output);
+}
 
 Json export_rgba_frame(const Project &project,const std::filesystem::path &output,Rational time,
                        bool premultiplied) {

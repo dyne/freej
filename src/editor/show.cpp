@@ -1,4 +1,5 @@
 #include "show.h"
+#include "sheet.h"
 #include "layout.h"
 #include "local_write.h"
 #include "render.h"
@@ -52,6 +53,7 @@ struct ShowOptions {
   Rational cadence,duration;
   int width=0,height=0;
   std::optional<std::int64_t> frame;
+  freej_preview::Frames frames;
   DeliveryPreset preset=default_show_delivery();
   bool list_presets=false;
 };
@@ -62,6 +64,7 @@ ShowOptions show_options(int argc,char **argv) {
   ShowOptions options;
   options.script=argv[3];
   const bool still=std::string_view(argv[1])=="frame";
+  const bool preview=std::string_view(argv[1])=="preview";
   std::set<std::string_view> seen;
   for (int i=4;i<argc;++i) {
     std::string_view option=argv[i];
@@ -76,9 +79,10 @@ ShowOptions show_options(int argc,char **argv) {
         invalid("/size","expected positive dimensions up to 8192 and at most 16777216 pixels");
       options.width=int(width); options.height=int(height);
     } else if (option=="--fps") options.cadence=show_time_argument(value,"/fps");
-    else if (option=="--duration" && !still) options.duration=show_time_argument(value,"/duration");
+    else if (option=="--duration" && !still && !preview) options.duration=show_time_argument(value,"/duration");
+    else if (option=="--frames" && preview) options.frames=preview_frames(value);
     else if (option=="--frame" && still) options.frame=unsigned_argument(value,"/frame");
-    else if (option=="--preset" && !still && !value.empty()) {
+    else if (option=="--preset" && !still && !preview && !value.empty()) {
       if (value=="list") options.list_presets=true;
       else options.preset=delivery_preset(value);
     }
@@ -90,7 +94,11 @@ ShowOptions show_options(int argc,char **argv) {
   options.script=std::filesystem::canonical(options.script);
   if (!options.width || options.output.empty() || options.cadence<Rational(1) || Rational(240)<options.cadence)
     invalid("/arguments","show output requires --size W H, --fps (1..240) and -o FILE");
-  if (still) {
+  if (preview) {
+    if (options.frames.empty()) invalid("/frames","show preview requires --frames N,N,... or --screen");
+    check_sheet_path(options.output);
+    options.duration=Rational(options.frames.back()+1)*Rational(options.cadence.den,options.cadence.num);
+  } else if (still) {
     if (!options.frame || *options.frame>=10000000) invalid("/frame","expected --frame N below 10000000");
     options.duration=Rational(*options.frame+1)*Rational(options.cadence.den,options.cadence.num);
   } else if (!(Rational()<options.duration)) invalid("/duration","expected a positive --duration");
@@ -326,7 +334,9 @@ freej_engine::FrameLease TimelineShow::frame(std::int64_t index,const std::funct
 Json show_command(int argc,char **argv) {
   const auto options=show_options(argc,argv);
   if (options.list_presets) return delivery_preset_list();
-  if (!options.frame) require_delivery(options.preset);
+  std::optional<freej_preview::Sheet> sheet;
+  if (!options.frames.empty()) sheet.emplace(options.frames,options.width,options.height);
+  else if (!options.frame) require_delivery(options.preset);
   else if (options.output.extension()!=".png" && options.output.extension()!=".rgba")
     invalid("/output","expected a new .png or .rgba file");
   const auto script_digest=digest_file(options.script);
@@ -354,10 +364,15 @@ Json show_command(int argc,char **argv) {
   };
   context.show_frame_output=[&](ViewPort &view) {
     check_interrupt();
+    if (sheet && !sheet->wants(context.show_frame)) return;
     if (options.frame && context.show_frame!=*options.frame) return;
     freej_engine::FrameAccess::capture(view,true);
     auto frame=freej_engine::FrameAccess::viewport(view);
     if (!frame) throw Error("output_error","/show","viewport did not publish a picture");
+    if (sheet) {
+      sheet->capture(frame->pixels.data(),options.width*4);
+      return;
+    }
     if (options.frame) {
       still=std::move(frame);
       return;
@@ -387,8 +402,9 @@ Json show_command(int argc,char **argv) {
   if (!loaded && !context.show_finished_run)
     throw Error("script_error","/show","show evaluation failed");
   while (context.show_frame<context.show_end_frame) context.cafudda(0);
-  if (options.frame) {
+  if (sheet || options.frame) {
     check_inputs();
+    if (sheet) return publish_sheet(*sheet,options.frames,options.output);
     return write_frame(options,*still);
   }
   return delivery->finish();

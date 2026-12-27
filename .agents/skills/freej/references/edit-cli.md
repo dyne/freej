@@ -6,15 +6,49 @@ Run `freej edit --help` for the installed command syntax and
 `freej edit capabilities` for its available presets, codecs, and effects.
 In the examples below, `freej` means that executable.
 
+## Preview before rendering
+
+Choose a few **zero-based output frames** that test the prompt. For an animation,
+look at an established pose, the peak action and the result. For a cut or a
+caption, check both sides of the boundary. An opening fade can hide the scene.
+
+For a version-2 sequence or trusted show, [capture a contact sheet](../guide/editor.md#preview-several-frames)
+in one pass. Pass 1–16 increasing frame numbers separated by commas. Use a
+fresh temporary PNG path the image tool can read. Open it, compare each tile
+to the request and correct missing layers, clipping, poor contrast or misplaced
+text. Recheck affected frames after changes. Share a representative preview
+when useful. Reuse an existing preview of the same revision and layout if it
+covers the moment you need.
+
+On older builds without `preview --frames`, use `edit frame` for individual
+stills if available, or capture the player window.
+
+| Review goal | What to inspect |
+| --- | --- |
+| Effect strength | `freej edit swatch PROJECT --frame 37 -o swatch-37` produces `before.bmp` and `after.bmp` at up to 256 px. Use a full-size PNG for fine detail. |
+| Motion or sound at a cut | `freej edit preview PROJECT --around CLIP_ID --context-frames 12 -o join` produces `join/preview.mkv` and stills. Play the clip to judge pacing or sync. |
+| Interactive revision | `freej edit play PROJECT` opens the [player](../guide/editor.md#playback-controls). Press R after saving, Space to pause, Right to step and Q to exit. Notes and approvals bind the watched revision and inputs. See the [keynote walkthrough](../guide/editor.md#assemble-and-revise-the-keynote) and [templates](../guide/editor-demo/keynote). |
+| Live performance | Rehearse a trusted show with `freej edit preview --show show.js --screen`. Capture the actual window for live-only inputs. |
+
+On [Windows](../guide/windows.md#render-a-javascript-show), use
+`& $freej edit preview --show '.\show.js' --size 640 360 --fps 30 --frames '0,15,29' -o preview.png`.
+The Windows host supports direct shows. Use the full editor for saved edits.
+
 ## Render a JavaScript show
 
-Run the trusted show from its working directory. Supply the intended raster,
-cadence, output duration, and destination. Run `freej edit render --preset list`
-to see the available presets and the default for direct renders.
+Run the trusted show from its working directory. For a 13-second show at
+30 fps, inspect the pose at two seconds, the midpoint and the last frame.
+Keep the delivery size and cadence.
+
+```sh
+freej edit preview --show show.js --size 1920 1080 --fps 30 --frames 60,195,389 -o poses.png
+```
+
+After [visual review](#preview-before-rendering), check available presets with
+`freej edit render --preset list` and render to a fresh destination.
 
 ```sh
 freej edit render --show show.js --size 1920 1080 --fps 30 --duration 13 -o show.mkv
-freej edit frame --show show.js --size 1920 1080 --fps 30 --frame 60 -o clap.png
 ```
 
 Direct renders default to FFV1/FLAC when the linked encoder supports it. Use
@@ -38,6 +72,14 @@ command arguments.
 ```sh
 freej edit capabilities
 freej edit validate rough.yaml --preset reference
+freej edit preview rough.yaml --frames 74,75 -o join.png
+```
+
+[Inspect both tiles](#preview-before-rendering) around the three-second join at
+25 fps. Adjust the frame numbers for your edit. Once satisfied, render and
+verify the same revision.
+
+```sh
 freej edit render rough.yaml --preset reference -o delivery.mkv
 freej edit verify rough.yaml delivery.mkv --target technical
 ```
@@ -49,13 +91,10 @@ freej edit verify rough.yaml delivery.mkv --target technical
   when present, Opus audio. Select `--target web` for the web loudness and
   peak checks or `--target technical` for technical checks alone. See the
   [WebM requirements](../guide/editor.md#shareable-sdr-delivery).
-- To render a named layout, pass the same `--layout NAME` to `play`,
-  `preview`, `render`, and `verify` when you use them. Omit it consistently
-  to use the project's default layout.
-- Use `preview`, `swatch`, or `frame` for an audition or still. For a video
-  deliverable, finish with `render` and verify the actual output under the
-  same project and layout. Inspect the render and verify exit statuses and
-  reports before claiming delivery. A failed verification can include an
+- For a named layout, use the same `--layout NAME` with `play`, `explain`,
+  `swatch`, `frame`, `preview`, `render` and `verify` where supported.
+  Omit it consistently for the default layout.
+- Check both exit statuses and reports. A failed verification can include an
   `issues` list.
 
 Report the output path, preset, layout if selected, and verification result.
@@ -177,7 +216,7 @@ seconds, while frame ranges use a start index and an exclusive end index.
 | `capabilities` | `capabilities` | Inspects the selected build's available effects, controls, stream features, and delivery presets. |
 | `schema` | `schema [NAME]` | Lists embedded schema names or prints one schema, such as `sequence`, `patch`, `geometry-cue`, or `vector-cue`. |
 | `play` | `play PROJECT [--layout NAME] [--start HH:MM:SS] [--pause-at HH:MM:SS] [--timings]` | Opens an interactive preview with reload and review controls. `--note ID` returns to a saved note; `--frame N` can refine that view. |
-| `preview` | `preview PROJECT -o FILE` or `preview PROJECT --screen` | Produces a file preview or opens the screen player. `--around CLIP_ID -o DIRECTORY [--context-frames N]` and `--around-end CLIP_ID -o DIRECTORY` inspect join edges. Use `--proposal PATCH` with `--around-end` or `--screen` to inspect an unapplied patch. Use `--layout NAME` for a named design. `preview --show SHOW.js --screen` rehearses one trusted live script with native recording and streaming disabled. |
+| `preview` | `preview PROJECT -o FILE` or `preview PROJECT --screen` | Produces a file preview or opens the screen player. Use `--frames N,N,... -o SHEET.png` with a sequence or `--show SHOW.js --size W H --fps FPS` for a contact sheet. `--around CLIP_ID -o DIRECTORY [--context-frames N]` and `--around-end CLIP_ID -o DIRECTORY` inspect join edges. Use `--proposal PATCH` with `--around-end` or `--screen` to inspect an unapplied patch. Use `--layout NAME` for a named design. `preview --show SHOW.js --screen` rehearses one trusted live script with native recording and streaming disabled. |
 | `swatch` | `swatch PROJECT --frame N -o DIRECTORY [--layout NAME]` | Writes the inspection bundle for a frame. |
 | `frame` | `frame PROJECT --frame N --alpha straight -o FILE [--layout NAME]` | Exports one PNG or raw RGBA frame. `--time N/D` selects an exact time instead of a frame. Raw RGBA also accepts `--alpha premultiplied`. |
 | `render` | `render PROJECT -o FILE [--layout NAME] [--preset reference\|ffv1-flac\|webm-quality\|webm-sdr]` | Encodes the complete saved edit. Use this for delivery. |

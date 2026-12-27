@@ -1,4 +1,5 @@
 #include "show.h"
+#include "sheet.h"
 #include "layout.h"
 #include "play.h"
 #include "project.h"
@@ -397,6 +398,9 @@ Preview an edit
   freej edit play PROJECT --note ID [--layout NAME] [--frame N] [--timings] [--json]
       Press R to reload a saved edit at the playhead.
   freej edit preview PROJECT -o FILE [--layout NAME] [--json]
+  freej edit preview PROJECT --frames N,N,... -o SHEET.png [--layout NAME] [--json]
+  freej edit preview --show SHOW.js --size W H --fps FPS --frames N,N,... -o SHEET.png [--json]
+      Sample 1..16 increasing zero-based frame numbers into one labeled contact sheet.
   freej edit preview PROJECT --around CLIP_ID -o DIRECTORY [--context-frames N] [--json]
   freej edit preview PROJECT --around-end CLIP_ID [--proposal PATCH] -o DIRECTORY [--json]
   freej edit preview PROJECT --screen [--proposal PATCH] [--layout NAME] [--start HH:MM:SS] [--pause-at HH:MM:SS] [--gpu off|auto|vulkan] [--font-scale 1|1.5] [--json]
@@ -469,7 +473,7 @@ Audio, captions, layouts and review
         } else if (option=="-o" || option=="--around" || option=="--around-end" ||
                    option=="--proposal" || option=="--context-frames" || option=="--scheduler" ||
                    option=="--layout" || option=="--start" || option=="--pause-at" ||
-                   option=="--note" || option=="--frame" || option=="--gpu" || option=="--font-scale") {
+                   option=="--note" || option=="--frame" || option=="--frames" || option=="--gpu" || option=="--font-scale") {
           if (i+1<argc) ++i;
         }
       }
@@ -504,7 +508,9 @@ Audio, captions, layouts and review
         return 0;
       }
     }
-    if (argc>=3 && (verb=="render" || verb=="frame") && std::string_view(argv[2])=="--show") {
+    // A project named "--show" is followed by preview options, not a script path.
+    const bool show_preview=verb=="preview" && argc>3 && !std::string_view(argv[3]).starts_with("-");
+    if (argc>=3 && (verb=="render" || verb=="frame" || show_preview) && std::string_view(argv[2])=="--show") {
       const auto result=show_command(argc,argv);
       std::cout<<editor_report_text(result,json_requested);
       return 0;
@@ -514,6 +520,7 @@ Audio, captions, layouts and review
     int stream=-1; std::int64_t first=-1,end=-1,frame=-1;
     std::string output,scheduler,around,patch,tap,analysis_settings,cache,boundary_clip,words,request_file,proposal;
     std::string preset_option,target,attachment_id,note_id,frame_time,alpha;
+    freej_preview::Frames sheet_frames;
     std::optional<std::string> layout_id;
     bool dry_run=false,context_given=false,map=false,around_end=false,allow_scripts=false;
     std::int64_t context=12;
@@ -553,6 +560,8 @@ Audio, captions, layouts and review
       else if(command=="analyze" && option=="--cache" && cache.empty() && i+1<argc) cache=argv[++i];
       else if (command=="patch" && option=="--patch" && patch.empty() && i+1<argc) patch=argv[++i];
       else if (command=="patch" && option=="--dry-run" && !dry_run) dry_run=true;
+      else if (command=="preview" && option=="--frames" && sheet_frames.empty() && i+1<argc)
+        sheet_frames=preview_frames(argv[++i]);
       else if (command=="preview" && option=="--around" && around.empty() && i+1<argc) {
         around=argv[++i];if(around.empty()) invalid("/around","expected a stable clip ID");
       }
@@ -682,7 +691,14 @@ Audio, captions, layouts and review
     }
     else if (command=="render" || command=="preview") {
       if (output.empty()) invalid("/output","preview/render requires -o FILE");
-      if(command=="preview" && !around.empty()) {
+      if (!sheet_frames.empty()) {
+        if (!around.empty() || !scheduler.empty())
+          invalid("/arguments","--frames cannot be combined with a cut preview or scheduler");
+        check_sheet_path(output);
+        auto project=picture_project();
+        result=preview_sheet(project,sheet_frames,output);
+        std::get<Json::Object>(result.value)["view"]=project.picture_view();
+      } else if(command=="preview" && !around.empty()) {
         Project candidate;
         if(proposal.empty()) candidate=load_project(argv[2]);
         else candidate=load_sequence(patch_project(argv[2],proposal,true).at("project"),std::filesystem::canonical(argv[2]));

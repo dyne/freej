@@ -210,14 +210,17 @@ reports script, media and plugin errors on stderr and exits with status 1.
 
 ## Render a JavaScript show
 
-Run the bundled SVG example from the directory containing both its files. The
-first command opens the preview window. The second writes a 48-frame lossless
-FFV1 Matroska video using the built-in FFmpeg libraries.
+Run the bundled SVG example from the directory containing both its files.
+Open the live window or use the headless PNG preview. Quote the frame list
+in PowerShell. Inspect the rotating bolt and the square changing color in
+the [contact sheet](editor.md#preview-several-frames) before writing the
+48-frame lossless FFV1 Matroska video.
 
 ```powershell
 $examples = Join-Path (Split-Path (Split-Path $freej)) 'share/freej/svg'
 Set-Location $examples
 & $freej -j '.\bolt-washer.js'
+& $freej edit preview --show '.\bolt-washer.js' --size 320 192 --fps 24 --frames '0,12,24,36' -o "$env:TEMP/bolt-washer.png"
 & $freej edit render --show '.\bolt-washer.js' --size 320 192 --fps 24 --duration 2 -o "$env:TEMP/bolt-washer.mkv"
 ```
 

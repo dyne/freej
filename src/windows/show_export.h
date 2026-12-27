@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <vector>
 
 struct SDL_Surface;
 
@@ -12,6 +13,7 @@ struct ShowExport {
   int width = 0, height = 0;
   int fps_num = 0, fps_den = 1;
   int frames = 0;
+  std::vector<int> preview;
 };
 
 class ShowWriter {

@@ -1,4 +1,6 @@
 #include "show_export.h"
+#include "../preview_sheet.h"
+#include <SDL3_image/SDL_image.h>
 
 #include <SDL3/SDL.h>
 extern "C" {
@@ -35,6 +37,7 @@ struct ShowWriter::State {
   AVStream *stream = nullptr;
   std::filesystem::path pending, temporary, destination;
   bool owns_pending = false;
+  std::unique_ptr<freej_preview::Sheet> sheet;
 
   ~State() {
     av_packet_free(&packet);
@@ -71,11 +74,15 @@ ShowWriter::ShowWriter(const ShowExport &options) : state_(std::make_unique<Stat
     throw std::runtime_error("show output already exists");
   out.pending = out.destination;
   out.pending += ".freej-part";
-  out.temporary = out.pending / "show.mkv";
+  out.temporary = out.pending / (options.preview.empty() ? "show.mkv" : "sheet.png");
   if (!std::filesystem::create_directory(out.pending))
     throw std::runtime_error("show output is already being written");
   out.owns_pending = true;
 
+  if (!options.preview.empty()) {
+    out.sheet = std::make_unique<freej_preview::Sheet>(options.preview, options.width, options.height);
+    return;
+  }
   const auto *encoder = avcodec_find_encoder(AV_CODEC_ID_FFV1);
   if (!encoder) throw std::runtime_error("the bundled FFmpeg has no FFV1 encoder");
   require(avformat_alloc_output_context2(&out.mux, nullptr, "matroska", nullptr), "allocate show container");
@@ -110,6 +117,10 @@ ShowWriter::~ShowWriter() = default;
 
 void ShowWriter::write(SDL_Surface &canvas, int index) {
   auto &out = *state_;
+  if (out.sheet) {
+    if (out.sheet->wants(index)) out.sheet->capture(canvas.pixels, canvas.pitch);
+    return;
+  }
   require(av_frame_make_writable(out.frame), "make show frame writable");
   if (!SDL_ConvertPixels(canvas.w, canvas.h, canvas.format, canvas.pixels, canvas.pitch,
                          SDL_PIXELFORMAT_BGRA32, out.frame->data[0], out.frame->linesize[0]))
@@ -121,9 +132,16 @@ void ShowWriter::write(SDL_Surface &canvas, int index) {
 
 void ShowWriter::finish() {
   auto &out = *state_;
-  out.encode(nullptr);
-  require(av_write_trailer(out.mux), "finish show container");
-  require(avio_closep(&out.mux->pb), "close show output");
+  if (out.sheet) {
+    auto surface = out.sheet->finish();
+    const auto path = out.temporary.u8string();
+    if (!IMG_SavePNG(surface.get(), reinterpret_cast<const char *>(path.c_str())))
+      throw std::runtime_error(std::string("save preview sheet: ") + SDL_GetError());
+  } else {
+    out.encode(nullptr);
+    require(av_write_trailer(out.mux), "finish show container");
+    require(avio_closep(&out.mux->pb), "close show output");
+  }
 #ifdef _WIN32
   if (!MoveFileW(out.temporary.c_str(), out.destination.c_str()))
     throw std::system_error(GetLastError(), std::system_category(), "publish show output");

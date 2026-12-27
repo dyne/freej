@@ -2,6 +2,7 @@
 #include <frei0r_freej.h>
 #include <plugger.h>
 #include "playback.h"
+#include "../preview_sheet.h"
 #include "show_host.h"
 #include "gpu_options.h"
 #include <algorithm>
@@ -19,7 +20,10 @@ namespace {
 
 constexpr char show_usage[] =
     "       freej edit render --show SHOW.js --size WIDTH HEIGHT --fps FPS\n"
-    "                         --duration SECONDS -o SHOW.mkv\n";
+    "                         --duration SECONDS -o SHOW.mkv\n"
+    "       freej edit preview --show SHOW.js --size WIDTH HEIGHT --fps FPS\n"
+    "                          --frames N,N,... -o SHEET.png\n"
+    "       Preview 1..16 increasing zero-based frame numbers in one labeled PNG.\n";
 
 std::string utf8(const std::filesystem::path &path) {
   const auto bytes = path.u8string();
@@ -50,6 +54,7 @@ int export_show(int argc, wchar_t **argv) {
     return 0;
   }
   try {
+    const bool preview = std::wstring_view(argv[0]) == L"preview";
     freej_windows::ShowExport output;
     std::string source;
     double duration = 0;
@@ -76,7 +81,9 @@ int export_show(int argc, wchar_t **argv) {
         const int divisor = std::gcd(output.fps_num, output.fps_den);
         output.fps_num /= divisor;
         output.fps_den /= divisor;
-      } else if (option == L"--duration" && duration == 0) {
+      } else if (option == L"--frames" && preview && output.preview.empty()) {
+        output.preview = freej_preview::parse_frames(utf8(next()));
+      } else if (option == L"--duration" && !preview && duration == 0) {
         const auto time = next();
         const auto slash = time.find(L'/');
         duration = number<double>(time.substr(0, slash), "duration");
@@ -85,9 +92,16 @@ int export_show(int argc, wchar_t **argv) {
           throw std::runtime_error("show duration must be positive and at most one day");
       } else if ((option == L"-o" || option == L"--output") && output.destination.empty())
         output.destination = next();
-      else throw std::runtime_error("unexpected render argument: " + utf8(option));
+      else throw std::runtime_error("unexpected show argument: " + utf8(option));
     }
     const auto extension = output.destination.extension().wstring();
+    if (preview) {
+      if (source.empty() || !output.width || !output.fps_num || output.preview.empty() ||
+          (extension != L".png" && extension != L".PNG"))
+        throw std::runtime_error("show preview requires --show, --size, --fps, --frames and a .png output");
+      output.frames = output.preview.back() + 1;
+      return freej_windows::show(source, &output);
+    }
     if (source.empty() || !output.width || !output.fps_num || duration <= 0 ||
         (extension != L".mkv" && extension != L".MKV"))
       throw std::runtime_error("show export requires --show, --size, --fps, --duration and a .mkv output");
@@ -156,7 +170,8 @@ int wmain(int argc, wchar_t **argv) {
   }
   if (argc == 2 && std::wstring_view(argv[1]) == L"--frei0r-info") return list_frei0r();
   if (argc == 3 && std::wstring_view(argv[1]) == L"-j") return freej_windows::show(utf8(argv[2]));
-  if (argc >= 3 && std::wstring_view(argv[1]) == L"edit" && std::wstring_view(argv[2]) == L"render")
+  if (argc >= 3 && std::wstring_view(argv[1]) == L"edit" &&
+      (std::wstring_view(argv[2]) == L"render" || std::wstring_view(argv[2]) == L"preview"))
     return export_show(argc - 2, argv + 2);
   if (argc < 2 || argc > 4) {
     std::cerr << "freej: expected BASE [SECOND] [OVERLAY.png]; use -h for help\n";

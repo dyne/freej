@@ -171,6 +171,26 @@ with tempfile.TemporaryDirectory(prefix="freej-show-delivery-", dir=Path.cwd()) 
     assert frame["time"] == {"num": 1001, "den": 15000}
     assert (root / "legacy.rgba").stat().st_size == 32 * 16 * 4
 
+    def preview_colors(*args, filename, frames):
+        report = edit("preview", *args, "--frames", ",".join(map(str, frames)), "-o", filename)
+        assert report["frames"] == frames and report["command"] == "preview"
+        pixels = run(ffmpeg, "-v", "error", "-i", filename, "-f", "rawvideo", "-pix_fmt", "rgb24", "-")
+        assert len(pixels) == report["width"] * report["height"] * 3
+        # The 32x16 canvas is centered in each 80px column with a 4px gutter.
+        return [tuple(pixels[offset:offset+3]) for offset in
+                ((8 * report["width"] + i * 84 + 32) * 3 for i in range(len(frames)))]
+
+    show_args = ("--show", legacy, "--size", "32", "16", "--fps", "30000/1001")
+    assert preview_colors(*show_args, filename="loop.png", frames=[0, 2]) == [(0, 0, 0), (254, 104, 46)]
+    original = (root / "loop.png").read_bytes()
+    edit("preview", *show_args, "--frames", "0", "-o", "loop.png", ok=False)
+    assert (root / "loop.png").read_bytes() == original
+    for invalid in ("", "-1", "1,", ",1", "0,,3", "2,2", "4,1", "3.2", "10000000",
+                    ",".join(map(str, range(17)))):
+        error = edit("preview", *show_args, "--frames", invalid, "-o", "invalid.png", ok=False)
+        assert error["error"]["field"] == "/frames", error
+    assert not (root / "invalid.png").exists()
+
     def time(num, den=1):
         return {"num": num, "den": den}
 
@@ -201,6 +221,15 @@ with tempfile.TemporaryDirectory(prefix="freej-show-delivery-", dir=Path.cwd()) 
     assert not (root / "denied.mkv").exists()
     edit("frame", "sequence.yaml", "--frame", "30", "--alpha", "straight", "--allow-scripts", "-o", "placed.rgba")
     assert (root / "placed.rgba").read_bytes()[:4] == b"\xff\0\0\xff"
+    denied = edit("preview", "sequence.yaml", "--frames", "30,32", "-o", "denied.png", ok=False)
+    assert denied["error"]["code"] == "authorization_required", denied
+    assert not (root / "denied.png").exists()
+    assert preview_colors("sequence.yaml", "--allow-scripts", filename="placed.png",
+                          frames=[29, 30, 32]) == [(0, 0, 0), (255, 0, 0), (0, 0, 255)]
+    for extra in (("--frames", "33"), ("--frames", "30", "--around", "placed"),
+                  ("--frames", "30", "--screen"), ("--frames", "30", "--frames", "32")):
+        edit("preview", "sequence.yaml", "--allow-scripts", *extra, "-o", "invalid.png", ok=False)
+    assert not (root / "invalid.png").exists()
     short_edit = edit("preview", "sequence.yaml", "--allow-scripts", "-o", "preview.mkv")
     assert short_edit["frames"] == 33
     screen_log = root / "screen.log"
