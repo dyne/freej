@@ -121,15 +121,36 @@ jobs:
           USE_ENGINE_CACHE: ${{ steps.engine-cache.outputs.cache-hit == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
         run: |
           ./tests/windows/build-engine-stages.ps1 -Work "$env:RUNNER_TEMP/fj" -Ucrt64 $env:FREEJ_UCRT64 -LlvmBin $env:FREEJ_LLVM_BIN -HostPython $env:FREEJ_HOST_PYTHON -StageCacheKey $env:ENGINE_KEY -UseStagedEngines:($env:USE_ENGINE_CACHE -eq 'true')
+      - name: Download the latest frei0r Windows release
+        id: frei0r-release
+        uses: robinraju/release-downloader@28fc21f50d76778e7023361aa1f863e717d3d56f # v1.13
+        with:
+          repository: dyne/frei0r
+          latest: true
+          fileName: 'frei0r-*_win64.zip'
+          out-file-path: 'frei0r-release'
       - name: Verify stage hashes and inventory, then package the tested binary
         id: package
         shell: pwsh
         env:
+          FREEJ_WINDOWS_FREI0R_RELEASE: ${{ fromJSON(steps.frei0r-release.outputs.downloaded_files)[0] }}
+          FREI0R_RELEASE_TAG: ${{ steps.frei0r-release.outputs.tag_name }}
+          GH_TOKEN: ${{ github.token }}
           FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $env:PATH = "$env:FREEJ_UCRT64/bin;$env:PATH"
+          if ($env:FREI0R_RELEASE_TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw 'Expected a stable frei0r release tag.'
+          }
+          $asset = "frei0r-$($env:FREI0R_RELEASE_TAG.Substring(1))_win64.zip"
+          $release = gh api "repos/dyne/frei0r/releases/tags/$env:FREI0R_RELEASE_TAG" | ConvertFrom-Json
+          $digest = ($release.assets | Where-Object name -CEQ $asset).digest
+          $actual = (Get-FileHash -LiteralPath $env:FREEJ_WINDOWS_FREI0R_RELEASE).Hash
+          if ((Split-Path -Leaf $env:FREEJ_WINDOWS_FREI0R_RELEASE) -cne $asset -or "sha256:$actual" -ne $digest) {
+            throw 'The downloaded frei0r ZIP does not match the latest release asset digest.'
+          }
           & $env:FREEJ_HOST_PYTHON tests/windows/stage-portable-ci.py `
             --build "$env:RUNNER_TEMP/fj/probe" --suite "$env:RUNNER_TEMP/fj/probe/windows-engine.xml" `
             --output ci-evidence/windows-package --fixtures ci-evidence/windows-fixtures `

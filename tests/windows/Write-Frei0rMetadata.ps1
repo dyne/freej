@@ -30,7 +30,14 @@ function Write-FreejFrei0rMetadata {
     $compile = @("-I$Stage/include", '-c', "$Source/cmake/linux-portable-metadata.c", '-o', $metadataObject)
     if ($cache) { & $cache.Source $compiler @compile } else { & $compiler @compile }
     & "$Ucrt64/bin/g++.exe" $metadataObject "$Stage/$bundle" -o $metadataExecutable
-    $catalog = (& $metadataExecutable | Out-String) | ConvertFrom-Json
+    # The native metadata tool emits UTF-8 names regardless of the console code page.
+    $previousEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $catalog = (& $metadataExecutable | Out-String) | ConvertFrom-Json
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
+    }
     $ids = @($catalog.plugins.id | Sort-Object -Unique)
     $buildCache = Get-Content -Raw "$Build/CMakeCache.txt"
     $selected = [regex]::Match($buildCache, '(?m)^FREI0R_BUNDLE_RESOLVED_TARGETS:INTERNAL=(.+)$')

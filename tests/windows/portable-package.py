@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import zipfile
 
 
@@ -33,6 +34,77 @@ def fields(path):
             re.finditer(r'%([^%]+)%\n(.*?)(?=\n%|\Z)', path.read_text(encoding='utf-8'), re.S)}
 
 
+def pe_imports(objdump, path):
+    # Use a wide working directory with ASCII PE basenames. GNU objdump's
+    # narrow filename argument cannot represent every Windows install path.
+    result = subprocess.run([str(objdump), '-p', path.name], cwd=path.parent,
+                            capture_output=True, check=True, text=True, errors='replace')
+    if 'pei-x86-64' not in result.stdout:
+        raise RuntimeError(f'Expected x86-64 PE: {path}')
+    return re.findall(r'^\s+DLL Name:\s*(\S+)', result.stdout, re.M)
+
+
+def release_plugins(archive, objdump, temporary):
+    version_match = re.fullmatch(r'frei0r-([0-9]+\.[0-9]+\.[0-9]+)_win64\.zip', archive.name)
+    if not version_match:
+        raise ValueError(f'Expected a stable frei0r Windows x64 release ZIP: {archive.name}')
+    version = version_match[1]
+    source = f'https://github.com/dyne/frei0r/releases/tag/v{version}'
+    plugins = {}
+    seen = set()
+    with zipfile.ZipFile(archive) as release:
+        root = archive.stem + '/'
+        if release.read(root + 'VERSION.txt').decode('utf-8-sig').strip() != version:
+            raise ValueError(f'Frei0r release version differs from {archive.name}')
+        for name in ('LICENSE.txt', 'AUTHORS.txt'):
+            (temporary / name).write_bytes(release.read(root + name))
+        for entry in release.infolist():
+            if entry.is_dir() or not entry.filename.lower().endswith('.dll'):
+                continue
+            relative = entry.filename.removeprefix(root)
+            if (not entry.filename.startswith(root) or
+                    not re.fullmatch(r'(filter|generator|mixer2|mixer3)/[A-Za-z0-9._-]+\.dll', relative)):
+                raise ValueError(f'Unexpected frei0r DLL archive path: {entry.filename}')
+            if relative.lower() in seen:
+                raise ValueError(f'Duplicate Windows DLL path in frei0r archive: {entry.filename}')
+            seen.add(relative.lower())
+            module = temporary / relative
+            module.parent.mkdir(exist_ok=True)
+            module.write_bytes(release.read(entry))
+            names = pe_imports(objdump, module)
+            for name in names:
+                if re.fullmatch(r'ucrtbased\.dll|(?:msvcr|msvcp|vcruntime)[0-9]+(?:_[0-9]+)?d\.dll', name, re.I):
+                    raise ValueError(f'{source}: {relative} imports debug CRT {name}. A Release build is required.')
+            plugins[relative] = dict(sha256=sha(module), imports=names)
+    if 'filter/brightness.dll' not in plugins:
+        raise ValueError(f'{archive.name} is missing the reference brightness filter')
+    return dict(version=version, release=source,
+                source_archive=f'https://github.com/dyne/frei0r/archive/refs/tags/v{version}.tar.gz',
+                archive=archive.name, archive_sha256=sha(archive), plugins=plugins)
+
+
+def stage_release_plugins(a, destination, licenses, available, system_files):
+    with tempfile.TemporaryDirectory(prefix='freej-frei0r-') as scratch:
+        temporary = Path(scratch)
+        release = release_plugins(a.frei0r_release, a.objdump, temporary)
+        for relative, module in release['plugins'].items():
+            for name in module['imports']:
+                lower = name.lower()
+                if not (lower in available or lower in system_files or lower.startswith(('api-ms-win-', 'ext-ms-win-'))):
+                    raise RuntimeError(f'Unresolved frei0r DLL import {name} from {relative}')
+        extra = {path.relative_to(destination).as_posix() for path in destination.rglob('*.dll')} - release['plugins'].keys()
+        if extra:
+            raise RuntimeError(f'Stage contains stale frei0r DLLs; use a fresh install prefix: {sorted(extra)}')
+        for relative in release['plugins']:
+            path = destination / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(temporary / relative, path)
+        licenses.mkdir(parents=True, exist_ok=True)
+        for name in ('LICENSE.txt', 'AUTHORS.txt'):
+            shutil.copyfile(temporary / name, licenses / name)
+        return release
+
+
 def stage(a):
     root = a.stage.resolve()
     binary = root / a.bindir / 'freej.exe'
@@ -48,20 +120,18 @@ def stage(a):
     dlls = {}
     imports = {}
     os_imports = set()
-    pending = [binary, sdk_bin / 'libpng16-16.dll']
+    docs = root / 'share/doc/freej'
+    release = stage_release_plugins(a, binary.parent / 'frei0r-1', docs / 'licenses/frei0r-release',
+                                    available, system_files)
+    plugin_imports = {name.lower() for module in release['plugins'].values() for name in module['imports']}
+    pending = [binary, sdk_bin / 'libpng16-16.dll', *(available[name] for name in sorted(plugin_imports & available.keys()))]
+    os_imports.update(plugin_imports - available.keys())
     while pending:
         path = pending.pop()
         key = path.name.lower()
         if key in imports:
             continue
-        # UCRT objdump's narrow filename argument cannot represent every Unicode
-        # install prefix. Windows accepts the working directory through its wide
-        # process API; all selected PE basenames are ASCII runtime filenames.
-        result = subprocess.run([str(a.objdump), '-p', path.name], cwd=path.parent,
-                                capture_output=True, check=True, text=True)
-        if 'pei-x86-64' not in result.stdout:
-            raise RuntimeError(f'Expected x86-64 PE: {path}')
-        names = re.findall(r'DLL Name:\s*(\S+)', result.stdout)
+        names = pe_imports(a.objdump, path)
         imports[key] = names
         if path != binary:
             dlls[key] = path
@@ -82,7 +152,6 @@ def stage(a):
     for path in dlls.values():
         shutil.copyfile(path, binary.parent / path.name)
 
-    docs = root / 'share/doc/freej'
     docs.mkdir(parents=True, exist_ok=True)
     for source, target in [('doc/windows.md', 'windows.md'), ('doc/windows-portable.md', 'README.md'),
                            ('COPYING', 'COPYING'), ('AUTHORS', 'AUTHORS')]:
@@ -97,6 +166,7 @@ def stage(a):
             shutil.copyfile(a.repo / source, svg / Path(source).name)
     provenance = docs / 'provenance'
     provenance.mkdir(exist_ok=True)
+    write_json(provenance / 'frei0r-release.json', release)
     for filename in ['manifest.json', 'plugins.json', 'omissions.json', 'provenance.json']:
         shutil.copyfile(a.frei0r / filename, provenance / ('frei0r-' + filename))
     mozmeta = next((a.mozjs / 'share').glob('mozjs-*'))
@@ -184,6 +254,9 @@ def main():
     for name in ['stage', 'repo', 'prefix', 'objdump', 'mozjs', 'frei0r', 'mozjs-notices', 'frei0r-notices']:
         install.add_argument('--' + name, type=Path, required=True)
     install.add_argument('--version', required=True)
+    release = os.environ.get('FREEJ_WINDOWS_FREI0R_RELEASE')
+    install.add_argument('--frei0r-release', type=Path, default=release, required=not release,
+                         help='latest frei0r Windows ZIP, or set FREEJ_WINDOWS_FREI0R_RELEASE')
     install.add_argument('--bindir', default='bin')
     pack = commands.add_parser('archive')
     pack.add_argument('--stage', type=Path, required=True)

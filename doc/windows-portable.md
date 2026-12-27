@@ -4,7 +4,8 @@ Run the versioned Inno Setup installer from the release. Setup installs
 `bin/freej.exe` beside its DLLs for the current Windows user. The release
 Setup is unsigned. The portable ZIP is available as a CI artifact.
 Windows 10/11 x64 supplies the Windows APIs and Universal CRT. No compiler,
-Python, FFmpeg executable or plugin directory is needed to play local inputs.
+Python or FFmpeg executable is needed to play local inputs. Setup and the ZIP
+include the frei0r DLLs under `bin/frei0r-1`.
 `manifest.json` records every packaged file's SHA256; `provenance/runtime.json`
 under this documentation directory records DLL imports, package versions,
 licenses, static engine identities, patches and plugin inventory.
@@ -50,8 +51,9 @@ sound plays. Validation fixtures are delivered separately from this runtime.
 For maintainers, `tests/windows/desktop-fixtures.py` generates those inputs
 using a development Python and FFmpeg installation before the clean-PATH run.
 
-See [the Windows guide](windows.md) for JavaScript layer APIs, timing, and
-lossless headless show export. The bundled `share/freej/svg` example animates
+See [the Windows guide](windows.md) for JavaScript layer APIs, timing,
+lossless headless show export, and loading optional frei0r DLLs with
+`FREI0R_PATH` and `--frei0r-info`. The bundled `share/freej/svg` example animates
 retained SVG parts over a procedural drawing. Live shows open an SDL window.
 Errors return 1. Normal completion and window close return 0.
 
@@ -66,7 +68,7 @@ SpiderMonkey is statically linked with its merged Rust/support archive, with
 jemalloc disabled. It needs no external JS DLL, ICU data directory, startup
 snapshot or engine scripts. Its system/compiler runtime dependencies are
 recorded with the other imports. The installed show exercises the actual JS
-runtime and embedded frei0r filter with external plugin directories empty.
+runtime and embedded frei0r filter with the installed frei0r directory discovered automatically.
 
 FreeJ is covered by `COPYING`; authors are in `AUTHORS`. `licenses/mozjs` contains
 Mozilla's root LICENSE, its configured readable `license.html`, original
@@ -87,10 +89,14 @@ Maintainer build/stage commands (native UCRT64 development environment):
 ```powershell
 cmake --build build-win --parallel 4
 ctest --test-dir build-win --output-on-failure --no-tests=error
+$env:FREEJ_WINDOWS_FREI0R_RELEASE = 'C:\Downloads\frei0r-VERSION_win64.zip'
 cmake --install build-win --prefix stage-win
 cmake --build build-win --target windows-portable-zip
 cmake --build build-win --target win-installer
 ```
+
+For local packaging, use the latest stable frei0r Windows x64 release ZIP.
+The GitHub workflow selects and verifies the asset at packaging time.
 
 Both packaging targets stage the same `freej` target into
 `build-win/freej-VERSION-windows-x86_64`. The archive target creates a ZIP

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -26,9 +27,29 @@ def load_script(name):
 
 transport = load_script('verify-portable-inputs')
 producer = load_script('stage-portable-ci')
+packager = load_script('portable-package')
 
 
 class ArchivePolicy(unittest.TestCase):
+    def test_frei0r_packaging_accepts_release_dlls_and_rejects_debug_runtime(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / 'frei0r-3.10.0_win64.zip'
+            with zipfile.ZipFile(archive, 'w') as package:
+                for name, data in {'VERSION.txt': '3.10.0', 'LICENSE.txt': 'license',
+                                   'AUTHORS.txt': 'authors', 'filter/brightness.dll': 'PE fixture'}.items():
+                    package.writestr(archive.stem + '/' + name, data)
+            output = root / 'extracted'
+            output.mkdir()
+            with mock.patch.object(packager, 'pe_imports', return_value=['KERNEL32.dll']):
+                release = packager.release_plugins(archive, 'objdump', output)
+            self.assertEqual(release['version'], '3.10.0')
+            self.assertEqual(list(release['plugins']), ['filter/brightness.dll'])
+            self.assertEqual((output / 'filter/brightness.dll').read_text(), 'PE fixture')
+            with mock.patch.object(packager, 'pe_imports', return_value=['VCRUNTIME140_1D.dll']):
+                with self.assertRaisesRegex(ValueError, 'debug CRT'):
+                    packager.release_plugins(archive, 'objdump', output)
+
     def test_windows_skill_is_self_contained_without_checkout_symlinks(self):
         with tempfile.TemporaryDirectory(prefix='freej-skill-') as temp:
             root = Path(temp)
@@ -100,6 +121,13 @@ class ArchivePolicy(unittest.TestCase):
         self.assertEqual(runtime['needs'], 'windows-probes')
         self.assertEqual(runtime['runs-on'], 'windows-2025')
         package = next(step for step in build['steps'] if step.get('id') == 'package')
+        download = next(step for step in build['steps'] if step.get('id') == 'frei0r-release')
+        self.assertTrue(download['uses'].startswith('robinraju/release-downloader@'))
+        self.assertEqual(download['with']['repository'], 'dyne/frei0r')
+        self.assertEqual(download['with']['latest'], 'true')
+        self.assertIn('steps.frei0r-release.outputs.downloaded_files', package['env']['FREEJ_WINDOWS_FREI0R_RELEASE'])
+        self.assertIn('Get-FileHash -LiteralPath $env:FREEJ_WINDOWS_FREI0R_RELEASE', package['run'])
+        self.assertLess(build['steps'].index(download), build['steps'].index(package))
         archive = next(step for step in build['steps'] if step.get('id') == 'archive-upload')
         fixtures = next(step for step in build['steps'] if step.get('id') == 'fixture-upload')
         self.assertLess(build['steps'].index(package), build['steps'].index(archive))
@@ -200,9 +228,9 @@ class ArchivePolicy(unittest.TestCase):
             cases = [ET.SubElement(root, 'testcase', name=name) for name in sorted(producer.EXPECTED_TESTS)]
             ET.ElementTree(root).write(path)
             self.assertEqual(producer.EXPECTED_TESTS, {'mixer-portable', 'windows-libraries', 'windows-decoder',
-                'windows-engine-probe', 'windows-playback', 'windows-mix', 'windows-bundle', 'windows-show',
+                'windows-engine-probe', 'windows-playback', 'windows-mix', 'windows-bundle', 'windows-show', 'windows-frei0r-dll',
                 'gpu-platforms-windows', 'gpu-platforms-windows-smoke', 'windows-powershell-help', 'windows-artwork'})
-            self.assertEqual(producer.verify_suite(path)['passed'], 12)
+            self.assertEqual(producer.verify_suite(path)['passed'], 13)
             ET.SubElement(cases[0], 'skipped')
             ET.ElementTree(root).write(path)
             with self.assertRaisesRegex(ValueError, 'failure/error/skip'):
