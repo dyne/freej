@@ -374,8 +374,8 @@ bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages
 test -f published
 grep -Fq 'fix: preserve frames' notes
 grep -Fq 'Changes by @contributor in #42' notes
-grep -Fq 'static musl package' notes
-grep -Fq 'GitHub provides the source archives' notes
+if grep -Eq '## Downloads|static musl package' notes; then exit 1; fi
+grep -Fq 'Build and test results' notes
 test "$(wc -l < packages/SHA256SUMS)" -eq 4
 grep -Fq '  freej-linux-amd64-static.tar.gz' packages/SHA256SUMS
 grep -Fq "  $windows_setup" packages/SHA256SUMS
