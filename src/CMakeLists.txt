@@ -38,7 +38,7 @@ if(FREEJ_WINDOWS_LITE)
     target_include_directories(freej_filters BEFORE PUBLIC "${FREEJ_FREI0R_INCLUDE}")
     target_link_libraries(freej_filters PUBLIC freej_dependencies)
     add_executable(freej windows/main.cpp windows/playback.cpp windows/artwork.cpp windows/drawing_js.cpp
-        windows/show_export.cpp vector_painter.cpp geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp
+        windows/show_export.cpp preview_sheet.cpp vector_painter.cpp geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp
         layer_js.cpp filter_js.cpp script_values.cpp show_contract.cpp
         "${CMAKE_CURRENT_BINARY_DIR}/freej-version.rc")
     target_link_libraries(freej PRIVATE freej_movie_decoder freej_mixer freej_media_dependencies freej_filters freej_mozjs)
@@ -79,7 +79,7 @@ file(CONFIGURE OUTPUT "${PROJECT_BINARY_DIR}/editor-schemas.inc" CONTENT "@edito
 
 add_library(freej_editor OBJECT ../lib/clay/clay.c editor/layout.cpp editor/json.cpp editor/media.cpp editor/project.cpp editor/sequence.cpp editor/audition.cpp editor/render.cpp editor/frame_export.cpp editor/delivery.cpp editor/verify.cpp editor/titles.cpp editor/title_design.cpp editor/effects.cpp editor/mix.cpp editor/analysis.cpp editor/boundaries.cpp editor/suggestions.cpp editor/review_inputs.cpp)
 set_target_properties(freej_editor PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
-target_sources(freej_editor PRIVATE editor/play.cpp editor/beat_control.cpp editor/caption_glossary.cpp editor/limiter.cpp
+target_sources(freej_editor PRIVATE preview_sheet.cpp editor/play.cpp editor/beat_control.cpp editor/caption_glossary.cpp editor/limiter.cpp
     editor/video_index.cpp editor/preview_index.cpp
     editor/local_write.cpp editor/review_notes.cpp editor/geometry_cue.cpp vector_painter.cpp vector_effect_group.cpp isolated_effect.cpp editor/cue_bindings.cpp editor/create.cpp
     editor/project_yaml.cpp ../lib/mini-yaml/Yaml.cpp)

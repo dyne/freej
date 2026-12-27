@@ -410,11 +410,18 @@ preserve the exported path, SHA-256, frame range and layers.
 ```sh
 freej edit validate sequence.yaml --preset reference
 freej edit explain sequence.yaml --frame 12
+freej edit frame sequence.yaml --frame 12 --alpha straight -o ink.png
+```
+
+[Inspect the composite](edit-cli.md#preview-before-rendering) in `ink.png`.
+Check that the footage shows through the hole in the moving ink before export.
+
+```sh
 freej edit render sequence.yaml --preset reference -o vector-over-footage.mkv
 freej edit verify sequence.yaml vector-over-footage.mkv --target technical
 ```
 
-The moving ink has a transparent hole through which the footage shows. Standalone replay uses
+Standalone replay uses
 `vector.cueFrame("vector-overlay-v1.json", sha256, frame, 0)` on a 320×180
 VectorLayer. Change `exportPath` to a new filename to publish a revision.
 

@@ -149,6 +149,27 @@ def main():
         failure = render(script, 64, 48, 4, 2, "short.mkv", code=1)
         assert b"ended before" in failure.stderr and not list(work.glob("short.mkv*"))
 
+        # Decode the headless sheet and compare each tile with its rendered frame.
+        def preview(frames, output, code=0):
+            return run(executable, "edit", "preview", "--show", script, "--size", "64", "48",
+                       "--fps", "4", "--frames", frames, "-o", output, code=code)
+
+        sheet = "résumé.png"
+        preview("0,2,3", sheet)
+        pixels = decode(sheet)
+        width = 3 * (80 + 4) + 4
+        assert len(pixels) == width * (48 + 26 + 4) * 4
+        for column, frame in enumerate((0, 2, 3)):
+            for y in range(48):
+                start = ((4 + y) * width + 12 + column * 84) * 4
+                source = frame * size + y * 64 * 4
+                assert pixels[start:start + 256] == rgba[source:source + 256], (column, y)
+        preview("0", sheet, code=1)
+        assert decode(sheet) == pixels
+        for frames in ("0,0", "2,1", "0,", "1,4"):
+            preview(frames, "failed.png", code=1)
+            assert not list(work.glob("failed.png*"))
+
         # Live playback calls the same composition path and then updates the SDL
         # window surface. Its test tap records those presented pixels.
         capture = work / "live.rgba"

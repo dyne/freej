@@ -27,7 +27,7 @@ def check_skill_tree(skill, allowed_root):
     triggers = fields["description"]
     assert triggers.startswith("Use whenever FreeJ is mentioned") and len(triggers) < 200
     for topic in ("live video mixing", "captions", "subtitles", "footage editing", "file rendering",
-                  "Blender", "3D rendering", "3D objects", ".blend", "GLB", "glTF", "OSC"):
+                  "Blender", "3D rendering", "3D objects", ".blend", "GLB", "glTF", "OSC", "frei0r"):
         assert topic in triggers, topic
     assert (body.index("guide/editing-guide.md") < body.index("## Render a video")
             < body.index("## Run FreeJ live") < body.index("## Start from the media"))
@@ -231,6 +231,9 @@ def check_native_recipe(cli, skill, guide, root):
     preview = call(["freej", "edit", "preview", literal_project.name, "--around", "Slide",
                     "--context-frames", "1", "-o", "--screen", "--json"])
     assert preview["ok"] and (work / "--screen" / "preview.mkv").is_file()
+    sheet = call(["freej", "edit", "preview", literal_project.name, "--frames", "0,25",
+                  "--layout", "Portrait", "-o", "literal.png", "--json"])
+    assert sheet["view"]["id"] == "Portrait" and (work / "literal.png").is_file()
     print("Native recipe, layout and caption observations, and stale-revision recovery passed")
 
 def check_embedded_schemas():
@@ -284,16 +287,32 @@ def check_native_assembly(directory):
                             env=env,cwd=work,capture_output=True,timeout=30)
     assert result.returncode == 0 and json.loads(result.stdout)["revision"] == 4
     render_doc = (source_skill/"references/edit-cli.md").read_text().split("## Render a video", 1)[1]
-    recipe = render_doc.split("```sh\n", 1)[1].split("```", 1)[0]
-    commands = [shlex.split(line) for line in recipe.splitlines()]
+    review, delivery = re.findall(r"```sh\n(.*?)\n```", render_doc.split("\n## ", 1)[0], re.DOTALL)
+    commands = [shlex.split(line) for block in (review, delivery) for line in block.splitlines()]
     assert [command[:3] for command in commands] == [
-        ["freej", "edit", verb] for verb in ("capabilities", "validate", "render", "verify")
+        ["freej", "edit", verb] for verb in ("capabilities", "validate", "preview", "render", "verify")
     ]
     for command in commands:
         result = subprocess.run([*command, "--json"], env=env, cwd=work, capture_output=True, timeout=30)
-        assert result.returncode == 0 and json.loads(result.stdout)["ok"], (command, result.stderr, result.stdout)
+        assert result.returncode == 0, (command, result.stderr, result.stdout)
+        report = json.loads(result.stdout)
+        assert report["ok"], report
+        if command[2] == "preview":
+            assert (work / report["output"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+            assert report["frames"] == [74, 75]
     assert (work/"delivery.mkv").stat().st_size > 0
-    print("Native first edit: create, append, screen review, inverse, render and verify passed")
+    print("Native first edit: screen review, inverse, headless cut previews, render and verify passed")
+
+    scripting = (source_skill / "references/scripting.md").read_text().split("## Drive a live show with JavaScript", 1)[1]
+    show = scripting.split("```javascript\n", 1)[1].split("```", 1)[0]
+    (work / "show.js").write_text(show)
+    capture = shlex.split(scripting.split("```sh\n", 1)[1].split("```", 1)[0])
+    result = subprocess.run([*capture, "--json"], env=env, cwd=work, capture_output=True, timeout=30)
+    assert result.returncode == 0, (capture, result.stderr, result.stdout)
+    report = json.loads(result.stdout)
+    assert report["ok"] and report["frames"] == [0, 5, 9]
+    assert (work / "rectangle.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    print("Headless JavaScript preview passed")
 
 
 def check_python_starter(directory):

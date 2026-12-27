@@ -156,6 +156,29 @@ The patch schema exposes `append` with a complete clip and a new asset or null
 for asset reuse, and its generated inverse `remove_appended`. Both use the same
 validation, revision lock and atomic project publication as other patch operations.
 
+## Preview several frames
+
+Use a contact sheet to compare poses or check both sides of a cut without a
+window or a video encode. Each command creates one new PNG.
+
+```sh
+freej edit preview rough.yaml --frames 0,24,48 -o review.png --json
+freej edit preview --show title.js --size 1920 1080 --fps 30 --frames 15,45,75 -o poses.png
+```
+
+Choose 1–16 strictly increasing zero-based output frame numbers below
+10,000,000. At 30 fps, frame 45 starts at 1.5 seconds. Use a comma-separated
+list without spaces. The sheet reads left to right, then top to bottom. Each
+tile keeps the canvas aspect ratio, fits within 384 × 384 pixels and has its
+frame number below it. Use `edit frame` for a full-resolution detail or alpha.
+
+For a version-2 sequence, choose the same `--layout NAME` as the delivery.
+Keep samples inside the sequence duration. Pass `--allow-scripts` only for
+trusted show assets. For a direct show, supply the delivery size and cadence.
+The show runs once through the last requested tick. Stateful effects keep
+their history across samples. To review sound or continuous motion, use
+playback or a short clip preview.
+
 ## Review a saved sequence in a window
 
 `freej edit play` opens one version-2 sequence in a local SDL window. It uses

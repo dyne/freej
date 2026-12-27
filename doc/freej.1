@@ -60,6 +60,14 @@ interval as lossless Matroska FFV1/PCM without display pacing. An explicit live
 selection fails before opening an output. JSON results report the effective
 scheduler. Use a short project interval for a short A/V preview.
 .PP
+freej edit preview PROJECT --frames 0,24,48 -o SHEET.png [--layout NAME]
+.br
+freej edit preview --show SHOW.js --size W H --fps FPS --frames 0,24,48 -o SHEET.png
+.PP
+Capture 1 to 16 increasing zero-based frame numbers from a version-2 sequence
+or trusted show in one labeled PNG without opening a window. Separate frame
+numbers with commas and no spaces.
+.PP
 freej edit preview PROJECT --around CLIP_ID -o DIRECTORY [--context-frames N]
 .br
 freej edit patch PROJECT --patch PATCH [--dry-run] --json

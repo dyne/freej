@@ -1,37 +1,39 @@
 ---
 name: freej
-description: Use whenever FreeJ is mentioned, or for Blender, 3D rendering and 3D objects, .blend, GLB/glTF, live video mixing, effects, captions, subtitles, footage editing, file rendering, beat sync, or OSC.
+description: Use whenever FreeJ is mentioned or for frei0r, Blender, 3D rendering, 3D objects, .blend, GLB/glTF, live video mixing, effects, captions, subtitles, footage editing, file rendering, beat sync or OSC.
 ---
 
 # FreeJ
 
-On Windows, use `$freej = Get-ItemPropertyValue 'HKCU:\Software\Dyne\FreeJ' -Name Executable` and `& $freej --help`. Setup records the exact path there, including custom locations.
-The default is `%LOCALAPPDATA%\Programs\FreeJ\bin\freej.exe`. For a portable ZIP, use `bin\freej.exe` inside the extracted folder.
-The [Windows guide](guide/windows.md) covers layers, live playback and `edit render --show`.
+Use the [FreeJ guide](guide/editing-guide.md) to choose between a live show and a saved sequence.
 
-For the full release, use `bin/freej`, `freej -h` for live options, and `freej edit --help` for saved edits. Check `freej edit capabilities` and the bundled frei0r reference for effects, controls and presets.
-For “sync to the beat”, “pulse this value”, or “pulse this parameter”, [choose a signal and bind the control](references/automation.md#sync-to-the-beat-or-pulse-a-control).
-Use the [FreeJ guide](guide/editing-guide.md) to choose a live show or saved sequence.
+- On Windows, use `$freej = Get-ItemPropertyValue 'HKCU:\Software\Dyne\FreeJ' -Name Executable` and `& $freej --help`.
+  Setup records custom paths there. The default is `%LOCALAPPDATA%\Programs\FreeJ\bin\freej.exe`.
+  For a portable ZIP use its `bin\freej.exe`. Check the [Windows subset](guide/windows.md) before choosing commands.
+- In the full release use `bin/freej`, `freej -h` for live options and `freej edit --help` for saved edits.
+  [Look up frei0r filters, mixers and generators](references/layers.md#find-a-frei0r-plugin) and confirm support in the selected binary.
 
-When a user asks for a cue, score, timeline, or scenes assembled in YAML, deliver a
-native FreeJ sequence that opens directly with `freej edit play`. Use documented
-native cue types and sequence bindings. JavaScript may generate native assets or
-provide explicitly requested live interaction. Do not introduce a private score
-schema, sidecar manifest, wrapper player, or script that must interpret the YAML.
-If native FreeJ cannot represent a requested behavior, identify the exact missing
-capability and ask before changing the delivery format.
+For cues, scores, timelines or scenes requested in YAML, deliver a native
+sequence that opens directly with `freej edit play`. Use documented bindings.
+JavaScript may generate native assets or provide requested live interaction.
+Avoid private schemas, sidecar manifests and wrapper players. Reserve Python
+for requested automation, batch authoring or importing external data.
+If a feature, preset or executable is missing, report the exact blocker and
+ask before changing the tool or delivery format.
 
 ## Render a video
 
-Render a single JavaScript show with [`freej edit render --show`](references/edit-cli.md#render-a-javascript-show).
-Use YAML or JSON when composing shows, soundtracks, footage, or layouts.
-For a saved edit, validate the project, deliver the file with
-`freej edit render PROJECT -o FILE`, then run `freej edit verify PROJECT FILE`
-and report its result and the output path. See the [render workflow](references/edit-cli.md#render-a-video).
-
-Reserve Python helpers for requested automation, batch authoring, or importing
-external data. If FreeJ or the requested preset is unavailable, report the exact
-blocker. Ask before changing the rendering tool or the requested delivery format.
+1. Choose a [trusted JavaScript show](references/edit-cli.md#render-a-javascript-show)
+   for a single animation, or YAML/JSON for a [saved edit](references/edit-cli.md#render-a-video).
+   Validate saved edits against the chosen preset. Keep the same layout throughout review and delivery.
+2. **Preview before rendering.** [Make a contact sheet](references/edit-cli.md#preview-before-rendering)
+   with `freej edit preview` and `--frames`. Open the PNG yourself with an image tool. Compare the composition, legibility
+   and key poses with the prompt. Play a short preview to check timing or sync.
+   Fix mismatches and preview the changed moments again.
+   If you cannot inspect the images, say what remains unchecked.
+3. Render the reviewed revision. For saved edits run `freej edit verify PROJECT FILE`.
+   Deliver the output path, project, inputs and verification result. Distinguish
+   what you saw in the preview from what the file checks established.
 
 ## Run FreeJ live
 
@@ -46,10 +48,10 @@ Use the [recording and streaming guide](references/scripting.md#record-a-live-pe
 
 ## Choose the next task
 
+- For “sync to the beat” or “pulse this parameter”, [choose a signal and bind the control](references/automation.md#sync-to-the-beat-or-pulse-a-control).
 - [Choreography](references/choreography.md) covers motion direction, eased
   entrances, staggered accents, reduced motion and saved keyframes.
-- [Layers and frei0r controls](references/layers.md): draw with VectorLayer,
-  add generators, filter or mix layers, and drive parameters from time or sound.
+- [Layers](references/layers.md) covers drawing, generators, filters and mixers.
 - [SVGLayer and LunaSvgLayer](references/layers.md#animate-retained-svg) covers
   SVG authoring, part selection, transforms and the bundled bolt and washer show.
 - [Captions and subtitles](references/design.md#animate-spoken-words-in-live-captions)
@@ -74,10 +76,11 @@ Use the [recording and streaming guide](references/scripting.md#record-a-live-pe
 
 For a saved edit, probe inputs with `freej edit probe FILE` and select
 absolute stream indices. Use frame ranges for VFR presentation intervals.
-Check `freej edit schema sequence`. Keep source paths project-relative,
-use rational times, and validate before preview or render.
+Check `freej edit schema sequence`. Keep source paths project-relative
+and use rational times.
 
-Copy the shipped `interview.mov` beside the new edit, then run:
+Copy the shipped `interview.mov` beside the new edit, and run the following commands.
+On a headless host replace the last command with a [contact sheet](references/edit-cli.md#render-a-video).
 
 ```sh
 freej edit create rough --video interview.mov --video-stream 0 --audio interview.mov --audio-stream 1 --duration 3 --fps 25 --size 640 360
@@ -92,25 +95,10 @@ Use `--at NUM/DEN` for an exact position. For undo, save the returned inverse
 patch and apply it against its revision. See [append and undo](guide/editor.md#append-a-clip-with-undo)
 or the [hand-authored interview](references/timeline.md#start-a-sequence-from-a-probed-asset).
 
-## Review and deliver
-
-Watch with `freej edit play PROJECT`. Space pauses, Right advances one paused
-frame, Left moves back five seconds, R reloads, L switches layouts, N adds a
-note, A approves a watched layout and Q closes. Use `--start` and `--pause-at`
-for exact sequence positions. Reload in the player after saving an edit,
-including edits generated by scripts. Use the same `--layout NAME` for review,
-explain, swatch, preview, render and verify. See the [keynote walkthrough](guide/editor.md#assemble-and-revise-the-keynote)
-and its [editable projects](guide/editor-demo/keynote).
-
-Follow the [file delivery workflow](references/edit-cli.md#render-a-video).
-Keep the project, inputs, and verification report with the output. Notes and
-approvals bind the watched revision and inputs. Revalidate after source changes.
-
 ## Report formats and patch recovery
 
-Use YAML for new projects, patch files, and CLI reports. Select `--json` for
-machine-readable output when needed. The project filename controls how FreeJ
-saves it. See [command output and behavior](references/edit-cli.md#command-reference).
+Use YAML for new projects, patches and reports. The project extension selects
+the saved format. Use `--json` for machine-readable reports.
 
 Reports are one mapping on stdout. Inspect
 `error.code`, `error.field`, `error.message` and exit status. A failed

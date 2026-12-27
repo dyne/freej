@@ -126,28 +126,63 @@ A Picture node reading the layer sees its pixels before screen placement.
 Use [`Picture.filter(screen, …)`](../guide/scripting-picture.md) to grade
 the composed screen.
 
-## Add a frei0r generator
+## Find a frei0r plugin
 
-List the plugins from the binary that will run the show or export the edit.
-Use `plugin_type` to distinguish a zero-input `source`, a one-input `filter`,
-and `mixer2` and `mixer3` plugins.
+Start in the installed skill's `references/` directory. Bundled builds generate
+`frei0r-index.md` by use (correction, keying, transitions, generators and more).
+Follow a plugin link to `frei0r-reference.md` for its inputs, controls and
+supported operations. Query `.abi_inventory.plugins[]` in `frei0r-inventory.json`
+for the same build, including rejected plugins.
+
+For the full editor, check the **actual executable** before choosing a plugin.
+Filter the report locally to keep the result small. In JavaScript use
+`Picture.catalog().effects` on builds with Picture support.
 
 ```sh
 freej edit capabilities --json > capabilities.json
-jq '.effects[] | select(.plugin_type == "source") | {id, display_name, registration}' capabilities.json
-jq '.effects[] | select(.id == "builtin:brightness") | {id, registration, parameters}' capabilities.json
+jq -r '.effects[] | select(.plugin_type == "source") | [.id, .registration] | @tsv' capabilities.json
+jq '.effects[] | select(.registration == "brightness") | {id, registration, parameters}' capabilities.json
 jq '.effect_geometry' capabilities.json
 ```
 
-In a show, `Picture.catalog()` exposes the same inventory. The installation
-also generates `frei0r-index.md` and `frei0r-reference.md` in this skill's
-references directory. A generator takes the descriptor's **registration**
-in `new GeneratorLayer(width, height, registration)`. Attach it to a screen,
-start it and let the engine publish a frame before sampling it. Use the
-descriptor's **stable ID** for Picture operations or saved placements.
+Use the returned `id` for Picture and saved edits, `registration` for live
+constructors and supported `pN` controls for saved parameters. Check domains,
+defaults and interpolation. Validate the selected canvas and placement.
+If a plugin is missing, [inspect its registration](timeline.md#when-a-plugin-is-unavailable).
+On Windows check `& $freej --help` and use `& $freej --frei0r-info` when advertised.
 
-`generator.parameters` lists the generator's parameter names. The JavaScript
-GeneratorLayer interface currently exposes those names for inspection.
+### Browse the upstream catalogue
+
+The [frei0r Linux Portable release](https://github.com/dyne/frei0r/releases/latest)
+ships `frei0r-*_linux-portable.tar.gz`. Inside the extracted directory choose
+**one** `plugins.json` for your architecture. Version 3.9.2 has 169 plugins and
+508 parameters in each of `x86_64`, `arm_64`, `arm_hf` and `riscv_64`.
+FreeJ's Linux static archive also carries its build's `provenance/frei0r/plugins.json`.
+Versions and host support can differ.
+
+| Numeric `plugin_type` | FreeJ type | Inputs | Example |
+| --- | --- | --- | --- |
+| 0 | `filter` | One image | `brightness` |
+| 1 | `source` | None, generates an image | `test_pat_B` |
+| 2 | `mixer2` | Two ordered images | `addition` |
+| 3 | `mixer3` | Three ordered images | `RGB` |
+
+List two-input mixers or inspect a plugin by its case-sensitive upstream ID.
+Parameter `index` starts at zero. For example, brightness index 0 maps to
+`p1` in FreeJ's built-in descriptor. Confirm the host ID and controls above.
+
+```sh
+jq -r '.plugins[] | select(.plugin_type == 2) | [.id, .explanation] | @tsv' x86_64/plugins.json
+jq '.plugins[] | select(.id == "brightness") | {name, explanation, parameters}' x86_64/plugins.json
+```
+
+## Add a frei0r generator
+
+Use the **registration** from the [source descriptor](#find-a-frei0r-plugin)
+in `new GeneratorLayer(width, height, registration)`. Attach it to a screen,
+start it and let the engine publish a frame before sampling it.
+
+`generator.parameters` exposes parameter names for inspection.
 For parameterized motion around a generator, drive a filter on its output or
 a mixer that takes its output as one of the inputs.
 

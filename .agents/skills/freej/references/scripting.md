@@ -157,7 +157,15 @@ echo("Rendered 24 live frames");
 quit();
 ```
 
-For a headless scene check on SDL3, run `SDL_VIDEODRIVER=dummy freej -c -D 1 -s 80x60 -j show.js` and check its completion message. Scripted startup quit returns status 1. For a video file, build a saved edit using clips, keyframes, or exported cues and run `freej edit render`.
+Save the example as `show.js`. For a [headless preview](edit-cli.md#preview-before-rendering),
+open the sheet and check that the mint rectangle moves right across the dark blue background.
+
+```sh
+freej edit preview --show show.js --size 80 60 --fps 24 --frames 0,5,9 -o rectangle.png
+```
+
+For a video file, [render the show directly](edit-cli.md#render-a-javascript-show).
+Classic live startup with `quit()` returns status 1.
 
 For a seeded VectorLayer drawing, run the
 [two-ink print study](drawing.md#worked-two-ink-example).
