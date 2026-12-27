@@ -67,8 +67,8 @@ unavailable desktop capture matrix in `windows.md`.
 SpiderMonkey is statically linked with its merged Rust/support archive, with
 jemalloc disabled. It needs no external JS DLL, ICU data directory, startup
 snapshot or engine scripts. Its system/compiler runtime dependencies are
-recorded with the other imports. The installed show exercises the actual JS
-runtime and embedded frei0r filter with the installed frei0r directory discovered automatically.
+recorded with the other imports. The installed show exercises the JS runtime
+and discovers the packaged frei0r filter automatically.
 
 FreeJ is covered by `COPYING`; authors are in `AUTHORS`. `licenses/mozjs` contains
 Mozilla's root LICENSE, its configured readable `license.html`, original
