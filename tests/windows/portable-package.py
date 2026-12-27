@@ -44,6 +44,16 @@ def pe_imports(objdump, path):
     return re.findall(r'^\s+DLL Name:\s*(\S+)', result.stdout, re.M)
 
 
+# The three no-op f0r_init callbacks corrected by frei0r-init.patch also
+# return failure in these upstream v3.10.0 DLLs. Match the bytes so a
+# corrected build with the same filenames automatically takes precedence.
+FAILED_INITIALIZERS = {
+    'filter/autothresh0ld.dll': 'e1e8a46790cb9928dba6a3ad1025545bd6e0ca8402291826b502fa190f018244',
+    'filter/colorenhance.dll': 'f26e2f77a4668fe538fbf2ec8eb8aed02e799658b1d7a320ac0d78664c279632',
+    'filter/pixs0r.dll': '41ea17c1d27a45bfa9d9e38773d04961f78ab1e8f1f1f4f878c37edf7bb06fb9',
+}
+
+
 def release_plugins(archive, objdump, temporary):
     version_match = re.fullmatch(r'frei0r-([0-9]+\.[0-9]+\.[0-9]+)_win64\.zip', archive.name)
     if not version_match:
@@ -51,6 +61,7 @@ def release_plugins(archive, objdump, temporary):
     version = version_match[1]
     source = f'https://github.com/dyne/frei0r/releases/tag/v{version}'
     plugins = {}
+    builtin_fallbacks = {}
     seen = set()
     with zipfile.ZipFile(archive) as release:
         root = archive.stem + '/'
@@ -75,12 +86,18 @@ def release_plugins(archive, objdump, temporary):
             for name in names:
                 if re.fullmatch(r'ucrtbased\.dll|(?:msvcr|msvcp|vcruntime)[0-9]+(?:_[0-9]+)?d\.dll', name, re.I):
                     raise ValueError(f'{source}: {relative} imports debug CRT {name}. A Release build is required.')
-            plugins[relative] = dict(sha256=sha(module), imports=names)
+            digest = sha(module)
+            if FAILED_INITIALIZERS.get(relative) == digest:
+                builtin_fallbacks[relative] = dict(sha256=digest, reason='f0r_init returned zero')
+                print(f'Using builtin:{module.stem} for {relative} because its initializer fails')
+                continue
+            plugins[relative] = dict(sha256=digest, imports=names)
     if 'filter/brightness.dll' not in plugins:
         raise ValueError(f'{archive.name} is missing the reference brightness filter')
     return dict(version=version, release=source,
                 source_archive=f'https://github.com/dyne/frei0r/archive/refs/tags/v{version}.tar.gz',
-                archive=archive.name, archive_sha256=sha(archive), plugins=plugins)
+                archive=archive.name, archive_sha256=sha(archive), plugins=plugins,
+                builtin_fallbacks=builtin_fallbacks)
 
 
 def stage_release_plugins(a, destination, licenses, available, system_files):

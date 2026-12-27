@@ -157,6 +157,12 @@ Windows packaging downloads the latest stable frei0r Windows ZIP from GitHub
 and checks its SHA-256 digest and x64 DLL imports. A release that depends on the
 MSVC debug runtime cannot be packaged.
 
+Three DLLs in frei0r 3.10.0 report initialization failure. Use the bare IDs
+`autothresh0ld`, `colorenhance` and `pixs0r` to select the corrected built-in
+filters. Packaging excludes only those exact DLL hashes and records them in
+`share/doc/freej/provenance/frei0r-release.json`. Updated DLLs are tested
+and selected automatically.
+
 ## Run a JavaScript show
 
 ```powershell

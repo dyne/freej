@@ -50,6 +50,27 @@ class ArchivePolicy(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'debug CRT'):
                     packager.release_plugins(archive, 'objdump', output)
 
+    def test_frei0r_fallback_only_for_exact_failed_module(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / 'frei0r-3.10.0_win64.zip'
+            relative = 'filter/pixs0r.dll'
+            with zipfile.ZipFile(archive, 'w') as package:
+                for name, data in {'VERSION.txt': '3.10.0', 'LICENSE.txt': 'license', 'AUTHORS.txt': 'authors',
+                                   'filter/brightness.dll': 'PE fixture', relative: 'broken'}.items():
+                    package.writestr(archive.stem + '/' + name, data)
+            output = root / 'extracted'
+            output.mkdir()
+            with mock.patch.object(packager, 'pe_imports', return_value=['KERNEL32.dll']):
+                release = packager.release_plugins(archive, 'objdump', output)
+                self.assertIn(relative, release['plugins'])
+                self.assertEqual(release['builtin_fallbacks'], {})
+                digest = release['plugins'][relative]['sha256']
+                with mock.patch.dict(packager.FAILED_INITIALIZERS, {relative: digest}):
+                    release = packager.release_plugins(archive, 'objdump', output)
+                self.assertEqual(set(release['plugins']), {'filter/brightness.dll'})
+                self.assertEqual(release['builtin_fallbacks'][relative]['sha256'], digest)
+
     def test_windows_skill_is_self_contained_without_checkout_symlinks(self):
         with tempfile.TemporaryDirectory(prefix='freej-skill-') as temp:
             root = Path(temp)
