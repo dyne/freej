@@ -128,21 +128,31 @@ def gpu_smoke(executable, fixtures, env, work):
 def frei0r_smoke(executable, fixtures, env, work):
     root = executable.parent / 'frei0r-1'
     expected = {path.relative_to(root).as_posix() for path in root.glob('*/*.dll')}
+    provenance = executable.parent.parent / 'share/doc/freej/provenance/frei0r-release.json'
+    release = json.loads(provenance.read_text(encoding='utf-8'))
+    assert expected == set(release['plugins']), 'Packaged frei0r inventory differs from release provenance'
+    fallbacks = {Path(path).stem for path in release['builtin_fallbacks']}
     assert 'filter/brightness.dll' in expected, 'Missing the installed frei0r DLLs'
     log = work / 'frei0r-info.log'
     run_freej(executable, ['--frei0r-info'], fixtures, env, log, marker=b'dll:brightness')
     actual = set()
+    builtins = set()
     for line in log.read_text(encoding='utf-8', errors='replace').splitlines():
+        if line.startswith('builtin:') and line.split('\t')[1] == 'filter':
+            builtins.add(line.split('\t')[0].removeprefix('builtin:'))
         if line.startswith('dll:'):
             fields = line.split('\t')
             assert len(fields) == 3 and fields[1] != 'unavailable', line
             actual.add(Path(fields[2]).relative_to(root).as_posix())
     assert actual == expected, (expected - actual, actual - expected)
 
-    # Require explicit DLL dispatch so the test cannot pass via a built-in fallback.
+    assert fallbacks <= builtins, f'Missing built-in replacements: {fallbacks - builtins}'
+    # Require DLL dispatch for the reference pair and exercise the real bare-ID
+    # lookup for every filter supplied by the corrected static bundle.
+    extra = ''.join(f'layer.add_filter(new Filter({json.dumps(name)})); ' for name in sorted(fallbacks))
     show = work / 'frei0r-show.js'
     show.write_text('var layer = new GeneratorLayer(16, 16, "dll:test_pat_B"); '
-                    'layer.add_filter(new Filter("dll:brightness")); '
+                    'layer.add_filter(new Filter("dll:brightness")); ' + extra +
                     'add_layer(layer); layer.start(); run(); quit();', encoding='utf-8')
     capture = work / 'frei0r-show.rgba'
     run_freej(executable, ['-j', str(show)], fixtures, dict(env, FREEJ_SHOW_CAPTURE=str(capture)),
