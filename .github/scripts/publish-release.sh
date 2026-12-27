@@ -60,13 +60,7 @@ notes=$(mktemp)
         -f previous_tag_name="$previous" --jq .body
     printf '\n<details><summary>Commits since %s</summary>\n\n' "$previous"
     git log --no-merges --reverse --format='- %s (%h)' "$previous..$GITHUB_SHA"
-    printf '\n</details>\n\n## Downloads\n\n'
-    echo "The Linux amd64 static musl package uses built-in frei0r effects and extracts into freej/, with the release version in freej/VERSION."
-    echo "BlenderLayer uses the Ray CPU renderer in this package. The Blender playback example is in freej/examples/javascript/blender-playback/."
-    echo "Ubuntu 24.04 amd64 and arm64 users can install the matching dynamic .deb with sudo apt install ./freej-ubuntu-24.04-ARCH-dynamic.deb. It uses Ubuntu's shared libraries and includes SDL3 with runtime driver loading."
-    echo "On Windows x64, run the Inno Setup installer. It includes bin/freej.exe, its DLLs, and the documentation."
-    echo "The Windows installer is unsigned."
-    echo "GitHub provides the source archives. SHA256SUMS contains the checksums for the Linux and Windows downloads."
+    printf '\n</details>\n'
     printf "\n[Build and test results](%s/%s/actions/runs/%s) for commit \`%s\`.\n" \
         "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA"
 } > "$notes"
