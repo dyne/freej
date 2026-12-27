@@ -62,10 +62,22 @@ add_test(NAME windows-bundle COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SO
 set_tests_properties(windows-bundle PROPERTIES TIMEOUT 90
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;FREI0R_PATH=;FREEJ_PLUGIN_PATH=;HOME=")
 
+add_library(windows-frei0r-test-filter MODULE frei0r-dll.c)
+add_library(windows-frei0r-test-source MODULE frei0r-dll.c)
+foreach(fixture windows-frei0r-test-filter windows-frei0r-test-source)
+    target_include_directories(${fixture} PRIVATE "${FREEJ_FREI0R_INCLUDE}")
+endforeach()
+target_compile_definitions(windows-frei0r-test-source PRIVATE TEST_SOURCE)
+add_test(NAME windows-frei0r-dll COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/frei0r-dll.py"
+    --freej "$<TARGET_FILE:freej>" --ffmpeg "${FREEJ_FIXTURE_FFMPEG}"
+    --filter "$<TARGET_FILE:windows-frei0r-test-filter>" --source "$<TARGET_FILE:windows-frei0r-test-source>"
+    --scratch "${CMAKE_CURRENT_BINARY_DIR}/frei0r-dll")
+set_tests_properties(windows-frei0r-dll PROPERTIES TIMEOUT 90)
+
 add_test(NAME windows-show COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/show.py"
     --freej "$<TARGET_FILE:freej>" --ffmpeg "${FREEJ_FIXTURE_FFMPEG}" --platform windows
     --scratch "${CMAKE_CURRENT_BINARY_DIR}/show")
-set_tests_properties(windows-show PROPERTIES TIMEOUT 90)
+set_tests_properties(windows-show PROPERTIES TIMEOUT 90 ENVIRONMENT "FREI0R_PATH=")
 
 find_program(FREEJ_TEST_PWSH pwsh HINTS "$ENV{ProgramFiles}/PowerShell/7" REQUIRED)
 add_test(NAME windows-powershell-help COMMAND "${FREEJ_TEST_PWSH}" -NoProfile -File

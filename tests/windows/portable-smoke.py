@@ -125,6 +125,32 @@ def gpu_smoke(executable, fixtures, env, work):
     return report
 
 
+def frei0r_smoke(executable, fixtures, env, work):
+    root = executable.parent / 'frei0r-1'
+    expected = {path.relative_to(root).as_posix() for path in root.glob('*/*.dll')}
+    assert 'filter/brightness.dll' in expected, 'Missing the installed frei0r DLLs'
+    log = work / 'frei0r-info.log'
+    run_freej(executable, ['--frei0r-info'], fixtures, env, log, marker=b'dll:brightness')
+    actual = set()
+    for line in log.read_text(encoding='utf-8', errors='replace').splitlines():
+        if line.startswith('dll:'):
+            fields = line.split('\t')
+            assert len(fields) == 3 and fields[1] != 'unavailable', line
+            actual.add(Path(fields[2]).relative_to(root).as_posix())
+    assert actual == expected, (expected - actual, actual - expected)
+
+    # Require explicit DLL dispatch so the test cannot pass via a built-in fallback.
+    show = work / 'frei0r-show.js'
+    show.write_text('var layer = new GeneratorLayer(16, 16, "dll:test_pat_B"); '
+                    'layer.add_filter(new Filter("dll:brightness")); '
+                    'add_layer(layer); layer.start(); run(); quit();', encoding='utf-8')
+    capture = work / 'frei0r-show.rgba'
+    run_freej(executable, ['-j', str(show)], fixtures, dict(env, FREEJ_SHOW_CAPTURE=str(capture)),
+              work / 'frei0r-show.log')
+    assert capture.stat().st_size > 0, 'No frame rendered by the installed frei0r DLLs'
+    return len(actual)
+
+
 def smoke_installed(a):
     work = a.logs.resolve()
     env = runtime_env(work)
@@ -132,7 +158,8 @@ def smoke_installed(a):
     run_freej(executable, ['-h'], fixtures, env, work / 'help.log', marker=b'usage')
     run_freej(executable, MEDIA, fixtures, env, work / 'playback.log', marker=PLAYBACK_MARKER)
     gpu_smoke(executable, fixtures, env, work)
-    print('Installed FreeJ help, playback, GPU selection diagnostics and exact CPU fallback passed.')
+    plugins = frei0r_smoke(executable, fixtures, env, work)
+    print(f'Installed FreeJ help, playback, GPU diagnostics and {plugins} frei0r DLL registrations passed.')
 
 
 def smoke(a):
@@ -185,9 +212,10 @@ def smoke(a):
         run('unsupported-option', ['--unsupported-option'], 1)
         run('missing-script', ['-j', 'missing-show.js'], 1, b'missing-show.js')
         report['gpu'] = gpu_smoke(executable, fixtures, env, work)
+        report['frei0r_dlls'] = frei0r_smoke(executable, fixtures, env, work)
         save()
         # Reuse all settled reference pixels and error/close contracts. Its child
-        # processes inherit the same clean PATH and empty plugin directories.
+        # processes inherit the clean PATH and discover the packaged DLLs by default.
         result = subprocess.run([sys.executable, str(Path(__file__).with_name('show.py')),
             '--freej', str(executable), '--platform', 'windows', '--reference-only',
             '--show', str(package / 'share/freej/show.js'), '--fixtures-dir', str(fixtures),

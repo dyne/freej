@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[2]
 EXPECTED_TESTS = {'mixer-portable', 'windows-libraries', 'windows-decoder', 'windows-engine-probe',
-                  'windows-playback', 'windows-mix', 'windows-bundle', 'windows-show',
+                  'windows-playback', 'windows-mix', 'windows-bundle', 'windows-show', 'windows-frei0r-dll',
                   'gpu-platforms-windows', 'gpu-platforms-windows-smoke', 'windows-powershell-help', 'windows-artwork'}
 
 

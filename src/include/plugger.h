@@ -66,6 +66,14 @@ class Plugger {
   // Canonical registration IDs, never ambiguous display names. Sources and
   // multi-input mixers require their own host and cannot attach to one layer.
   std::shared_ptr<FilterInstance> create_filter(const std::string &identity);
+#ifdef HAVE_WINDOWS
+  std::shared_ptr<FilterInstance> create_generator(const std::string &identity);
+  struct DllInfo {
+    std::string id, path, kind, error;
+  };
+  std::vector<DllInfo> dll_inventory();
+  static const char *frei0r_kind(int kind);
+#endif
   // Configure-time producer facts, available without a stage/plugin directory.
   // Returns nullptr for directory providers or an unknown metadata name.
   const char *bundle_metadata(const std::string &name) const;
@@ -81,6 +89,9 @@ class Plugger {
   Plugger(const Plugger &) = delete;
   Plugger &operator=(const Plugger &) = delete;
   void addsearchdir(const char *dir);
+#ifdef HAVE_WINDOWS
+  std::shared_ptr<FilterInstance> create_windows_effect(const std::string &identity, int kind);
+#endif
   struct State;
   State *state;
 };

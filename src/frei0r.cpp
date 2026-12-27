@@ -25,13 +25,25 @@
 
 #ifdef WITH_FREI0R
 
-#ifndef FREEJ_FREI0R_BUNDLED
+#ifdef HAVE_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#undef ERROR
+#include <filesystem>
+#elif !defined(FREEJ_FREI0R_BUNDLED)
 #include <dlfcn.h>
 #endif
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
 #include <map>
+#include <memory>
+#include <utility>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -59,10 +71,24 @@ struct Frei0rCallbacks {
   decltype(&::f0r_update2) update2;
 };
 
-#ifndef FREEJ_FREI0R_BUNDLED
+using Library = std::unique_ptr<void, void (*)(void *)>;
+
+#if defined(HAVE_WINDOWS) || !defined(FREEJ_FREI0R_BUNDLED)
+void close_library(void *handle) {
+#ifdef HAVE_WINDOWS
+  FreeLibrary(static_cast<HMODULE>(handle));
+#else
+  dlclose(handle);
+#endif
+}
+
 template<class Function>
 Function symbol(void *handle, const char *name) {
+#ifdef HAVE_WINDOWS
+  return reinterpret_cast<Function>(GetProcAddress(static_cast<HMODULE>(handle), name));
+#else
   return reinterpret_cast<Function>(dlsym(handle, name));
+#endif
 }
 
 Frei0rCallbacks directory_callbacks(void *handle) {
@@ -87,6 +113,7 @@ Frei0rCallbacks directory_callbacks(void *handle) {
 struct Freior::Module {
   Frei0rCallbacks abi;
   const void *identity;
+  Library library;
   unsigned users = 0;
   bool initialized = false;
   f0r_plugin_info_t info{};
@@ -99,12 +126,10 @@ struct Freior::Module {
   // table while it is being replaced. Instance buffers/controls stay separate.
   std::mutex calls;
 
-  Module(Frei0rCallbacks callbacks, const void *key) : abi(callbacks), identity(key) {}
+  Module(Frei0rCallbacks callbacks, const void *key, Library handle)
+    : abi(callbacks), identity(key), library(std::move(handle)) {}
   ~Module() {
     if (initialized) abi.deinit();
-#ifndef FREEJ_FREI0R_BUNDLED
-    dlclose(const_cast<void *>(identity));
-#endif
   }
 
   struct Catalog {
@@ -162,16 +187,15 @@ struct Freior::Module {
     return true;
   }
 
-  static Module *acquire(Catalog &loaded, const void *key, const Frei0rCallbacks &abi, std::string *failure = nullptr) {
+  static Module *acquire(Catalog &loaded, const void *key, const Frei0rCallbacks &abi,
+                         std::string *failure, Library library = {nullptr, nullptr}) {
     auto found = loaded.entries.find(key);
     if (found != loaded.entries.end()) {
-#ifndef FREEJ_FREI0R_BUNDLED
-      dlclose(const_cast<void *>(key)); // balance this open of an already registered DSO
-#endif
+      // The local library handle balances this open of an already registered DLL or DSO.
       ++found->second->users;
       return found->second;
     }
-    std::unique_ptr<Module> candidate(new Module(abi, key));
+    auto candidate = std::make_unique<Module>(abi, key, std::move(library));
     if (!candidate->start()) {
       if (failure) *failure = candidate->failure;
       return nullptr;
@@ -180,14 +204,34 @@ struct Freior::Module {
     loaded.entries.emplace(key, candidate.get());
     return candidate.release();
   }
-#ifndef FREEJ_FREI0R_BUNDLED
-  static Module *open(const char *file) {
+#if defined(HAVE_WINDOWS) || !defined(FREEJ_FREI0R_BUNDLED)
+  static Module *open(const char *file, std::string *failure) {
     Catalog &loaded = catalog();
     std::lock_guard<std::mutex> lock(loaded.mutex);
-    void *handle = dlopen(file, RTLD_LAZY | RTLD_LOCAL);
-    return handle ? acquire(loaded, handle, directory_callbacks(handle)) : nullptr;
-  }
+#ifdef HAVE_WINDOWS
+    auto path = std::filesystem::path(std::u8string(file, file + std::strlen(file)));
+    auto handle = LoadLibraryExW(path.make_preferred().c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!handle) {
+      const auto error = GetLastError();
+      *failure = "cannot load DLL (Windows error " + std::to_string(error) + ")";
+      if (error == ERROR_MOD_NOT_FOUND) *failure += ": check the plugin's runtime dependencies";
+      if (error == ERROR_BAD_EXE_FORMAT) *failure += ": expected an x64 Windows DLL";
+      return nullptr;
+    }
 #else
+    auto handle = dlopen(file, RTLD_LAZY | RTLD_LOCAL);
+    if (!handle) {
+      const char *reason = dlerror();
+      if (reason) *failure = reason;
+      return nullptr;
+    }
+#endif
+    Library library(handle, close_library);
+    return acquire(loaded, handle, directory_callbacks(handle), failure, std::move(library));
+  }
+#endif
+#ifdef FREEJ_FREI0R_BUNDLED
   static Module *open(const f0r_plugin_descriptor_t *d, std::string *failure) {
     if (!d->get_param_info || !d->set_param_value || !d->get_param_value) {
       *failure = "required bundle parameter callback is missing";
@@ -222,10 +266,11 @@ Freior::~Freior() {
 
 int Freior::open(char *file) {
   if (opened || !file) return 0;
-#ifdef FREEJ_FREI0R_BUNDLED
-  return 0;
+#if defined(HAVE_WINDOWS) || !defined(FREEJ_FREI0R_BUNDLED)
+  open_failure.clear();
+  return finish_open(Module::open(file, &open_failure));
 #else
-  return finish_open(Module::open(file));
+  return 0;
 #endif
 }
 
@@ -432,7 +477,7 @@ unsigned Freior::input_count() const {
 
 bool Freior::process_frames(FilterInstance *inst, double seconds, const Frei0rFrame *inputs, size_t count) {
   const unsigned expected = input_count();
-  if (!expected || count != expected || !inputs || inst->frame_width_ < 8 || inst->frame_height_ < 8 ||
+  if (count != expected || (expected && !inputs) || inst->frame_width_ < 8 || inst->frame_height_ < 8 ||
       inst->frame_width_ > 2048 || inst->frame_height_ > 2048 ||
       inst->frame_width_ % 8 || inst->frame_height_ % 8) return false;
   const uint32_t *frames[3] = {};

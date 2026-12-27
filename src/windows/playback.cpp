@@ -474,7 +474,7 @@ struct ShowHost::State {
         frame = layer->svg->frame();
 #endif
       } else if (layer->generator) {
-        auto *pixels = layer->generator->process_at(double(clock - layer->start_time) / million, nullptr);
+        auto *pixels = layer->generator->process_frames_at(double(clock - layer->start_time) / million, nullptr, 0);
         if (!pixels) throw std::runtime_error("cannot render frei0r source");
         frame = {pixels, layer->width, layer->height, layer->width * 4};
       }
@@ -563,15 +563,7 @@ ShowLayer *ShowHost::create(Artwork kind, int width, int height, const std::stri
     layer->operation = freej_mixer::Operation::source_alpha;
     layer->natural_size = kind == Artwork::text;
     if (kind == Artwork::generator) {
-      std::string_view identity(registration);
-      if (identity.starts_with("builtin:")) identity.remove_prefix(8);
-      const auto catalog = state_->registry.catalog();
-      const auto found = std::find_if(catalog.begin(), catalog.end(),
-        [&](const auto &entry) { return entry.first == identity; });
-      auto *plugin = found == catalog.end() ? nullptr : dynamic_cast<Freior *>(found->second.get());
-      if (!plugin || plugin->info.plugin_type != F0R_PLUGIN_TYPE_SOURCE)
-        throw std::runtime_error("GeneratorLayer requires a frei0r source registration: " + registration);
-      auto source = std::make_shared<FilterInstance>(plugin);
+      auto source = state_->registry.create_generator(registration);
       if (!source->prepare_frame(width, height))
         throw std::runtime_error("cannot initialize frei0r source (dimensions must be multiples of 8 in [8, 2048])");
       layer->generator = std::move(source);

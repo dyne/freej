@@ -1,3 +1,6 @@
+#include <config.h>
+#include <frei0r_freej.h>
+#include <plugger.h>
 #include "playback.h"
 #include "show_host.h"
 #include "gpu_options.h"
@@ -98,13 +101,29 @@ int export_show(int argc, wchar_t **argv) {
   }
 }
 
+int list_frei0r() {
+  Plugger registry;
+  for (const auto &[id, effect] : registry.catalog()) {
+    const auto &info = static_cast<const Freior &>(*effect).info;
+    std::cout << "builtin:" << id << '\t' << Plugger::frei0r_kind(info.plugin_type)
+              << '\t' << info.name << '\n';
+  }
+  for (const auto &entry : registry.dll_inventory()) {
+    std::cout << "dll:" << entry.id << '\t' << entry.kind << '\t' << entry.path;
+    if (!entry.error.empty()) std::cout << '\t' << entry.error;
+    std::cout << '\n';
+  }
+  return 0;
+}
+
 void help() {
   std::cout << "FreeJ Windows live playback and show rendering\n"
                "usage: freej BASE [SECOND] [OVERLAY.png]\n"
                "       freej BASE OVERLAY.png\n"
                "       freej -j SHOW.js\n"
             << show_usage
-            << "       freej --help\n\n"
+            << "       freej --frei0r-info\n"
+               "       freej --help\n\n"
                "JavaScript layers: MovieLayer, ImageLayer, GeometryLayer, VectorLayer,\n"
                "TextLayer, GeneratorLayer"
 #ifdef WITH_LUNASVG
@@ -112,6 +131,9 @@ void help() {
 #endif
                ".\n"
                "Shows use add_layer, start/stop, place, set_blit, Filter, run and quit.\n"
+               "Installed frei0r DLLs are in frei0r-1 beside freej.exe.\n"
+               "Set FREI0R_PATH to search absolute DLL directories (separated by semicolons).\n"
+               "Use --frei0r-info to list DLLs and built-in frei0r effects.\n"
                "Headless show output is lossless FFV1 video in Matroska.\n"
                "BASE and SECOND are local movies. Only BASE supplies live sound.\n"
                "SECOND starts at 50% opacity. PNG keeps its source alpha.\n"
@@ -132,6 +154,7 @@ int wmain(int argc, wchar_t **argv) {
     help();
     return 0;
   }
+  if (argc == 2 && std::wstring_view(argv[1]) == L"--frei0r-info") return list_frei0r();
   if (argc == 3 && std::wstring_view(argv[1]) == L"-j") return freej_windows::show(utf8(argv[2]));
   if (argc >= 3 && std::wstring_view(argv[1]) == L"edit" && std::wstring_view(argv[2]) == L"render")
     return export_show(argc - 2, argv + 2);

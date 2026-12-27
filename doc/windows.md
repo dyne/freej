@@ -50,6 +50,7 @@ On an already prepared, authorized native Windows build, run:
 cmake --build BUILD --parallel 4
 $build = (Resolve-Path BUILD).Path
 ctest --test-dir $build --no-tests=error --output-on-failure --output-junit "$build/windows-engine.xml"
+$env:FREEJ_WINDOWS_FREI0R_RELEASE = 'C:\Downloads\frei0r-VERSION_win64.zip'
 cmake --build BUILD --target windows-portable-zip
 python tests/windows/portable-smoke.py prepare-fixtures --output FIXTURES
 python tests/windows/portable-smoke.py test --archive ARCHIVE.zip --fixtures FIXTURES --scratch ZIP-RESULTS --expected-sha256 PRODUCER_SHA256
@@ -126,6 +127,36 @@ lifetimes and errors, and checks exact captured executable pixels with
 external plugin paths empty. It includes two brightness values, a
 chromatic RGBA canary and filter-before-opacity composition checks.
 
+## Load frei0r DLLs
+
+Setup and the portable ZIP put the Windows frei0r release in the `frei0r-1` directory
+beside `freej.exe`. FreeJ searches that directory automatically. To use an additional
+build, extract its Windows x64 ZIP and set `FREI0R_PATH` in the PowerShell session that
+launches FreeJ. The configured directories take precedence over the installed DLLs.
+
+```powershell
+$env:FREI0R_PATH = 'C:\Plugins\frei0r-win64'
+& $freej --frei0r-info
+& $freej -j '.\show.js'
+```
+
+Use absolute directory paths, separated by semicolons. FreeJ checks for
+DLLs directly in each directory and in its `filter`, `generator`, `mixer2`
+and `mixer3` subdirectories. IDs are the filenames without the `.dll` suffix.
+`--frei0r-info` prints each registration with its kind, DLL path and any
+load error. The Windows show host attaches filters and runs generators.
+Mixer DLLs appear in the inventory.
+
+`Filter("brightness")` selects the first usable filter DLL named
+`brightness.dll`, then falls back to the embedded effect. Use
+`Filter("dll:brightness")` to require the DLL and
+`Filter("builtin:brightness")` to select the embedded effect directly.
+`GeneratorLayer` accepts the same prefixes for source IDs.
+
+Windows packaging downloads the latest stable frei0r Windows ZIP from GitHub
+and checks its SHA-256 digest and x64 DLL imports. A release that depends on the
+MSVC debug runtime cannot be packaged.
+
 ## Run a JavaScript show
 
 ```powershell
@@ -141,7 +172,7 @@ Windows includes these JavaScript layers.
 | `GeometryLayer(width, height)` | Draw pixels, rectangles, lines and circles. The scoped `draw()` target supports measured paths. |
 | `SVGLayer(width, height)`, `LunaSvgLayer(width, height)` | Open local SVG or inline XML. Select elements by ID or CSS, edit their paint and transforms, then render the next frame. |
 | `TextLayer()` | Set a system font family with `font()`, set `size()` and `color()`, then `print()`. Use `calculate_size()` for placement. |
-| `GeneratorLayer(width, height, registration)` | Use an embedded frei0r source such as `builtin:test_pat_B`. Set controls by name or one-based index. |
+| `GeneratorLayer(width, height, registration)` | Use a frei0r source such as `builtin:test_pat_B` or `dll:test_pat_B`. Set controls by name or one-based index. |
 
 Attach layers with `add_layer(layer)` or `new Screen().add_layer(layer)` and
 call `layer.start()` and `layer.stop()` to control visibility. Read the layer
