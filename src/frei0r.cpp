@@ -48,10 +48,15 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <atomic>
+#include <limits>
+#include <new>
 
 #include <frei0r_freej.h>
 #ifdef FREEJ_FREI0R_BUNDLED
 #include <frei0r/bundle.h>
+#include <frei0r-inventory.h>
+#include "engine/still_effect_audit.h"
 #endif
 #include <layer.h>
 #include <jutils.h>
@@ -112,6 +117,15 @@ Frei0rCallbacks directory_callbacks(void *handle) {
 // dlopen can return one library to multiple contexts or via multiple paths.
 // Its global init/deinit pair spans all those registrations.
 struct Freior::Module {
+  static std::uint64_t next_revision() {
+    static std::atomic<std::uint64_t> next{1};
+    auto value=next.load();
+    do {if(value==std::numeric_limits<std::uint64_t>::max())return 0;}
+    while(!next.compare_exchange_weak(value,value+1));
+    return value;
+  }
+  std::mutex revisions_mutex;
+  std::map<const FilterInstance *,std::uint64_t> revisions;
   Frei0rCallbacks abi;
   const void *identity;
   Library library;
@@ -265,6 +279,45 @@ Freior::~Freior() {
   if (module) module->release();
 }
 
+std::uint64_t Freior::still_revision(const FilterInstance *instance) const {
+  if(!module)return 0;
+  std::lock_guard lock(module->revisions_mutex);
+  const auto found=module->revisions.find(instance);
+  return found==module->revisions.end() ? 0 : found->second;
+}
+
+void Freior::revise_still(const FilterInstance *instance) {
+  if(!module || audited_still_effect()==StillEffect::none)return;
+  std::lock_guard lock(module->revisions_mutex);
+  const auto found=module->revisions.find(instance);
+  if(found!=module->revisions.end()) {found->second=Module::next_revision();return;}
+  // Tracking is an optional cache aid. Failure must not break ordinary plugin
+  // construction, and absence is always ineligible rather than a shared epoch.
+  try {module->revisions.emplace(instance,Module::next_revision());}
+  catch(const std::bad_alloc &) {}
+}
+
+void Freior::forget_still(const FilterInstance *instance) {
+  if(!module)return;
+  std::lock_guard lock(module->revisions_mutex);
+  module->revisions.erase(instance);
+}
+
+Freior::StillEffect Freior::audited_still_effect() const {
+#ifdef FREEJ_FREI0R_BUNDLED
+  if (!module || !freej_engine::audited_still_archive(FREEJ_INVENTORY_ARCHIVE_SHA256) ||
+      module->info.plugin_type != F0R_PLUGIN_TYPE_FILTER || module->info.num_params != 0 ||
+      module->info.color_model != F0R_COLOR_MODEL_RGBA8888)
+    return StillEffect::none;
+  // Neither display names nor descriptor IDs supplied by an embedding prove
+  // provenance. Directory/DLL module identities are library handles, and a
+  // copied bundle descriptor has a different address from the linked registry.
+  if (module->identity == f0r_bundle_plugin_by_id("sobel")) return StillEffect::sobel;
+  if (module->identity == f0r_bundle_plugin_by_id("invert0r")) return StillEffect::invert0r;
+#endif
+  return StillEffect::none;
+}
+
 int Freior::open(char *file) {
   if (opened || !file) return 0;
 #if defined(HAVE_WINDOWS) || !defined(FREEJ_FREI0R_BUNDLED)
@@ -407,6 +460,7 @@ void Freior::set_parameter(FilterInstance *instance, Parameter *param, int index
 }
 
 bool Freior::construct(FilterInstance *inst, unsigned width, unsigned height) {
+  inst->revise_still();
   // Legacy live layers also construct at smaller dimensions. The canonical
   // frame API enforces the supported ABI geometry in prepare_frame instead.
   if (!module || inst->proto != this || inst->core || !width || !height ||
@@ -450,6 +504,7 @@ bool Freior::apply(Layer *layer, FilterInstance *instance) {
 }
 
 void Freior::destruct(FilterInstance *inst) {
+  forget_still(inst);
   if (inst->core) {
     std::lock_guard<std::mutex> call_lock(module->calls);
     module->abi.destruct(inst->core);
@@ -492,16 +547,17 @@ bool Freior::process_frames(FilterInstance *inst, double seconds, const Frei0rFr
 
 bool Freior::dispatch(FilterInstance *inst, double seconds, const uint32_t *const *inputs,
                       unsigned count, uint32_t *out, bool convert_bgra) {
+  const auto reject=[&] {inst->revise_still();return false;};
   if (!module || inst->proto != this || !inst->core || (count && !inst->frei0r_input_) || !out ||
       !std::isfinite(seconds) || count != input_count() ||
-      (count > 1 ? !module->abi.update2 : !module->abi.update)) return false;
+      (count > 1 ? !module->abi.update2 : !module->abi.update)) return reject();
   const size_t pixels = size_t(inst->frame_width_) * inst->frame_height_;
   const bool rgba = convert_bgra && info.color_model == F0R_COLOR_MODEL_RGBA8888;
   const uint32_t *frames[3] = {};
   {
     freej_engine::observation::Phase packing(freej_engine::observation::Stage::pack);
     for (unsigned i = 0; i < count; ++i) {
-      if (!inputs[i]) return false;
+      if (!inputs[i]) return reject();
       auto *copy = inst->frei0r_input_ + i * pixels;
       memcpy(copy, inputs[i], pixels * 4);
       packing.count(freej_engine::observation::Counter::bytes, pixels*4);
@@ -513,13 +569,13 @@ bool Freior::dispatch(FilterInstance *inst, double seconds, const uint32_t *cons
     }
   }
   Filter::update(inst, seconds, nullptr, out);
-  {
+  try {
     std::lock_guard<std::mutex> call_lock(module->calls);
     if (count > 1)
       module->abi.update2(inst->core, seconds, frames[0], frames[1], frames[2], out);
     else
       module->abi.update(inst->core, seconds, frames[0], out);
-  }
+  } catch(...) {inst->revise_still();throw;}
   if (rgba) {
     auto *bytes = reinterpret_cast<unsigned char *>(out);
     for (size_t p = 0; p < pixels; ++p) std::swap(bytes[p*4], bytes[p*4+2]);

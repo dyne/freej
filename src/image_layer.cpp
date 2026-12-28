@@ -35,12 +35,17 @@
 #include <factory.h>
 #include "sdl_pixels.h"
 #include "image_analysis_js.h"
+#include "engine/still_filter_cache.h"
+#include <frei0r_freej.h>
+#include <limits>
+#include <cmath>
 
 // our objects are allowed to be created trough the factory engine
 FACTORY_REGISTER_INSTANTIATOR(Layer, ImageLayer, ImageLayer, sdl);
 
 ImageLayer::ImageLayer()
   :Layer() {
+  frames_->still_cache_.reset(new(std::nothrow) freej_engine::StillFilterCache);
 
   surf = NULL;
   image = NULL;
@@ -90,6 +95,7 @@ bool ImageLayer::set_surface(SDL_Surface *source, const char *file) {
   geo.init(layout.w, layout.h, 32);
   need_crop = true;
   opened = true;
+  frames_->source_exposed_=false;
   set_filename(file);
   notice("ImageLayer opened %s :: w[%u] h[%u] (%u bytes)",
          file, geo.w, geo.h, geo.bytesize);
@@ -102,7 +108,45 @@ freej_image::Image ImageLayer::snapshot() {
 }
 
 void *ImageLayer::feed() {
+  // The native API exposes writable pixels. Permanently revoke immutability
+  // for this source generation before returning that alias to an embedding.
+  frames_->source_exposed_=true;
+  invalidate_still();
   return ( (surf) ? surf->pixels : NULL );
+}
+
+void *ImageLayer::private_source() {return surf ? surf->pixels : nullptr;}
+
+void ImageLayer::invalidate_still() {if(frames_->still_cache_)frames_->still_cache_->invalidate();}
+
+std::shared_ptr<freej_engine::Frame> ImageLayer::prepare_still(void *source,freej_engine::FrameLayout layout,
+                                                           freej_engine::FrameStore &frames,double seconds) {
+#ifdef WITH_FREI0R
+  const auto ordinary=[&]() {invalidate_still();return std::shared_ptr<freej_engine::Frame>{};};
+  if(!frames_->still_cache_ || frames_->source_exposed_ || !surf || source!=surf->pixels ||
+     !frames_->source_revision_ || !std::isfinite(seconds) ||
+     layout.width!=unsigned(surf->w) || layout.height!=unsigned(surf->h) ||
+     layout.stride_bytes!=std::size_t(surf->pitch) || layout.stride_bytes!=layout.width*4 ||
+     layout.width<8 || layout.height<8 || layout.width>2048 || layout.height>2048 ||
+     layout.width%8 || layout.height%8 || filters.len()!=1)return ordinary();
+  auto *filter=filters.begin();
+  if(!filter)return ordinary();
+  // Reset/resize and checked controls use this same lock. Read the instance
+  // revision and ABI buffers only after acquiring it, as ordinary filtering does.
+  std::lock_guard<Linklist<Parameter>> lock(filter->parameters);
+  auto *effect=dynamic_cast<Freior *>(filter->proto);
+  if(typeid(*filter)!=typeid(FilterInstance) || !effect || typeid(*effect)!=typeid(Freior) ||
+     !filter->active || !filter->core || !filter->outframe || !effect->still_revision(filter) ||
+     filter->frame_width_!=layout.width || filter->frame_height_!=layout.height ||
+     filter->parameters.len()!=0 || effect->info.num_params!=0 ||
+     effect->audited_still_effect()==Freior::StillEffect::none)return ordinary();
+  freej_engine::StillFilterCache::Key key{source,filter,effect,filter->core,filter->outframe,
+    frames_->source_revision_,effect->still_revision(filter),layout.width,layout.height,unsigned(surf->format),
+    layout.stride_bytes,1,0,filter->active,unsigned(layout.format)};
+  return frames_->still_cache_->prepare(key,layout,frames,[&] {return filter->process_still_at(seconds,source);});
+#else
+  return {};
+#endif
 }
 
 void ImageLayer::close() {
@@ -110,6 +154,8 @@ void ImageLayer::close() {
   stop();
   std::lock_guard<Layer> lock(*this);
   clear_frame();
+  if(frames_->source_revision_==std::numeric_limits<std::uint64_t>::max())frames_->source_revision_=0;
+  else if(frames_->source_revision_)++frames_->source_revision_;
   SDL_DestroySurface(image);
   SDL_DestroySurface(surf);
   free(black_image);

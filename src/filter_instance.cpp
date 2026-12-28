@@ -29,8 +29,31 @@ $Id:$
 #include <frei0r_freej.h>
 
 #include <jutils.h>
+#ifdef FREEJ_SHOW_TESTING
+#include "gpu/cpu_replay.h"
+#endif
 
 FACTORY_REGISTER_INSTANTIATOR(FilterInstance, FilterInstance, FilterInstance, core);
+
+void FilterInstance::revise_still() {
+#ifdef WITH_FREI0R
+  if(auto *effect=dynamic_cast<Freior *>(proto))effect->revise_still(this);
+#endif
+}
+
+std::uint32_t *FilterInstance::process_still_at(double seconds,void *input) {
+#ifdef WITH_FREI0R
+#ifdef FREEJ_SHOW_TESTING
+  freej_gpu::CpuReplay::Measure timing(freej_gpu::CpuReplay::filters);
+#endif
+  freej_engine::observation::Phase filtering(freej_engine::observation::Stage::filter);
+  std::lock_guard<Linklist<Parameter>> lock(parameters);
+  auto *effect=dynamic_cast<Freior *>(proto);
+  const std::uint32_t *inputs[]={static_cast<const std::uint32_t *>(input)};
+  if(effect && effect->dispatch(this,seconds,inputs,1,outframe,false))return outframe;
+#endif
+  revise_still();return nullptr;
+}
 
 
 FilterInstance::FilterInstance()
@@ -85,7 +108,11 @@ bool FilterInstance::allocate_output(size_t bytes) {
 void FilterInstance::init(Filter *fr)
 {
   func("initializing instance for filter %s",fr->name);
+#ifdef WITH_FREI0R
+  if(auto *previous=dynamic_cast<Freior *>(proto))previous->forget_still(this);
+#endif
   proto = fr;
+  revise_still();
   prototype_owner_ = fr->registry_owner_.lock();
   set_name(proto->name);
   fr->init_parameters(parameters);
@@ -118,6 +145,7 @@ uint32_t *FilterInstance::process_frames_at(double seconds, const Frei0rFrame *i
   auto *effect = dynamic_cast<Freior *>(proto);
   if (effect && effect->process_frames(this, seconds, inputs, count)) return outframe;
 #endif
+  revise_still();
   return nullptr;
 }
 
