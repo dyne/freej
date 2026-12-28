@@ -34,6 +34,7 @@
 #include <jsparser_data.h>
 #include <factory.h>
 #include "sdl_pixels.h"
+#include "image_analysis_js.h"
 
 // our objects are allowed to be created trough the factory engine
 FACTORY_REGISTER_INSTANTIATOR(Layer, ImageLayer, ImageLayer, sdl);
@@ -93,6 +94,11 @@ bool ImageLayer::set_surface(SDL_Surface *source, const char *file) {
   notice("ImageLayer opened %s :: w[%u] h[%u] (%u bytes)",
          file, geo.w, geo.h, geo.bytesize);
   return !restart || start() == 0;
+}
+
+freej_image::Image ImageLayer::snapshot() {
+  std::lock_guard<Layer> lock(*this);
+  return freej_image::snapshot(surf);
 }
 
 void *ImageLayer::feed() {

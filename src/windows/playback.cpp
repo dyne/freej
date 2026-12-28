@@ -15,6 +15,7 @@
 #include <memory>
 #include <stdexcept>
 #include "show_host.h"
+#include "../image_analysis_js.h"
 #include "artwork.h"
 #include <frei0r_freej.h>
 #include <js/Initialization.h>
@@ -550,6 +551,12 @@ ShowLayer *ShowHost::load(bool image,const std::string &file) {
     result = state_->own(std::move(layer));
   });
   return result;
+}
+
+freej_image::Image ShowHost::snapshot(ShowLayer *layer) {
+  freej_image::Image image{};
+  state_->invoke([&] { image = freej_image::snapshot(layer->image.get()); });
+  return image;
 }
 
 ShowLayer *ShowHost::create(Artwork kind, int width, int height, const std::string &registration) {

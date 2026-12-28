@@ -173,7 +173,7 @@ Windows includes these JavaScript layers.
 
 | Layer | Common calls |
 | --- | --- |
-| `MovieLayer(filename)`, `ImageLayer(filename)` | Load a local movie or raster image. |
+| `MovieLayer(filename)`, `ImageLayer(filename)` | Load a local movie or raster image. Call `image.analyze()` for edge maps, corners and contours. Use `analyze_rgba(vector.rgba("straight"))` for drawn pixels. |
 | `VectorLayer(width, height)` | Draw with Cairo paths, curves, fills, strokes and gradients. Use `draw(target => ...)` for atomic redraws, `path()` for measured paths and `rgba()` for pixels. |
 | `GeometryLayer(width, height)` | Draw pixels, rectangles, lines and circles. The scoped `draw()` target supports measured paths. |
 | `SVGLayer(width, height)`, `LunaSvgLayer(width, height)` | Open local SVG or inline XML. Select elements by ID or CSS, edit their paint and transforms, then render the next frame. |

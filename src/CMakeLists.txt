@@ -38,6 +38,7 @@ if(FREEJ_WINDOWS_LITE)
     target_include_directories(freej_filters BEFORE PUBLIC "${FREEJ_FREI0R_INCLUDE}")
     target_link_libraries(freej_filters PUBLIC freej_dependencies)
     add_executable(freej windows/main.cpp windows/playback.cpp windows/artwork.cpp windows/drawing_js.cpp
+        image_analysis.cpp image_analysis_js.cpp
         windows/show_export.cpp preview_sheet.cpp vector_painter.cpp geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp
         layer_js.cpp filter_js.cpp script_values.cpp show_contract.cpp
         "${CMAKE_CURRENT_BINARY_DIR}/freej-version.rc")
@@ -103,6 +104,7 @@ add_library(libfreej ${engine_library_type}
     filter.cpp filter_instance.cpp parameter.cpp
     plugin.cpp plugger.cpp frei0r.cpp
     jutils.cpp fastmemcpy.cpp cpu_accel.cpp logging.cpp color.cpp ringbuffer.cpp
+    image_analysis.cpp image_analysis_js.cpp
     image_layer.cpp generator_layer.cpp geo_layer.cpp geo_path.cpp text_layer.cpp text_caption.cpp cairo_layer.cpp
     audio_layer.cpp tvfreq.c unicap_layer.cpp v4l2_layer.cpp
     xscreensaver_layer.cpp xgrab_layer.cpp opencv_cam_layer.cpp

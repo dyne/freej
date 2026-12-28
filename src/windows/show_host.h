@@ -1,5 +1,6 @@
 #pragma once
 #include "../show_contract.h"
+#include <image_analysis.h>
 #include "show_export.h"
 #include <functional>
 #include <exception>
@@ -22,6 +23,7 @@ public:
   ShowHost(const ShowHost &)=delete;
   int execute(const std::string &file, const ShowExport *output = nullptr);
   ShowLayer *load(bool image,const std::string &file);
+  freej_image::Image snapshot(ShowLayer *);
   ShowLayer *create(Artwork, int width, int height, const std::string &registration = {});
   Drawing &drawing(ShowLayer *);
 #ifdef WITH_LUNASVG

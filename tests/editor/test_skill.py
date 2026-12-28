@@ -25,13 +25,17 @@ def check_skill_tree(skill, allowed_root):
     fields = dict(line.split(": ", 1) for line in meta.splitlines())
     assert fields["name"] == skill.name == "freej"
     triggers = fields["description"]
-    assert triggers.startswith("Use whenever FreeJ is mentioned") and len(triggers) < 200
+    assert triggers.startswith("Use whenever FreeJ is mentioned") and len(triggers) < 400
     for topic in ("live video mixing", "captions", "subtitles", "footage editing", "file rendering",
-                  "Blender", "3D rendering", "3D objects", ".blend", "GLB", "glTF", "OSC", "frei0r"):
+                  "Blender", "3D rendering", "3D objects", ".blend", "GLB", "glTF", "OSC", "frei0r",
+                  "image analysis", "screenshot analysis", "examine contrast", "detect edges",
+                  "corners", "contours", "pixel coordinates", "mask regions", "morphs"):
         assert topic in triggers, topic
     assert (body.index("guide/editing-guide.md") < body.index("## Render a video")
             < body.index("## Run FreeJ live") < body.index("## Start from the media"))
     assert "references/edit-cli.md" in body.split("## Run FreeJ live", 1)[0]
+    inspection = body.split("## Render a video", 1)[0]
+    assert "references/image-analysis.md" in inspection and "ImageLayer.analyze()" in inspection
     assert len(body.splitlines()) < 120
     guide = skill / "guide/editor.md"
     for doc in [entry, guide, skill / "guide/editing-guide.md", *sorted((skill / "references").glob("*.md"))]:
@@ -49,7 +53,7 @@ def check_skill_tree(skill, allowed_root):
     for name in ("project.json", "portrait.json", "trim.patch.json", "caption.patch.json"):
         assert (templates / name).resolve().is_relative_to(allowed_root)
         json.loads((templates / name).read_bytes())
-    for name in ("design_text.js", "freej_edit.py", "start_sequence.py"):
+    for name in ("design_text.js", "freej_edit.py", "start_sequence.py", "image-orbit.js"):
         assert (skill / "scripts" / name).is_file()
     return guide
 

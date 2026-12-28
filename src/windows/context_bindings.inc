@@ -81,6 +81,7 @@ bool gc_binding(JSContext *cx,unsigned argc,JS::Value *vp) {
 }
 bool register_context(JSContext *cx,JS::HandleObject global) {
   static const JSFunctionSpec functions[]={JS_FN("run",run_binding,1,0),JS_FN("cafudda",run_binding,1,0),
+    JS_FN("analyze_rgba",freej_image::analyze_rgba,1,0),
     JS_FN("add_layer",add_binding,1,0),JS_FN("quit",quit_binding,0,0),JS_FN("gc",gc_binding,0,0),
     JS_FN("get_width",canvas_binding<false>,0,0), JS_FN("get_height",canvas_binding<true>,0,0),JS_FN("CamLayer",unavailable,0,0),
     JS_FN("set_fps",fps_binding,1,0), JS_FN("set_clear_all",clear_binding<true>,0,0),

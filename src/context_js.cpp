@@ -1,4 +1,5 @@
 #include <config.h>
+#include "image_analysis_js.h"
 #ifdef HAVE_WINDOWS
 #include "windows/context_bindings.inc"
 #else
@@ -82,6 +83,7 @@ JSFunctionSpec global_functions[] = {
     JS_FN("strstr", js_method<freej_strstr>, 2, 0),
     //    JS_FN("stream_start", js_method<stream_start>, 0, 0),
     //    JS_FN("stream_stop", js_method<stream_stop>, 0, 0),
+    JS_FN("analyze_rgba", freej_image::analyze_rgba, 1, 0),
     JS_FN("measure_layout", js_method<measure_layout>, 1, 0),
     JS_FN("resolve_title_style", js_method<resolve_title_style>, 3, 0),
     JS_FN("read_file", js_method<read_file>, 1, 0),

@@ -322,8 +322,11 @@ bool rgba(JSContext *cx, unsigned argc, JS::Value *vp) {
       for (std::size_t i = 0; i < count; ++i)
         freej_pixels::pack_rgba(out + i * 4, format == "straight" ? in[i] : freej_pixels::associate(in[i]));
     }
-    JS::RootedValue data(cx, JS::ObjectValue(*pixels));
-    if (!JS_DefineProperty(cx, result, "pixels", data, JSPROP_ENUMERATE) ||
+    JS::RootedString alpha(cx, JS_NewStringCopyN(cx, format.data(), format.size()));
+    if (!alpha) return false;
+    JS::RootedValue mode(cx, JS::StringValue(alpha)), data(cx, JS::ObjectValue(*pixels));
+    if (!JS_DefineProperty(cx, result, "alpha", mode, JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, result, "pixels", data, JSPROP_ENUMERATE) ||
         !JS_DefineProperty(cx, result, "width", frame.width, JSPROP_ENUMERATE) ||
         !JS_DefineProperty(cx, result, "height", frame.height, JSPROP_ENUMERATE) ||
         !JS_DefineProperty(cx, result, "stride", frame.width * 4, JSPROP_ENUMERATE)) return false;

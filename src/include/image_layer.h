@@ -25,6 +25,8 @@
 #include <SDL3_image/SDL_image.h>
 #include <layer.h>
 
+#include <image_analysis.h>
+
 class ImageLayer: public Layer {
 
     public:
@@ -34,6 +36,7 @@ class ImageLayer: public Layer {
 	bool open(const char *file);
 	bool set_surface(SDL_Surface *source, const char *name);
 	void *feed();
+	freej_image::Image snapshot();
 
 	void close();
 

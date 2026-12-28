@@ -25,14 +25,28 @@
 #include <image_layer.h>
 #include <js/JSON.h>
 #include "editor/layout.h"
+#include "image_analysis_js.h"
 
 DECLARE_CLASS("ImageLayer", image_layer_class);
 
 ////////////////////////////////
 // Image Layer methods
+static JS(image_layer_analyze) {
+  GET_LAYER(ImageLayer);
+  try {
+    return freej_image::describe(cx,lay->snapshot(),argc,argv,rval);
+  } catch (const std::bad_alloc &) {
+    JS_ReportOutOfMemory(cx);
+  } catch (const std::exception &e) {
+    JS_ReportErrorUTF8(cx,"%s",e.what());
+  }
+  return false;
+}
+
 JSFunctionSpec image_layer_methods[] = {
   ENTRY_METHODS(image_layer_class)  ,
   JS_FN("open", (js_method<image_layer_open, &image_layer_class>), 1, 0),
+  JS_FN("analyze", (js_method<image_layer_analyze, &image_layer_class>), 0, 0),
   JS_FN("layout", (js_method<image_layer_layout, &image_layer_class>), 1, 0),
   JS_FS_END
 };
