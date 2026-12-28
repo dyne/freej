@@ -61,7 +61,9 @@ def validate_probe(info, width, height, fps, duration):
     streams = info['streams']
     require(len(streams) == 1, 'expected exactly one selected video stream')
     stream = streams[0]
-    expected_count = fps * duration
+    count = Fraction(fps) * duration
+    require(count > 0 and count.denominator == 1, 'duration must contain a positive integral sample count')
+    expected_count = int(count)
     require(stream['codec_name'] == 'ffv1', 'expected lossless FFV1')
     require(stream['pix_fmt'] in ('bgra', 'bgr0', 'rgb24', 'rgba'), 'expected lossless RGB channel storage')
     require((stream['width'], stream['height']) == (width, height), 'native dimensions differ')

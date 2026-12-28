@@ -5,6 +5,12 @@ set_tests_properties(reference-workload-identity PROPERTIES TIMEOUT 30)
 add_test(NAME reference-workload-frames COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/test-reference-frames.py")
 set_tests_properties(reference-workload-frames PROPERTIES TIMEOUT 45)
+add_test(NAME workload-controls-contract COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-workload-controls.py")
+set_tests_properties(workload-controls-contract PROPERTIES TIMEOUT 30)
+add_test(NAME workload-attribution-contract COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-workload-attribution.py")
+set_tests_properties(workload-attribution-contract PROPERTIES TIMEOUT 60)
 add_executable(frame-ledger-driver show-replay/frame-ledger.cpp)
 target_include_directories(frame-ledger-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_compile_features(frame-ledger-driver PRIVATE cxx_std_20)
@@ -681,6 +687,10 @@ add_test(NAME windows-show COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOUR
     ${freej_show_provider_arguments}
     --scratch "${CMAKE_CURRENT_BINARY_DIR}/windows-show")
 set_tests_properties(windows-show PROPERTIES TIMEOUT 90)
+add_test(NAME workload-controls-matrix COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/workload-controls.py" --freej "$<TARGET_FILE:freej>"
+    --cairo "$<BOOL:${FREEJ_WITH_CAIRO}>" --platform "${CMAKE_SYSTEM_NAME}")
+set_tests_properties(workload-controls-matrix PROPERTIES TIMEOUT 900)
 if(FREEJ_WITH_BLENDER)
     set(blender_installed_expect on)
 else()
@@ -1473,6 +1483,9 @@ if(NOT FREEJ_STRICT_STATIC)
 endif()
 
 if(FREEJ_FREI0R_BUNDLED)
+    freej_engine_test(workload-filter-boundary show-replay/workload-boundary.cpp)
+    set_tests_properties(workload-filter-boundary PROPERTIES TIMEOUT 30
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
     freej_engine_test(frei0r-host-test show-replay/frei0r-host-test.cpp)
     target_sources(frei0r-host-test PRIVATE show-replay/builtin-fixture.c)
     if(EXISTS "${FREEJ_FREI0R_BUNDLE}/plugins.json")

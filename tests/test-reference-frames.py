@@ -103,6 +103,17 @@ class ReferenceFrames(unittest.TestCase):
                 with self.assertRaisesRegex(oracle.FrameMismatch,marker):
                     oracle.validate_probe(info,8,8,2,1)
 
+    def test_fractional_duration_requires_integral_samples(self):
+        info=self.probe()
+        info['streams'][0]['avg_frame_rate']='20/1'
+        info['format']['duration']='0.100'
+        info['frames'][1]['pts']=50
+        self.assertEqual(oracle.validate_probe(info,8,8,20,oracle.Fraction(1,10))['frames'],2)
+        for duration in [oracle.Fraction(1,30),0,-1]:
+            with self.subTest(duration=duration):
+                with self.assertRaisesRegex(oracle.FrameMismatch,'integral sample count'):
+                    oracle.validate_probe(info,8,8,20,duration)
+
     def test_alpha_and_hidden_rgb_are_compared(self):
         first=bytes((99,33,22,0));second=bytes((100,33,22,0))
         result=oracle.metrics(first,second,1)
