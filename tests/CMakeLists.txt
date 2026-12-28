@@ -1,4 +1,10 @@
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME reference-workload-identity COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-reference-workload.py")
+set_tests_properties(reference-workload-identity PROPERTIES TIMEOUT 30)
+add_test(NAME reference-workload-frames COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-reference-frames.py")
+set_tests_properties(reference-workload-frames PROPERTIES TIMEOUT 45)
 add_executable(gpu-record-queue-driver gpu/record_queue.cpp)
 target_include_directories(gpu-record-queue-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME gpu-record-queue COMMAND gpu-record-queue-driver)
