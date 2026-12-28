@@ -33,6 +33,7 @@ add_test(NAME windows-engine-probe COMMAND windows-engine-probe "${FREEJ_WINDOWS
 set_tests_properties(windows-engine-probe PROPERTIES TIMEOUT 60)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+include("${CMAKE_CURRENT_SOURCE_DIR}/pacing.cmake")
 # This is the actual windows-lite test entry point. Keep the diagnostic driver
 # independent of Unix live/show flags and /dev/full fixtures.
 find_package(Threads REQUIRED)
@@ -52,6 +53,10 @@ add_test(NAME gpu-platforms-windows-smoke COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../gpu/windows_smoke.py")
 set_tests_properties(gpu-platforms-windows-smoke PROPERTIES TIMEOUT 10)
 find_program(FREEJ_FIXTURE_FFMPEG ffmpeg REQUIRED)
+add_test(NAME windows-live-cli COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/pacing.py" --freej "$<TARGET_FILE:freej>"
+    --ffmpeg "${FREEJ_FIXTURE_FFMPEG}" --scratch "${CMAKE_CURRENT_BINARY_DIR}/pacing")
+set_tests_properties(windows-live-cli PROPERTIES TIMEOUT 90)
 add_test(NAME windows-playback COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/playback.py" --freej "$<TARGET_FILE:freej>"
     --ffmpeg "${FREEJ_FIXTURE_FFMPEG}" --scratch "${CMAKE_CURRENT_BINARY_DIR}/playback")

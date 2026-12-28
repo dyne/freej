@@ -5,7 +5,8 @@ $PSNativeCommandUseErrorActionPreference = $false
 foreach ($flag in '--help', '-h') {
     $out = & $FreeJ $flag
     if ($LASTEXITCODE -ne 0 -or ($out -join "`n") -notmatch 'usage: freej' -or
-        ($out -join "`n") -notmatch 'VectorLayer' -or ($out -join "`n") -notmatch 'edit render --show') {
+        ($out -join "`n") -notmatch 'VectorLayer' -or ($out -join "`n") -notmatch 'edit render --show' -or
+        ($out -join "`n") -notmatch 'pacing=deadline\|legacy') {
         throw "$flag did not write the Windows help text to PowerShell stdout."
     }
 }

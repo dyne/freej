@@ -2,6 +2,7 @@
 #include "../show_contract.h"
 #include <image_analysis.h>
 #include "show_export.h"
+#include "live_pacing.h"
 #include <functional>
 #include <exception>
 #include <memory>
@@ -18,7 +19,7 @@ class SvgArtwork;
 enum class Artwork { geometry, vector, text, generator, svg };
 class ShowHost {
 public:
-  ShowHost();
+  explicit ShowHost(LivePacing = LivePacing::deadline);
   ~ShowHost();
   ShowHost(const ShowHost &)=delete;
   int execute(const std::string &file, const ShowExport *output = nullptr);
@@ -42,6 +43,12 @@ public:
   void add_filter(ShowLayer *,const std::shared_ptr<FilterInstance> &);
   std::shared_ptr<FilterInstance> filter(const std::string &);
   void run(double seconds);
+  /// Anchor live pacing on the JS worker immediately before evaluation.
+  void begin_script();
+  /// Discard pacing state when evaluation ends, including an uncaught error.
+  void end_script();
+  /// Mark the actual run-binding release to JS; indexed export bypasses pacing.
+  void released();
   void quit();
   bool stopped() const;
   void interrupt_target(JSContext *);
@@ -49,7 +56,7 @@ private:
   struct State;
   std::unique_ptr<State> state_;
 };
-int show(const std::string &file, const ShowExport *output = nullptr);
+int show(const std::string &file, const ShowExport *output = nullptr, LivePacing = LivePacing::deadline);
 // JS runs on one worker. SDL and native mutations are marshalled to the main
 // event thread, which continues receiving close events during busy JavaScript.
 int evaluate_show(ShowHost &,const std::string &file);

@@ -642,6 +642,7 @@ set_tests_properties(gpu-platforms-windows PROPERTIES TIMEOUT 10)
 add_test(NAME gpu-platforms-windows-smoke COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpu/windows_smoke.py")
 set_tests_properties(gpu-platforms-windows-smoke PROPERTIES TIMEOUT 10)
+include("${CMAKE_CURRENT_SOURCE_DIR}/windows/pacing.cmake")
 if(NOT CMAKE_CROSSCOMPILING)
     add_test(NAME gpu-platforms-multiply COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpu/platform_multiply.py" "${CMAKE_CXX_COMPILER}")

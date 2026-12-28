@@ -5,6 +5,7 @@
 #include "../preview_sheet.h"
 #include "show_host.h"
 #include "gpu_options.h"
+#include "pacing_options.h"
 #include "../engine/frame_diagnostics.h"
 #include <algorithm>
 #include <charconv>
@@ -155,12 +156,19 @@ void help() {
                "Quote Unicode or space-containing paths in PowerShell.\n"
                "GPU options: --gpu auto|off|vulkan|direct3d12|metal; --gpu-info\n"
                "Prefix: --frame-stats=NEW_FILE [--frame-stats-limit=N] (buffered JSONL).\n"
+               "Shows: --pacing=deadline|legacy (live run(0) only; default deadline).\n"
+               "Deadline counts JS, drawing, queue and present; legacy adds rounded full delay.\n"
                "Compiled GPU drivers: none (CPU playback). Default off.\n";
 }
 
 }
 
 static int windows_main(int argc, wchar_t **argv) {
+  auto pacing = freej_windows::pacing_options(argc, argv);
+  if (!pacing.diagnostic.empty()) std::cerr << pacing.diagnostic;
+  if (pacing.stop) return pacing.status;
+  argc = static_cast<int>(pacing.arguments.size());
+  argv = pacing.arguments.data();
   auto gpu = freej_windows::gpu_options(argc, argv);
   if (!gpu.diagnostic.empty()) std::cerr << gpu.diagnostic;
   if (gpu.stop) return gpu.status;
@@ -171,7 +179,7 @@ static int windows_main(int argc, wchar_t **argv) {
     return 0;
   }
   if (argc == 2 && std::wstring_view(argv[1]) == L"--frei0r-info") return list_frei0r();
-  if (argc == 3 && std::wstring_view(argv[1]) == L"-j") return freej_windows::show(utf8(argv[2]));
+  if (argc == 3 && std::wstring_view(argv[1]) == L"-j") return freej_windows::show(utf8(argv[2]), nullptr, pacing.mode);
   if (argc >= 3 && std::wstring_view(argv[1]) == L"edit" &&
       (std::wstring_view(argv[2]) == L"render" || std::wstring_view(argv[2]) == L"preview"))
     return export_show(argc - 2, argv + 2);
