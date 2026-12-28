@@ -26,6 +26,7 @@
 #include <layer.h>
 
 #include <image_analysis.h>
+namespace freej_engine {class StillFilterCache;struct Frame;struct FrameLayout;}
 
 class ImageLayer: public Layer {
 
@@ -46,6 +47,11 @@ class ImageLayer: public Layer {
 	// most happens in open (when we have the file and know the size..)
 
     private:
+        friend class Layer;
+        void *private_source();
+        void invalidate_still();
+        std::shared_ptr<freej_engine::Frame> prepare_still(void *, freej_engine::FrameLayout,
+                                                         freej_engine::FrameStore &, double);
 
 	SDL_Surface *image;
 	SDL_Surface *surf;

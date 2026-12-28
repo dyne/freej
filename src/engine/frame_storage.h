@@ -5,15 +5,18 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <atomic>
 #include <vector>
 #include "../media/nv12.h"
 
 class Layer;
+class ImageLayer;
 class ViewPort;
 class Blitter;
 namespace freej_media {struct Nv12;}
 
 namespace freej_engine {
+class StillFilterCache;
 
 enum class FrameFormat { rgba32, bgra32, argb32 };
 
@@ -40,10 +43,7 @@ using FrameLease = std::shared_ptr<const Frame>;
 class FrameStore {
 public:
   FrameStore();
-#if defined(__GNUC__)
-  __attribute__((visibility("hidden")))
-#endif
-  ~FrameStore()=default;
+  ~FrameStore();
   FrameStore(const FrameStore &) = delete;
   FrameStore &operator=(const FrameStore &) = delete;
   std::shared_ptr<Frame> prepare(const void *pixels, FrameLayout layout);
@@ -60,6 +60,10 @@ public:
 
 private:
   friend struct FrameAccess;
+  friend class ::ImageLayer;
+  std::unique_ptr<StillFilterCache> still_cache_;
+  std::atomic<bool> source_exposed_{false};
+  std::uint64_t source_revision_=1;
   std::shared_ptr<Frame> current_;
   std::shared_ptr<Frame> reusable_;
   std::uint64_t generation_ = 0;

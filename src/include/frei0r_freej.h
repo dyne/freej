@@ -25,6 +25,7 @@
 
 #include <vector>
 #include <string>
+#include <cstdint>
 
 #include <linklist.h>
 #include <frei0r.h>
@@ -65,6 +66,12 @@ class Freior: public Filter {
 
   bool construct(FilterInstance *instance, unsigned width, unsigned height);
   unsigned input_count() const;
+  enum class StillEffect { none, sobel, invert0r };
+  /// Identifies only a canonical descriptor from an explicitly audited bundle.
+  /// This is an effect audit, not permission to reuse mutable source frames.
+  StillEffect audited_still_effect() const;
+  /// Instance epoch, or zero when optional tracking could not be established.
+  std::uint64_t still_revision(const FilterInstance *) const;
   bool process_frames(FilterInstance *, double seconds, const Frei0rFrame *, size_t count);
   static void get_parameter(FilterInstance *, Parameter *, int);
   static bool read_parameter(FilterInstance *, Parameter *, int);
@@ -80,6 +87,8 @@ class Freior: public Filter {
   friend class FilterInstance;
   struct Module;
   int finish_open(Module *);
+  void revise_still(const FilterInstance *);
+  void forget_still(const FilterInstance *);
   bool dispatch(FilterInstance *, double, const uint32_t *const *, unsigned,
                 uint32_t *, bool convert_bgra);
 #ifdef FREEJ_FREI0R_BUNDLED

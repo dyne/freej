@@ -249,6 +249,8 @@ class Layer: public Entry, public JSyncThread {
  private:
 
   friend struct freej_engine::FrameAccess;
+  friend class ImageLayer;
+  void *sample_source();
   void sample_show(double seconds);
   std::optional<double> show_sample_time_;
   std::unique_ptr<freej_engine::FrameStore> frames_;

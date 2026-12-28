@@ -26,6 +26,7 @@
 #include <parameter.h>
 #include <linklist.h>
 #include <stdint.h>
+#include <cstdint>
 #include <memory>
 #include <factory.h>
 
@@ -86,6 +87,9 @@ class FilterInstance : public Entry {
 
   friend class Freior;
   friend class GeneratorLayer;
+  friend class ImageLayer;
+  void revise_still();
+  std::uint32_t *process_still_at(double,void *);
   bool allocate_output(size_t bytes);
   std::shared_ptr<Filter> prototype_owner_;
   uint32_t *frei0r_input_ = nullptr;

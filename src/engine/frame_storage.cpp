@@ -1,4 +1,5 @@
 #include "frame_storage.h"
+#include "still_filter_cache.h"
 #include "surface_lock.h"
 #include "live_viewport.h"
 #include "../media/nv12.h"
@@ -48,6 +49,7 @@ std::uint64_t next_incarnation() {
 }
 
 FrameStore::FrameStore() : incarnation_(next_incarnation()) {}
+FrameStore::~FrameStore()=default;
 
 std::shared_ptr<Frame> FrameStore::prepare(const void *pixels, FrameLayout layout) {
   constexpr std::size_t pixel_bytes = sizeof(std::uint32_t);

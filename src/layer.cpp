@@ -25,6 +25,7 @@
 
 #include <config.h>
 #include <layer.h>
+#include <image_layer.h>
 #ifdef FREEJ_WITH_BLENDER
 #include <blender_layer.h>
 #endif
@@ -164,9 +165,16 @@ void Layer::thread_setup() {
 
 void Layer::thread_loop() {
   freej_media::PlanePublication publication(this);
-  publish_frame(feed());
+  publish_frame(sample_source());
   fps.calc();
   fps.delay();
+}
+
+void *Layer::sample_source() {
+  // Only the exact built-in image implementation has private immutable input.
+  // A subclass may provide a changing feed and must retain ordinary dispatch.
+  auto *image=dynamic_cast<ImageLayer *>(this);
+  return image && typeid(*image)==typeid(ImageLayer) ? image->private_source() : feed();
 }
 
 bool Layer::samples_on_show_clock() const {
@@ -183,7 +191,7 @@ bool Layer::samples_on_show_clock() const {
 void Layer::sample_show(double seconds) {
   if (!cafudda()) return;
   show_sample_time_ = seconds;
-  try { publish_frame(feed()); }
+  try { publish_frame(sample_source()); }
   catch (...) { show_sample_time_.reset(); throw; }
   show_sample_time_.reset();
 }
@@ -212,7 +220,10 @@ bool Layer::publish_frame_if(void *source, const std::function<bool()>& current,
     }
   } else if (source && layout.width && layout.height) {
     std::lock_guard<Linklist<FilterInstance>> lock(filters);
-    frame = frames_->prepare(do_filters(source), layout);
+    auto *image=dynamic_cast<ImageLayer *>(this);
+    if(image && typeid(*image)==typeid(ImageLayer))
+      frame=image->prepare_still(source,layout,*frames_,show_sample_time_.value_or(fps.fps));
+    if(!frame)frame = frames_->prepare(do_filters(source), layout);
   }
   {
     std::lock_guard<Layer> lock(*this);
@@ -225,6 +236,7 @@ bool Layer::publish_frame_if(void *source, const std::function<bool()>& current,
 }
 
 void Layer::clear_frame() {
+  if(auto *image=dynamic_cast<ImageLayer *>(this))image->invalidate_still();
   buffer = nullptr;
   frames_->clear();
 }

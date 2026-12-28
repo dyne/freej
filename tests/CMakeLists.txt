@@ -1484,6 +1484,12 @@ if(NOT FREEJ_STRICT_STATIC)
 endif()
 
 if(FREEJ_FREI0R_BUNDLED)
+    freej_engine_test(frei0r-still-audit show-replay/still-effect-audit.cpp)
+    freej_engine_test(frei0r-still-cache show-replay/still-filter-cache.cpp)
+    set_tests_properties(frei0r-still-cache PROPERTIES TIMEOUT 60
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+    set_tests_properties(frei0r-still-audit PROPERTIES TIMEOUT 30
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
     freej_engine_test(workload-filter-boundary show-replay/workload-boundary.cpp)
     set_tests_properties(workload-filter-boundary PROPERTIES TIMEOUT 30
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
