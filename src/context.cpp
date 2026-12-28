@@ -18,6 +18,7 @@
  */
 
 #include "script_thread.h"
+#include "engine/frame_diagnostics.h"
 #include <config.h>
 #ifdef WITH_AUDIO
 #include <audio_pipewire.h>
@@ -271,7 +272,7 @@ bool Context::init() {
 void Context::frame_loop() {
   std::exception_ptr failure;
   try {
-    while (!quit) cafudda(0.0);
+    while (!quit) { cafudda(0.0); freej_engine::observation::returned(); }
   } catch (...) {
     failure = std::current_exception();
   }
@@ -399,7 +400,10 @@ void Context::cafudda(double secs) {
 #ifdef WITH_AUDIO
   PipeWireClient::ReportPlaybackUnderruns();
 #endif
-  fps.delay();
+  {
+    freej_engine::observation::Phase waiting(freej_engine::observation::Stage::intentional_wait);
+    fps.delay();
+  }
 }
 
 void Context::handle_controllers() {

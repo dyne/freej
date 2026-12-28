@@ -5,6 +5,7 @@
 #include "../preview_sheet.h"
 #include "show_host.h"
 #include "gpu_options.h"
+#include "../engine/frame_diagnostics.h"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -153,12 +154,13 @@ void help() {
                "SECOND starts at 50% opacity. PNG keeps its source alpha.\n"
                "Quote Unicode or space-containing paths in PowerShell.\n"
                "GPU options: --gpu auto|off|vulkan|direct3d12|metal; --gpu-info\n"
+               "Prefix: --frame-stats=NEW_FILE [--frame-stats-limit=N] (buffered JSONL).\n"
                "Compiled GPU drivers: none (CPU playback). Default off.\n";
 }
 
 }
 
-int wmain(int argc, wchar_t **argv) {
+static int windows_main(int argc, wchar_t **argv) {
   auto gpu = freej_windows::gpu_options(argc, argv);
   if (!gpu.diagnostic.empty()) std::cerr << gpu.diagnostic;
   if (gpu.stop) return gpu.status;
@@ -190,4 +192,13 @@ int wmain(int argc, wchar_t **argv) {
   const bool image_only = argc == 3 && png(argv[2]);
   return freej_windows::play(utf8(argv[1]), argc >= 3 && !image_only ? utf8(argv[2]) : "",
                              argc == 4 ? utf8(argv[3]) : image_only ? utf8(argv[2]) : "");
+}
+
+int wmain(int argc, wchar_t **argv) {
+  return freej_engine::observation::cli(argc, argv, [&] { return windows_main(argc, argv); },
+    "cpu-fallback-windows-profile"
+#ifdef FREEJ_PLAYBACK_TESTING
+    , freej_engine::observation::testing_clock
+#endif
+  );
 }

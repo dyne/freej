@@ -1,5 +1,6 @@
 #include "frame_step.h"
 #include "frame_tick.h"
+#include "frame_diagnostics.h"
 
 #include <context.h>
 #include <jsparser.h>
@@ -42,7 +43,10 @@ public:
   }
 
   void blit_screen() override { screen_->blit_layers(); }
-  void present_screen() override { host_.present(*screen_); }
+  void present_screen() override {
+    observation::Phase presenting(observation::Stage::present);
+    host_.present(*screen_);
+  }
 
   void collect_garbage() override {
     if (context_.js) {

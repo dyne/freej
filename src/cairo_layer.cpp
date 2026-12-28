@@ -32,6 +32,7 @@
 #include "vector_painter.h"
 #include "vector_effect_group.h"
 #include "rgba_pixels.h"
+#include "engine/frame_diagnostics.h"
 
 // our objects are allowed to be created trough the factory engine
 FACTORY_REGISTER_INSTANTIATOR(Layer, CairoLayer, VectorLayer, cairo);
@@ -90,6 +91,7 @@ bool CairoLayer::_init() {
 }
 
 void *CairoLayer::feed() {
+  freej_engine::observation::Phase converting(freej_engine::observation::Stage::conversion);
   std::lock_guard lock(drawing_mutex_);
   if (!surf || !opened)
     return nullptr;
@@ -98,6 +100,7 @@ void *CairoLayer::feed() {
   const auto stride = cairo_image_surface_get_stride(surf);
   // The worker may apply filters to this snapshot after releasing the canvas lock.
   const auto row_bytes = std::size_t(geo.w) * sizeof(uint32_t);
+  converting.count(freej_engine::observation::Counter::bytes, row_bytes*geo.h);
   for (int y = 0; y < geo.h; ++y)
     std::memcpy(snapshot_.data() + std::size_t(y) * geo.w, pixels + std::size_t(y) * stride, row_bytes);
   vector_pixels_straight(snapshot_.data(), snapshot_.size());

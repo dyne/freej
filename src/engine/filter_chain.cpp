@@ -1,4 +1,5 @@
 #include "filter_chain.h"
+#include "frame_diagnostics.h"
 #include <frei0r_freej.h>
 #include <cstring>
 #include <stdexcept>
@@ -22,11 +23,17 @@ freej_mixer::Frame FilterChain::process(freej_mixer::Frame frame, double seconds
     throw std::runtime_error("frei0r layer geometry requires multiples of 8 in [8, 2048]");
   // Decoder/image rasters may be padded or insufficiently aligned for the ABI.
   // Freior copies inputs to its aligned private slots before calling a plugin.
-  packed_.resize(std::size_t(frame.width)*frame.height);
-  for (int row=0; row<frame.height; ++row)
-    std::memcpy(packed_.data()+std::size_t(row)*frame.width,
-      static_cast<const unsigned char *>(frame.pixels)+std::size_t(row)*frame.pitch,
-      std::size_t(frame.width)*4);
+  {
+    observation::Phase packing(observation::Stage::pack);
+    const auto size = std::size_t(frame.width)*frame.height;
+    if (size > packed_.capacity()) packing.count(observation::Counter::allocations, 1);
+    packed_.resize(size);
+    packing.count(observation::Counter::bytes, size*4);
+    for (int row=0; row<frame.height; ++row)
+      std::memcpy(packed_.data()+std::size_t(row)*frame.width,
+        static_cast<const unsigned char *>(frame.pixels)+std::size_t(row)*frame.pitch,
+        std::size_t(frame.width)*4);
+  }
   const std::uint32_t *pixels = packed_.data();
   for (const auto &filter : filters_) {
     if (!filter->active) continue;

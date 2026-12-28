@@ -28,6 +28,7 @@
 #ifdef FREEJ_SHOW_TESTING
 #include "gpu/cpu_replay.h"
 #endif
+#include "engine/frame_diagnostics.h"
 
 
 #include <config.h>
@@ -143,6 +144,7 @@ void Blitter::crop_at(Layer *layer, ViewPort *screen, Geometry *source, int x, i
 }
 
 void Blitter::draw_linear(Blit &blit, void *pixels, void *target) {
+  freej_engine::observation::Phase blending(freej_engine::observation::Stage::blend);
 #ifdef FREEJ_SHOW_TESTING
   freej_gpu::CpuReplay::Measure timing(freej_gpu::CpuReplay::blend);
 #endif
@@ -156,6 +158,7 @@ void Blitter::draw_linear(Blit &blit, void *pixels, void *target) {
 }
 
 const char *Blitter::draw_sdl(Blit &blit, void *pixels, SDL_Surface *target) {
+  freej_engine::observation::Phase blending(freej_engine::observation::Stage::blend);
 #ifdef FREEJ_SHOW_TESTING
   freej_gpu::CpuReplay::Measure timing(freej_gpu::CpuReplay::blend);
 #endif

@@ -33,6 +33,17 @@ add_test(NAME windows-engine-probe COMMAND windows-engine-probe "${FREEJ_WINDOWS
 set_tests_properties(windows-engine-probe PROPERTIES TIMEOUT 60)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+# This is the actual windows-lite test entry point. Keep the diagnostic driver
+# independent of Unix live/show flags and /dev/full fixtures.
+find_package(Threads REQUIRED)
+add_executable(frame-diagnostics-driver ../show-replay/frame-diagnostics.cpp)
+target_include_directories(frame-diagnostics-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_compile_features(frame-diagnostics-driver PRIVATE cxx_std_20)
+target_link_libraries(frame-diagnostics-driver PRIVATE Threads::Threads)
+foreach(diagnostics_case IN ITEMS disabled wide paths)
+    add_test(NAME frame-diagnostics-${diagnostics_case} COMMAND frame-diagnostics-driver ${diagnostics_case})
+    set_tests_properties(frame-diagnostics-${diagnostics_case} PROPERTIES TIMEOUT 20)
+endforeach()
 add_executable(gpu-windows-policy ../gpu/windows_policy.cpp)
 target_include_directories(gpu-windows-policy PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME gpu-platforms-windows COMMAND gpu-windows-policy)

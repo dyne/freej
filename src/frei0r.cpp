@@ -22,6 +22,7 @@
  */
 
 #include <config.h>
+#include "engine/frame_diagnostics.h"
 
 #ifdef WITH_FREI0R
 
@@ -497,15 +498,19 @@ bool Freior::dispatch(FilterInstance *inst, double seconds, const uint32_t *cons
   const size_t pixels = size_t(inst->frame_width_) * inst->frame_height_;
   const bool rgba = convert_bgra && info.color_model == F0R_COLOR_MODEL_RGBA8888;
   const uint32_t *frames[3] = {};
-  for (unsigned i = 0; i < count; ++i) {
-    if (!inputs[i]) return false;
-    auto *copy = inst->frei0r_input_ + i * pixels;
-    memcpy(copy, inputs[i], pixels * 4);
-    if (rgba) {
-      auto *bytes = reinterpret_cast<unsigned char *>(copy);
-      for (size_t p = 0; p < pixels; ++p) std::swap(bytes[p*4], bytes[p*4+2]);
+  {
+    freej_engine::observation::Phase packing(freej_engine::observation::Stage::pack);
+    for (unsigned i = 0; i < count; ++i) {
+      if (!inputs[i]) return false;
+      auto *copy = inst->frei0r_input_ + i * pixels;
+      memcpy(copy, inputs[i], pixels * 4);
+      packing.count(freej_engine::observation::Counter::bytes, pixels*4);
+      if (rgba) {
+        auto *bytes = reinterpret_cast<unsigned char *>(copy);
+        for (size_t p = 0; p < pixels; ++p) std::swap(bytes[p*4], bytes[p*4+2]);
+      }
+      frames[i] = copy;
     }
-    frames[i] = copy;
   }
   Filter::update(inst, seconds, nullptr, out);
   {
