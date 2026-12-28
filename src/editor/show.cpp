@@ -4,6 +4,7 @@
 #include "local_write.h"
 #include "render.h"
 #include "../engine/interrupt_signal.h"
+#include "../engine/frame_diagnostics.h"
 #include "../rgba_pixels.h"
 
 #include <context.h>
@@ -326,6 +327,7 @@ freej_engine::FrameLease TimelineShow::frame(std::int64_t index,const std::funct
   while (state_->context.show_frame<=index) {
     if (checkpoint) checkpoint();
     state_->context.cafudda(0);
+    freej_engine::observation::returned();
   }
   freej_engine::FrameAccess::capture(*state_->viewport,true);
   return freej_engine::FrameAccess::viewport(*state_->viewport);
@@ -401,7 +403,9 @@ Json show_command(int argc,char **argv) {
   if (context.show_failure) std::rethrow_exception(context.show_failure);
   if (!loaded && !context.show_finished_run)
     throw Error("script_error","/show","show evaluation failed");
-  while (context.show_frame<context.show_end_frame) context.cafudda(0);
+  while (context.show_frame<context.show_end_frame) {
+    context.cafudda(0); freej_engine::observation::returned();
+  }
   if (sheet || options.frame) {
     check_inputs();
     if (sheet) return publish_sheet(*sheet,options.frames,options.output);

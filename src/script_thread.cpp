@@ -1,4 +1,5 @@
 #include "script_thread.h"
+#include "engine/frame_diagnostics.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -17,6 +18,7 @@ struct Request {
     Mailbox &reply;
     std::exception_ptr failure{};
     Request *next = nullptr;
+    freej_engine::observation::Token observing{};
 };
 
 thread_local Mailbox *peer = nullptr;
@@ -68,8 +70,11 @@ struct Mailbox {
             }
             auto *previous = peer;
             peer = &request->reply;
+            freej_engine::observation::Binding observing(request->observing);
+            freej_engine::observation::Phase work(freej_engine::observation::Stage::queue_work, request->observing.owner != nullptr);
             try { request->work(); }
             catch (...) { request->failure = std::current_exception(); }
+            work.finish();
             peer = previous;
             request->reply.close();
         }
@@ -94,8 +99,12 @@ struct Owner {
 };
 
 void request(Mailbox &destination, const std::function<void()> &work) {
+    // Exclude the top-level evaluation request, which encloses many returns.
+    // Nested requests in either direction retain the serving caller's parent.
+    freej_engine::observation::Phase waiting(freej_engine::observation::Stage::queue_wait, owner_thread || peer);
     Mailbox reply;
     Request item{work, reply};
+    item.observing = waiting.token();
     destination.submit(item);
     reply.serve();
     if (item.failure) std::rethrow_exception(item.failure);

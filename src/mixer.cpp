@@ -1,4 +1,5 @@
 #include <mixer.h>
+#include "engine/frame_diagnostics.h"
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -24,8 +25,10 @@ bool place(Frame source, SDL_Rect destination, LayoutFit fit, Surface &scratch, 
     result = {source, destination};
     return true;
   }
+  freej_engine::observation::Phase scaling(freej_engine::observation::Stage::scale);
   if (!scratch || scratch->w != destination.w || scratch->h != destination.h) {
     scratch.reset(SDL_CreateSurface(destination.w, destination.h, pixel_format()));
+    scaling.count(freej_engine::observation::Counter::allocations, 1);
     if (!scratch) return false;
   }
   Surface input(SDL_CreateSurfaceFrom(source.width, source.height, pixel_format(),
@@ -114,6 +117,7 @@ const char *surface_draw(void *, SDL_Rect *source, SDL_Surface *target, SDL_Rect
 }
 
 const char *Renderer::render(SDL_Surface *target, std::span<const Draw> draws) {
+  freej_engine::observation::Phase blending(freej_engine::observation::Stage::blend);
   if (!target || target->format != pixel_format() ||
       !valid({target->pixels, target->w, target->h, target->pitch})) return "invalid mixer target";
   for (const auto &draw : draws) {

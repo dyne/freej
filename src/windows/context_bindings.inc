@@ -1,4 +1,5 @@
 #include "show_host.h"
+#include "../engine/frame_diagnostics.h"
 #include <callbacks_js.h>
 #include <js/PropertyAndElement.h>
 #include <js/PropertySpec.h>
@@ -10,7 +11,11 @@ bool run_binding(JSContext *cx,unsigned argc,JS::Value *vp) {
   return script_call(cx,[&] {
     double seconds;
     if (!freej_show::duration(cx,argc,args,seconds)) return false;
-    show_owner(cx).run(seconds); args.rval().setUndefined(); return true;
+    {
+      freej_engine::observation::Phase native(freej_engine::observation::Stage::native_callback);
+      show_owner(cx).run(seconds);
+    }
+    args.rval().setUndefined(); freej_engine::observation::returned(); return true;
   });
 }
 bool add_binding(JSContext *cx,unsigned argc,JS::Value *vp) {

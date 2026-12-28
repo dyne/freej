@@ -1,4 +1,5 @@
 #include "artwork.h"
+#include "../engine/frame_diagnostics.h"
 #include "rgba_pixels.h"
 #include "svg_pixels.h"
 #include <filesystem>
@@ -91,10 +92,14 @@ freej_mixer::Frame Drawing::frame() {
   const int width = cairo_image_surface_get_width(surface);
   const int height = cairo_image_surface_get_height(surface);
   if (dirty_) {
+    freej_engine::observation::Phase converting(freej_engine::observation::Stage::conversion);
     cairo_surface_flush(surface);
     const auto *pixels = cairo_image_surface_get_data(surface);
     const int stride = cairo_image_surface_get_stride(surface);
-    straight_.resize(std::size_t(width) * height);
+    const auto size = std::size_t(width) * height;
+    if (size > straight_.capacity()) converting.count(freej_engine::observation::Counter::allocations, 1);
+    converting.count(freej_engine::observation::Counter::bytes, size*4);
+    straight_.resize(size);
     for (int y = 0; y < height; ++y) {
       auto *row = reinterpret_cast<const std::uint32_t *>(pixels + std::size_t(y) * stride);
       for (int x = 0; x < width; ++x)

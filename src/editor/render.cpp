@@ -1,4 +1,5 @@
 #include "render.h"
+#include "../engine/frame_diagnostics.h"
 #include "cue_bindings.h"
 #include "play_progress.h"
 #include "../engine/composition_tick.h"
@@ -551,7 +552,11 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     auto pts=(tick.begin-initial.begin)*Rational(clock.den),duration=(tick.end-tick.begin)*Rational(clock.den);
     if (pts.den!=1 || duration.den!=1) throw Error("unavailable_capability","/cadence","encoder clock cannot represent this output interval");
     frame->pts=pts.num; frame->duration=duration.num;
-    video.write(mux.context,frame.get());
+    {
+      freej_engine::observation::Phase writing(freej_engine::observation::Stage::writer);
+      writing.count(freej_engine::observation::Counter::bytes, std::uint64_t(settings.width)*settings.height*4);
+      video.write(mux.context,frame.get());
+    }
     emit_audio(completed);
   }
   video.write(mux.context,nullptr);

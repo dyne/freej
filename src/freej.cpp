@@ -37,6 +37,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <getopt.h>
+#include "engine/frame_diagnostics.h"
 #include <dirent.h>
 #include <assert.h>
 #include <errno.h>
@@ -84,6 +85,8 @@ static const char *help =
 " .       compiled drivers: none; explicit vulkan fails before playback\n"
 #endif
 " .   --gpu-info   diagnose selection and exit without opening a show\n"
+" .   --frame-stats=NEW_FILE [--frame-stats-limit=N] before command\n"
+" .                optional buffered JSONL; no stdout or existing-file output\n"
 " .       auto keeps CPU for unqualified devices; no hardware classes enabled\n"
 " .       probe readiness does not prove a rendered GPU frame\n"
 " .   --record-vaapi FILE.mkv --record-frames N [--record-device /dev/dri/renderD128]\n"
@@ -244,6 +247,36 @@ static bool is_script_path(const char *path) {
   return extension && (strcasecmp(extension, ".js") == 0 || strcasecmp(extension, ".freej") == 0);
 }
 
+// Reuse the live parser's grammar, without opening inputs, changing argv or
+// selecting GPU/recording state. Attached/clustered -j arguments and positional
+// scripts have exactly the same ownership as in cmdline(). Only enabled stats
+// use this preflight; the normal startup parser still owns command behavior.
+static void protect_diagnostic_paths(int argc, char **argv, const std::filesystem::path &destination) {
+  using namespace freej_engine::observation;
+  if (argc > 1 && std::string_view(argv[1]) == "edit") {
+    protect_command_paths(argc, argv, destination);
+    return;
+  }
+  std::vector<char *> arguments(argv, argv + argc);
+  arguments.push_back(nullptr);
+  struct Restore {
+    int errors = opterr, option = optopt;
+    char *argument = optarg;
+    ~Restore() { optind = 0; opterr = errors; optopt = option; optarg = argument; }
+  } restore;
+  opterr = 0; optind = 0;
+  for (;;) {
+    const int code = getopt_long(argc, arguments.data(), short_options, long_options, nullptr);
+    if (code == -1) break;
+    if (code == 'j' || code == 'p' || code == 1003 || (code == 1 && is_script_path(optarg)))
+      protect_path(destination, optarg);
+  }
+#ifdef HAVE_DARWIN
+  for (; optind < argc; ++optind)
+    if (is_script_path(arguments[optind])) protect_path(destination, arguments[optind]);
+#endif
+}
+
 void cmdline(int argc, char **argv) {
   int res;
   FILE *fd; // tmp fd for checks
@@ -294,11 +327,11 @@ void cmdline(int argc, char **argv) {
       fprintf(stdout, "%s", freej->layers_description);
       fprintf(stdout, " .  Screens available:\n");
       fprintf(stdout, "%s", freej->screens_description);
-      exit(0);
+      exit(freej_engine::observation::before_exit(0, "help"));
       break;
     case 'v':
       fprintf(stderr,"\n");
-      exit(0);
+      exit(freej_engine::observation::before_exit(0, "version"));
       break;
     case 'D':
       debug_level = atoi(optarg);
@@ -359,7 +392,7 @@ void cmdline(int argc, char **argv) {
 	if(recording_requested)throw std::runtime_error("recording show script could not be opened");
 	error("can't open JS file '%s': %s", optarg, strerror(errno));
 	error("missing script, fatal error.");
-	exit(0);
+	exit(freej_engine::observation::before_exit(0, "missing-script"));
       }
       else {
 	javascript = optarg;
@@ -602,7 +635,7 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
     }
 
     try {
-      while (!freej->quit) freej->cafudda(1.0);
+      while (!freej->quit) { freej->cafudda(1.0); freej_engine::observation::returned(); }
     } catch (const std::exception &failure) {
       error("Live show: %s",failure.what());
       gpu_show_failed=std::string(failure.what()).starts_with("GPU live");
@@ -622,7 +655,7 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
   return freej_engine::InterruptSignal::requested() ? 130 : gpu_show_failed ? 2 : 1;
 }
 
-int main(int argc,char **argv) {
+static int main_impl(int argc,char **argv) {
 #if FREEJ_GPU_CLI_VULKAN
   freej_gpu::install_editor_review();
 #endif
@@ -636,4 +669,20 @@ int main(int argc,char **argv) {
       return live_main(1,arguments,&show);
     });
   return live_main(argc,argv);
+}
+
+int main(int argc,char **argv) {
+  return freej_engine::observation::cli(argc, argv, [&] { return main_impl(argc, argv); },
+#if FREEJ_GPU_CLI_VULKAN
+    "unverified"
+#else
+    "cpu-fallback-compiled-out"
+#endif
+#ifdef FREEJ_DIAGNOSTICS_TESTING
+    , freej_engine::observation::testing_clock
+#else
+    , nullptr
+#endif
+    , protect_diagnostic_paths
+  );
 }

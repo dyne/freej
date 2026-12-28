@@ -1,4 +1,5 @@
 #include "artwork.h"
+#include "../engine/frame_diagnostics.h"
 #include "show_host.h"
 #include "geo_path_js.h"
 #include "rgba_pixels.h"
@@ -269,6 +270,7 @@ bool add_drawing_methods(JSContext *cx, JS::HandleObject object) {
 }
 
 bool draw(JSContext *cx, unsigned argc, JS::Value *vp) {
+  freej_engine::observation::Phase callback(freej_engine::observation::Stage::native_callback);
   auto args = JS::CallArgsFromVp(argc, vp);
   return script_call(cx, [&] {
     if (argc != 1 || !args[0].isObject() || !JS::IsCallable(&args[0].toObject()))

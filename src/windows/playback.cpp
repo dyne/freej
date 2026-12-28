@@ -1,4 +1,5 @@
 #include "playback.h"
+#include "../engine/frame_diagnostics.h"
 #include "movie_decoder.h"
 #include "mixer.h"
 #include "mix.h"
@@ -410,7 +411,11 @@ struct ShowHost::State {
 
   void invoke(std::function<void()> work) {
     if (std::this_thread::get_id()==event_thread) { work(); return; }
-    auto task=std::make_shared<std::packaged_task<void()>>([this,work=std::move(work)] {
+    freej_engine::observation::Phase waiting(freej_engine::observation::Stage::queue_wait);
+    const auto observing = waiting.token();
+    auto task=std::make_shared<std::packaged_task<void()>>([this,work=std::move(work),observing] {
+      freej_engine::observation::Binding binding(observing);
+      freej_engine::observation::Phase working(freej_engine::observation::Stage::queue_work);
       if (stopped) throw ShowCancelled();
       work();
     });
@@ -489,9 +494,11 @@ struct ShowHost::State {
     if (audio) audio->start();
     if (const auto *failure=mixer.render(canvas.get(),draws)) throw std::runtime_error(failure);
     if (writer) {
+      freej_engine::observation::Phase writing(freej_engine::observation::Stage::writer);
       writer->write(*canvas, exported++);
       return;
     }
+    freej_engine::observation::Phase presenting(freej_engine::observation::Stage::present);
     auto *display=SDL_GetWindowSurface(window.get());
     check(display!=nullptr,"get show window surface");
     SDL_Rect destination{0,0,display->w,display->h};contain_layout_rect(destination,canvas->w,canvas->h);
@@ -694,10 +701,16 @@ void ShowHost::run(double seconds) {
       previous=state_->clock;
       state_->render();
       if (seconds==0 || double(state_->clock-begin)/million>=seconds) break;
-      SDL_Delay(1);
+      {
+        freej_engine::observation::Phase waiting(freej_engine::observation::Stage::intentional_wait);
+        SDL_Delay(1);
+      }
     }
     if (!state_->stopped) state_->snapshot();
-    if (seconds == 0) SDL_Delay(static_cast<Uint32>(std::lround(1000 / state_->fps)));
+    if (seconds == 0) {
+      freej_engine::observation::Phase waiting(freej_engine::observation::Stage::intentional_wait);
+      SDL_Delay(static_cast<Uint32>(std::lround(1000 / state_->fps)));
+    }
   });
 }
 int ShowHost::execute(const std::string &file, const ShowExport *output) {

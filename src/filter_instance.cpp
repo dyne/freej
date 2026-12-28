@@ -25,6 +25,7 @@ $Id:$
 #include <config.h>
 #include <layer.h>
 #include <filter.h>
+#include "engine/frame_diagnostics.h"
 #include <frei0r_freej.h>
 
 #include <jutils.h>
@@ -92,6 +93,7 @@ void FilterInstance::init(Filter *fr)
 }
 
 uint32_t *FilterInstance::process(float fps, uint32_t *inframe) {
+  freej_engine::observation::Phase filtering(freej_engine::observation::Stage::filter);
   std::lock_guard<Linklist<Parameter>> lock(parameters);
   if(!proto) {
     error("void filter instance was called for process: %p", this);
@@ -102,6 +104,7 @@ uint32_t *FilterInstance::process(float fps, uint32_t *inframe) {
 }
 
 uint32_t *FilterInstance::process_at(double seconds, uint32_t *inframe) {
+  freej_engine::observation::Phase filtering(freej_engine::observation::Stage::filter);
   std::lock_guard<Linklist<Parameter>> lock(parameters);
   if (!proto) return inframe;
   proto->update(this, seconds, inframe, outframe);
@@ -109,6 +112,7 @@ uint32_t *FilterInstance::process_at(double seconds, uint32_t *inframe) {
 }
 
 uint32_t *FilterInstance::process_frames_at(double seconds, const Frei0rFrame *inputs, size_t count) {
+  freej_engine::observation::Phase filtering(freej_engine::observation::Stage::filter);
   std::lock_guard<Linklist<Parameter>> lock(parameters);
 #ifdef WITH_FREI0R
   auto *effect = dynamic_cast<Freior *>(proto);

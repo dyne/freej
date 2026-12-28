@@ -1,4 +1,5 @@
 #include "vector_painter.h"
+#include "engine/frame_diagnostics.h"
 #include "rgba_pixels.h"
 #ifdef WITH_CAIRO
 
@@ -336,6 +337,10 @@ bool VectorPainter::blur_mask(double amount) {
 }
 
 bool VectorPainter::apply(const VectorCommand &command) {
+  const bool gradient = command.op == VectorOp::linear_gradient || command.op == VectorOp::radial_gradient ||
+    command.op == VectorOp::gradient_stop || command.op == VectorOp::use_gradient;
+  freej_engine::observation::Phase drawing(gradient ? freej_engine::observation::Stage::gradient :
+    freej_engine::observation::Stage::raster);
   auto *cr = context();
   const auto &a = command.args;
   const auto count = command.count;

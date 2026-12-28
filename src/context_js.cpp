@@ -1,5 +1,6 @@
 #include <config.h>
 #include "image_analysis_js.h"
+#include "engine/frame_diagnostics.h"
 #ifdef HAVE_WINDOWS
 #include "windows/context_bindings.inc"
 #else
@@ -128,6 +129,7 @@ JS(cafudda) {
     return false;
   }
   try {
+    freej_engine::observation::Phase native(freej_engine::observation::Stage::native_callback);
     owner->cafudda(seconds);
   } catch (const std::exception &error) {
     if (owner->show_frame_output) owner->show_failure=std::current_exception();
@@ -152,6 +154,7 @@ JS(cafudda) {
     if (!captured) JS_ERROR("cannot capture production show viewport");
   }
 #endif
+  freej_engine::observation::returned();
   return true;
 }
 

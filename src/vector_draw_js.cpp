@@ -1,4 +1,5 @@
 #include "vector_draw_js.h"
+#include "engine/frame_diagnostics.h"
 #ifdef WITH_CAIRO
 
 #include "editor/geometry_cue.h"
@@ -395,6 +396,7 @@ bool vector_canvas_write_allowed(JSContext *cx, CairoLayer &layer) {
 }
 
 JS(vector_layer_draw) {
+  freej_engine::observation::Phase callback(freej_engine::observation::Stage::native_callback);
   GET_LAYER(CairoLayer);
   if (!vector_canvas_write_allowed(cx, *lay)) return false;
   if (argc != 1 || !argv[0].isObject() || !JS::IsCallable(&argv[0].toObject()))
