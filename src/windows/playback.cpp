@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include "show_host.h"
 #include "../image_analysis_js.h"
@@ -38,6 +39,66 @@ void check(bool success, const char *what) {
 template<class T, auto Destroy> using Handle = std::unique_ptr<T, decltype(Destroy)>;
 std::int64_t elapsed(Clock::time_point from) {
   return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-from).count();
+}
+#ifdef FREEJ_PLAYBACK_TESTING
+// Deterministic integration fixture, independent of both Audio::played and
+// the statistics clock. It records injected ticks, never measured cadence.
+struct PacingProbe {
+  bool enabled = false;
+  LiveStep::Tick now{}, work{10000000};
+  unsigned step = 0, waits = 0, reads = 0, sleeps = 0, calls = 0;
+  std::ofstream trace;
+  PacingProbe() {
+    const auto *clock = SDL_getenv("FREEJ_TEST_PACING_CLOCK");
+    enabled = clock && std::strcmp(clock, "step") == 0;
+    if (!enabled) return;
+    if (const auto *value = SDL_getenv("FREEJ_TEST_PACING_WORK_NS")) {
+      const auto count = std::stoll(value);
+      if (count < 0 || count > 1000000000) throw std::runtime_error("invalid injected pacing work");
+      work = LiveStep::Tick(count);
+    }
+    if (const auto *path = SDL_getenv("FREEJ_TEST_PACING_TRACE")) {
+      trace.open(std::filesystem::u8path(path));
+      if (!trace) throw std::runtime_error("cannot open injected pacing trace");
+      trace << "{\"type\":\"header\",\"clock\":\"injected\"}\n";
+    }
+  }
+  void released() {
+    if (trace) trace << "{\"type\":\"release\",\"step\":" << ++step << ",\"clock_ns\":" << now.count()
+                     << ",\"waits\":" << waits << ",\"injected_work_ns\":" << work.count() << "}\n";
+    waits = 0;
+  }
+  struct Call {
+    PacingProbe &probe;
+    unsigned reads, sleeps, id;
+    const char *kind;
+    Call(PacingProbe &owner, bool output, double seconds)
+      : probe(owner), reads(owner.reads), sleeps(owner.sleeps), id(++owner.calls),
+        kind(output ? "export" : seconds == 0 ? "single" : "positive") {}
+    ~Call() {
+      if (probe.trace) probe.trace << "{\"type\":\"call\",\"id\":" << id << ",\"kind\":\"" << kind
+        << "\",\"clock_ns\":" << probe.now.count() << ",\"reads\":" << probe.reads - reads
+        << ",\"sleeps\":" << probe.sleeps - sleeps << "}\n";
+    }
+  };
+};
+PacingProbe &pacing_probe() { static thread_local PacingProbe probe; return probe; }
+#endif
+LiveStep::Tick pacing_now() {
+#ifdef FREEJ_PLAYBACK_TESTING
+  if (auto &probe = pacing_probe(); probe.enabled) { ++probe.reads; return probe.now; }
+#endif
+  return std::chrono::duration_cast<LiveStep::Tick>(Clock::now().time_since_epoch());
+}
+void pacing_sleep(LiveStep::Tick) {
+#ifdef FREEJ_PLAYBACK_TESTING
+  if (auto &probe = pacing_probe(); probe.enabled) {
+    probe.now += std::chrono::milliseconds(1); ++probe.waits; ++probe.sleeps; return;
+  }
+#endif
+  // The policy bounds a request to <=1ms. Round its final sub-ms remainder up
+  // rather than spinning. SDL's normal sleep does not alter timer policy.
+  SDL_Delay(1);
 }
 
 // Optional diagnostic taps contain the actual selected pictures and PCM handed
@@ -385,6 +446,9 @@ struct ShowLayer {
   std::int64_t start_time=0;
 };
 struct ShowHost::State {
+  // Only the JS worker touches pacing; the SDL owner keeps polling while that
+  // worker sleeps. It does not own or modify the primary audio/sample clock.
+  LiveStep pacing;
   std::vector<std::unique_ptr<ShowLayer>> layers;
   std::vector<ShowLayer *> stack;
   std::set<FilterInstance *> attached_filters;
@@ -535,8 +599,24 @@ struct ShowHost::State {
 #endif
   }
 };
-ShowHost::ShowHost():state_(std::make_unique<State>()) {}
+ShowHost::ShowHost(LivePacing mode):state_(std::make_unique<State>()) { state_->pacing = LiveStep(mode); }
 ShowHost::~ShowHost()=default;
+void ShowHost::begin_script() {
+#ifdef FREEJ_PLAYBACK_TESTING
+  // Create the trace even when export correctly performs no pacing operation.
+  (void)pacing_probe();
+#endif
+  if (!state_->output) state_->pacing.enter(pacing_now());
+}
+void ShowHost::end_script() { state_->pacing.reset(); }
+void ShowHost::released() {
+  if (!state_->output && !state_->stopped) {
+    state_->pacing.released(pacing_now());
+#ifdef FREEJ_PLAYBACK_TESTING
+    if (auto &probe = pacing_probe(); probe.enabled) probe.released();
+#endif
+  }
+}
 bool ShowHost::stopped() const { return state_->stopped; }
 void ShowHost::interrupt_target(JSContext *cx) { std::lock_guard lock(state_->interrupt_mutex);state_->interrupt=cx; }
 void ShowHost::quit() { state_->stop(); }
@@ -609,22 +689,26 @@ std::shared_ptr<FilterInstance> ShowHost::generator(ShowLayer *layer) {
   return layer->generator;
 }
 void ShowHost::set_fps(double fps) {
-  if (fps < 1 || fps > 240) throw std::runtime_error("show frame rate must be in [1, 240]");
+  if (!std::isfinite(fps) || fps < 1 || fps > 240) throw std::runtime_error("show frame rate must be in [1, 240]");
   state_->invoke([&] { state_->fps = fps; });
+  if (!state_->output) state_->pacing.rate(fps, pacing_now());
 }
 void ShowHost::set_clear(bool clear) {
   state_->invoke([&] { state_->clear = clear; });
 }
 void ShowHost::attach(ShowLayer *layer) {
+  bool clock_changed = false;
   state_->invoke([&] {
     if (layer->attached) throw std::runtime_error("layer is already attached");
     if (!state_->output && !state_->primary && layer->movie) {
       state_->primary=layer;
       state_->capture=std::make_unique<Capture>(layer->movie->decoder);
       state_->audio=std::make_unique<Audio>(layer->movie->decoder,*state_->capture);
+      clock_changed = true;
     }
     layer->attached=true;state_->stack.push_back(layer);
   });
+  if (clock_changed) state_->pacing.enter(pacing_now());
 }
 void ShowHost::start(ShowLayer *layer,bool active) {
   state_->invoke([&] { if (!layer->started && active) layer->start_time=state_->clock;layer->started=active; });
@@ -670,7 +754,11 @@ std::shared_ptr<FilterInstance> ShowHost::filter(const std::string &id) {
   state_->invoke([&] { result=state_->registry.create_filter(id); });return result;
 }
 void ShowHost::run(double seconds) {
-  state_->invoke([&] {
+#ifdef FREEJ_PLAYBACK_TESTING
+  std::optional<PacingProbe::Call> probe_call;
+  if (auto &probe = pacing_probe(); probe.enabled) probe_call.emplace(probe, state_->output != nullptr, seconds);
+#endif
+  const auto work = [&] { state_->invoke([&] {
     if (seconds<0) throw std::runtime_error("Windows run duration must be nonnegative");
     if (state_->output) {
       const auto &output = *state_->output;
@@ -707,11 +795,25 @@ void ShowHost::run(double seconds) {
       }
     }
     if (!state_->stopped) state_->snapshot();
-    if (seconds == 0) {
-      freej_engine::observation::Phase waiting(freej_engine::observation::Stage::intentional_wait);
-      SDL_Delay(static_cast<Uint32>(std::lround(1000 / state_->fps)));
-    }
-  });
+  }); };
+  if (state_->output || seconds != 0) {
+    state_->pacing.reset();
+    work();
+  } else {
+    std::optional<freej_engine::observation::Phase> waiting;
+#ifdef FREEJ_PLAYBACK_TESTING
+    if (auto &probe = pacing_probe(); probe.enabled) probe.now += probe.work;
+#endif
+    const bool complete = state_->pacing.step(work, pacing_now, [&] { return state_->stopped.load(); },
+      [&](LiveStep::Tick wait) {
+        // Keep one bounded diagnostic span for the contiguous wait, rather
+        // than consuming a ledger slot for every cancellation poll.
+        if (!waiting) waiting.emplace(freej_engine::observation::Stage::intentional_wait);
+        pacing_sleep(wait);
+      });
+    waiting.reset();
+    if (!complete) throw ShowCancelled();
+  }
 }
 int ShowHost::execute(const std::string &file, const ShowExport *output) {
   state_->output = output;
@@ -760,9 +862,9 @@ int ShowHost::execute(const std::string &file, const ShowExport *output) {
   }
   return result;
 }
-int show(const std::string &file, const ShowExport *output) {
+int show(const std::string &file, const ShowExport *output, LivePacing pacing) {
   int result;
-  try { ShowHost host;result=host.execute(file, output); }
+  try { ShowHost host(pacing);result=host.execute(file, output); }
   catch(const std::exception &failure) {std::cerr<<"freej: "<<failure.what()<<'\n';result=1;}
   SDL_Quit();return result;
 }

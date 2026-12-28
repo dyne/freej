@@ -91,7 +91,7 @@ int evaluate_show(ShowHost &host,const std::string &file) {
     host.interrupt_target(cx);
     struct Unbind {
       ShowHost &host;
-      ~Unbind() {host.interrupt_target(nullptr);active_execution=nullptr;}
+      ~Unbind() {host.end_script();host.interrupt_target(nullptr);active_execution=nullptr;}
     } unbind{host};
     JS::RootedObject global(cx);
     if (JS::InitSelfHostedCode(cx) && JS_AddInterruptCallback(cx,interrupt)) {
@@ -108,8 +108,10 @@ int evaluate_show(ShowHost &host,const std::string &file) {
             JS::CompileOptions compile(cx); compile.setFileAndLine(file.c_str(),1);
             JS::SourceText<mozilla::Utf8Unit> text;
             JS::RootedValue value(cx);
-            if (text.init(cx,source.data(),source.size(),JS::SourceOwnership::Borrowed) &&
-                JS::Evaluate(cx,compile,text,&value)) result=0;
+            if (text.init(cx,source.data(),source.size(),JS::SourceOwnership::Borrowed)) {
+              host.begin_script();
+              if (JS::Evaluate(cx,compile,text,&value)) result=0;
+            }
           }
         }
       }

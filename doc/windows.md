@@ -28,8 +28,8 @@ presenter. Offline DXIL/SPIR-V assets do not enable a driver in this profile.
 `--gpu=off` and `--gpu=auto` preserve CPU playback and scripted shows;
 `--gpu-info` reports `compiled=none`, `used=cpu`, and an unverified draw.
 Explicit `--gpu=vulkan`, `--gpu=direct3d12` or `--gpu=metal` returns status 2
-before opening media. GPU syntax errors also return 2. Other Windows CLI
-errors retain status 1. No GPU vendor DLL or shader compiler is needed for
+before opening media. GPU and live-pacing selector syntax errors return 2.
+Other Windows CLI errors retain status 1. No GPU vendor DLL or shader compiler is needed for
 the CPU package. Existing SDL/media capability limits remain in force.
 
 The portable parser runs in both native suites. CMake profile selection controls
@@ -203,6 +203,61 @@ does at 25 fps. `quit()` ends the show. Closing the window also interrupts
 busy JavaScript and an active `run`, then releases the runtime and native media.
 The first attached movie supplies BASE sound; other movies are silent and use
 that clock. Silent movies and early audio EOF retain monotonic progression.
+
+Windows live single steps use absolute fractional deadlines by default.
+The budget includes JavaScript, drawing, the native request queue, rendering
+and blocking presentation since the previous release to JavaScript. At 30 Hz,
+10 ms of that work leaves about 23.33 ms to wait. Work or presentation that
+already exhausts the budget adds no wait. Expired deadlines are discarded;
+every JavaScript step still runs once. A slow index-based show can therefore
+take longer than its nominal duration.
+
+Use the explicit default or the compatibility selector for a show that already
+compensates for the historical full post-frame delay:
+
+```powershell
+& $freej --pacing=deadline -j '.\show.js'
+& $freej --pacing=legacy -j '.\show.js'
+```
+
+The separated forms `--pacing deadline` and `--pacing legacy` also work.
+Malformed or duplicate selectors fail before loading a show. Legacy mode
+requests the historical `round(1000/fps)` milliseconds after work (33 ms at
+30 Hz). Selectors affect Windows live single steps only; positive `run(seconds)`,
+positional movie playback, Linux timing and sample-indexed exports keep their
+existing behavior. Put buffered diagnostics first when combining prefixes,
+for example `--frame-stats=NEW_FILE --pacing=legacy -j show.js`.
+
+The initial anchor is immediately before script evaluation, after runtime
+creation. A changed `set_fps` value or the first primary movie attachment
+starts a fresh pacing phase on return from that native call. Repeating the
+same rate preserves the phase. Returning from a positive-duration run starts
+a fresh phase for the next single step. Script teardown, cancellation, errors
+in a step and a backwards monotonic observation discard old debt. `layer.stop()`
+and `layer.start()` control visibility; they do not pause the host or its audio
+clock. An internal suspension/re-entry also starts with a fresh phase.
+
+Intentional waits run on the JavaScript worker in requests of at most 1 ms,
+rounded up to SDL's ordinary millisecond sleep. The SDL owner continues
+processing events, and cancellation is checked between requests. Operating
+system scheduling can delay a wake; this request bound is not a measured
+end-to-end cancellation guarantee. Pacing never changes system timer resolution,
+repeats a JS callback, or replaces the primary played-sample clock.
+
+Portable fake-clock checks cannot qualify a Windows display. Before release,
+run the native suite including `windows-live-cli`, `windows-show`,
+`windows-playback` and the PowerShell help check on the installed revision.
+For a separately authorized physical display check, preload a simple fixture,
+call `set_fps(30)` then run exactly 300 single steps; repeat at 60 Hz with 600
+steps. Start collection after the rate call and retain every release, step
+count and pixel checkpoint. For work that fits the budget, use 9.9–10.5 seconds
+as the initial ten-second collection window with scheduling slack, report any
+misses, and investigate failures rather than dropping steps. Repeat with explicit
+deadline and legacy selectors, audio and early audio drain, positive-run/re-entry,
+rate changes, close events and JS exceptions. Record display refresh, power,
+adapter/driver, executable revision and diagnostics. Validate the full-quality
+show separately; native cadence and display smoothness remain unverified by
+the portable tests.
 
 The first loaded movie, image, drawing or generator determines the live
 canvas size. Local media paths resolve from the current directory. Windows

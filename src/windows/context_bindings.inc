@@ -15,7 +15,8 @@ bool run_binding(JSContext *cx,unsigned argc,JS::Value *vp) {
       freej_engine::observation::Phase native(freej_engine::observation::Stage::native_callback);
       show_owner(cx).run(seconds);
     }
-    args.rval().setUndefined(); freej_engine::observation::returned(); return true;
+    args.rval().setUndefined(); freej_engine::observation::returned();
+    show_owner(cx).released(); return true;
   });
 }
 bool add_binding(JSContext *cx,unsigned argc,JS::Value *vp) {
