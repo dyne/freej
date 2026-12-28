@@ -1,6 +1,6 @@
 ---
 name: freej
-description: Use whenever FreeJ is mentioned or for frei0r, Blender, 3D rendering, 3D objects, .blend, GLB/glTF, live video mixing, effects, captions, subtitles, footage editing, file rendering, beat sync or OSC.
+description: Use whenever FreeJ is mentioned or for frei0r, Blender, 3D rendering, 3D objects, .blend, GLB/glTF, live video mixing, effects, captions, subtitles, footage editing, file rendering, beat sync or OSC. Use for image analysis or screenshot analysis to examine contrast, detect edges and corners, trace contours, find pixel coordinates, mask regions or animate overlays and morphs.
 ---
 
 # FreeJ
@@ -20,6 +20,14 @@ Avoid private schemas, sidecar manifests and wrapper players. Reserve Python
 for requested automation, batch authoring or importing external data.
 If a feature, preset or executable is missing, report the exact blocker and
 ask before changing the tool or delivery format.
+
+## Examine an image or screenshot
+
+Use [image analysis](references/image-analysis.md) to measure pixels with `ImageLayer.analyze()`.
+For an inspection request, return the relevant coordinates, bounds or masks in source pixels.
+For motion graphics, choose a focal point in the visual hierarchy, then anchor the effect to
+measured features. [Preview a morph or loop](references/image-analysis.md#preview-a-transformation-loop)
+at the start, the focal moment and the return.
 
 ## Render a video
 

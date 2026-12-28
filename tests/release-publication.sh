@@ -97,6 +97,7 @@ freej/.agents/skills/freej/references/edit-cli.md
 freej/.agents/skills/freej/references/frei0r-index.md
 freej/.agents/skills/freej/references/frei0r-inventory.json
 freej/.agents/skills/freej/references/frei0r-reference.md
+freej/.agents/skills/freej/references/image-analysis.md
 freej/.agents/skills/freej/references/layers.md
 freej/.agents/skills/freej/references/scripting.md
 freej/.agents/skills/freej/references/svg.md
@@ -107,6 +108,7 @@ freej/.agents/skills/freej/scripts/freej_edit.py
 freej/.agents/skills/freej/scripts/frei0r-use-tags.json
 freej/.agents/skills/freej/scripts/generate_frei0r_catalog.py
 freej/.agents/skills/freej/scripts/hatch-study.js
+freej/.agents/skills/freej/scripts/image-orbit.js
 freej/.agents/skills/freej/scripts/start_sequence.py
 freej/.agents/skills/freej/scripts/vector-overlay.js
 freej/VERSION

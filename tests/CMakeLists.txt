@@ -636,6 +636,15 @@ set(freej_show_provider_arguments)
 if(NOT FREEJ_FREI0R_BUNDLED AND FREEJ_FREI0R_BUNDLE)
     list(APPEND freej_show_provider_arguments --plugin "${FREEJ_FREI0R_BUNDLE}/modules/brightness.so")
 endif()
+add_executable(image-contours-test image-contours.cpp "${PROJECT_SOURCE_DIR}/src/image_analysis.cpp")
+target_include_directories(image-contours-test PRIVATE "${PROJECT_SOURCE_DIR}/src/include")
+add_test(NAME image-contours COMMAND image-contours-test)
+set_tests_properties(image-contours PROPERTIES TIMEOUT 30)
+if(FREEJ_WITH_CAIRO)
+    add_test(NAME image-analysis COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tests/image-analysis.py" "$<TARGET_FILE:freej>")
+    set_tests_properties(image-analysis PROPERTIES TIMEOUT 90)
+endif()
 add_test(NAME windows-show COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/windows/show.py"
     --freej "$<TARGET_FILE:freej>" --platform linux --backend "${FREEJ_FREI0R_BACKEND_RESOLVED}"
     ${freej_show_provider_arguments}

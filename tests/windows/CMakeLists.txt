@@ -74,6 +74,9 @@ add_test(NAME windows-frei0r-dll COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURREN
     --scratch "${CMAKE_CURRENT_BINARY_DIR}/frei0r-dll")
 set_tests_properties(windows-frei0r-dll PROPERTIES TIMEOUT 90)
 
+add_test(NAME image-analysis COMMAND "${Python3_EXECUTABLE}"
+    "${PROJECT_SOURCE_DIR}/tests/image-analysis.py" "$<TARGET_FILE:freej>")
+set_tests_properties(image-analysis PROPERTIES TIMEOUT 90)
 add_test(NAME windows-show COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/show.py"
     --freej "$<TARGET_FILE:freej>" --ffmpeg "${FREEJ_FIXTURE_FFMPEG}" --platform windows
     --scratch "${CMAKE_CURRENT_BINARY_DIR}/show")

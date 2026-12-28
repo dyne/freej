@@ -1,4 +1,5 @@
 #include "show_host.h"
+#include "../image_analysis_js.h"
 #include <callbacks_js.h>
 #include <js/Object.h>
 #include <js/PropertyAndElement.h>
@@ -18,6 +19,15 @@ template<bool Image> bool construct_layer(JSContext *cx,unsigned argc,JS::Value 
     auto *layer=show_owner(cx).load(Image,file);
     js_set_private(object, layer);
     root_object(cx,object); args.rval().setObject(*object); return true;
+  });
+}
+bool analyze_binding(JSContext *cx, unsigned argc, JS::Value *vp) {
+  auto args = JS::CallArgsFromVp(argc,vp);
+  return script_call(cx,[&] {
+    if (!args.thisv().isObject() || JS::GetClass(&args.thisv().toObject()) != &image_class)
+      JS_ERROR("analyze requires an ImageLayer");
+    auto *layer = layer_object(cx,args.thisv());
+    return layer && freej_image::describe(cx,show_owner(cx).snapshot(layer),argc,args,args.rval());
   });
 }
 template<bool Start> bool start_binding(JSContext *cx,unsigned argc,JS::Value *vp) {
@@ -78,6 +88,7 @@ template<bool Height> bool dimension_binding(JSContext *cx,unsigned argc,JS::Val
 }
 }
 bool register_layers(JSContext *cx,JS::HandleObject global) {
+  static const JSFunctionSpec image_methods[]={JS_FN("analyze",analyze_binding,0,0),JS_FS_END};
   static const JSFunctionSpec methods[]={JS_FN("start",start_binding<true>,0,0),JS_FN("stop",start_binding<false>,0,0),
     JS_FN("activate",start_binding<true>,0,0),JS_FN("deactivate",start_binding<false>,0,0),
     JS_FN("place",place_binding,1,0),JS_FN("set_position",position_binding,2,0),JS_FN("set_blit",blit_binding,1,0),JS_FN("add_filter",filter_binding,1,0),JS_FS_END};
@@ -86,7 +97,7 @@ bool register_layers(JSContext *cx,JS::HandleObject global) {
   JS::RootedObject base(cx, JS_NewPlainObject(cx));
   return base && JS_DefineFunctions(cx, base, methods) && JS_DefineProperties(cx, base, properties) &&
     JS_InitClass(cx,global,&movie_class,base,"MovieLayer",construct_layer<false>,1,nullptr,nullptr,nullptr,nullptr) &&
-    JS_InitClass(cx,global,&image_class,base,"ImageLayer",construct_layer<true>,1,nullptr,nullptr,nullptr,nullptr) &&
+    JS_InitClass(cx,global,&image_class,base,"ImageLayer",construct_layer<true>,1,nullptr,image_methods,nullptr,nullptr) &&
     register_artwork(cx, global, base) && register_show_svg(cx, global, base);
 }
 }
