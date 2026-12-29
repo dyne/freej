@@ -314,6 +314,9 @@ set(mozjs_notices "${CMAKE_INSTALL_DOCDIR}/spidermonkey")
 install(FILES "${FREEJ_MOZJS_LOCK}"
     "${PROJECT_SOURCE_DIR}/tests/mozjs-probe/native-stack-static.patch"
     DESTINATION "${mozjs_notices}")
+install(FILES "${PROJECT_SOURCE_DIR}/tests/mozjs-probe/lean.options"
+    "${PROJECT_SOURCE_DIR}/tests/mozjs-probe/no-wasm.patch"
+    DESTINATION "${mozjs_notices}/provenance")
 if(FREEJ_MOZJS_STAGE)
     set(staged_notices "${FREEJ_MOZJS_STAGE}/share/licenses/mozjs")
     foreach(notice IN ITEMS LICENSE licenses.json sourcestamp.txt)

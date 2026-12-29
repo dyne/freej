@@ -20,6 +20,8 @@ on:
       - tests/*wasi*
       - tests/mozjs-probe/*.lock
       - tests/mozjs-inputs.sh
+      - tests/mozjs-probe/lean.options
+      - tests/mozjs-probe/no-wasm.patch
       - tests/mozjs_sdk.py
       - tests/native-ci.lock
       - tests/svg/renderer-contract.svg
@@ -48,6 +50,8 @@ on:
       - tests/*wasi*
       - tests/mozjs-probe/*.lock
       - tests/mozjs-inputs.sh
+      - tests/mozjs-probe/lean.options
+      - tests/mozjs-probe/no-wasm.patch
       - tests/mozjs_sdk.py
       - tests/native-ci.lock
       - tests/svg/renderer-contract.svg
@@ -91,7 +95,7 @@ jobs:
           FREEJ_CI_JOBS: '4'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends autotools-dev meson ninja-build pkgconf
+          sudo apt-get install -y --no-install-recommends autotools-dev clang lld llvm m4 meson ninja-build patch pkgconf
           bash scripts/prepare-wasi-web.sh "$RUNNER_TEMP/wasi-build" "$RUNNER_TEMP/freej-wasi-web"
           cp -R "$RUNNER_TEMP/freej-wasi-web" website/public/freej-live
           tag=$(git ls-files -z -- COPYING website/live website/package-lock.json scripts/*-wasi-web.sh \
@@ -99,7 +103,7 @@ jobs:
             src/wasm src/vector_painter.* src/geo_path.cpp src/include/geo_path.h src/rgba_pixels.h src/frei0r_pixels.h \
             src/svg_document.* src/svg_pixels.h cmake/LunaSVG.cmake lib/lunasvg \
             .github/workflows/website.yml .github/workflows/mozjs-wasi-sdk.yml \
-            tests/*wasi* tests/mozjs-probe/*.lock tests/mozjs-inputs.sh tests/mozjs_sdk.py \
+            tests/*wasi* tests/mozjs-probe/*.lock tests/mozjs-probe/lean.options tests/mozjs-probe/no-wasm.patch tests/mozjs-inputs.sh tests/mozjs_sdk.py \
             tests/native-ci.lock tests/svg/renderer-contract.svg tests/show-replay/*wasi* \
             tests/show-replay/liquid-emblem*.js | xargs -0 sha256sum | sha256sum | cut -c1-24)
           echo "tag=freej-wasi-web-$tag" >> "$GITHUB_OUTPUT"

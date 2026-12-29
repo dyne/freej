@@ -42,9 +42,10 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 EOF
 printf 'target-zlib-header=%s\ntarget-zlib-archive=%s\n' "$sysroot/include/zlib.h" "$sysroot/lib/libz.a"
 pkg-config --cflags --libs zlib
+mapfile -t lean < "$recipe/mozjs-probe/lean.options"
 configure=(--host="$("$HOST_CC" -dumpmachine)" --target="$target"
            --disable-bootstrap --disable-tests --disable-jemalloc
-           --disable-debug-symbols --disable-shared-js --with-system-zlib)
+           "${lean[@]}" --disable-shared-js --with-system-zlib)
 if cache=$(command -v ccache); then
     configure+=("--with-ccache=$cache")
 fi

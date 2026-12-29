@@ -1,0 +1,17 @@
+--without-intl-api
+--disable-icu4x
+--disable-debug
+--disable-debug-symbols
+--disable-profiling
+--disable-execution-tracing
+--disable-jitdump
+--disable-jitspew
+--disable-gczeal
+--disable-gc-probes
+--disable-wasm-codegen-debug
+--disable-wasm-jspi
+--disable-wasm-moz-intgemm
+--disable-wasm-relaxed-simd
+--disable-wasm-branch-hinting
+--disable-wasm-compact-imports
+--disable-wasm-resizable-arraybuffer

@@ -1,0 +1,53 @@
+--- a/js/src/wasm/moz.build
++++ b/js/src/wasm/moz.build
+@@ -14,7 +14,5 @@
+ UNIFIED_SOURCES += [
+     "WasmAnyRef.cpp",
+-    "WasmBaselineCompile.cpp",
+     "WasmBCFrame.cpp",
+-    "WasmBCMemory.cpp",
+     "WasmBinary.cpp",
+     "WasmBuiltinModule.cpp",
+@@ -35,5 +33,4 @@
+     "WasmInitExpr.cpp",
+     "WasmInstance.cpp",
+-    "WasmIonCompile.cpp",
+     "WasmJS.cpp",
+     "WasmLog.cpp",
+@@ -42,4 +39,5 @@
+     "WasmModule.cpp",
+     "WasmModuleTypes.cpp",
++    "WasmNoCompiler.cpp",
+     "WasmOpIter.cpp",
+     "WasmPI.cpp",
+--- /dev/null
++++ b/js/src/wasm/WasmNoCompiler.cpp
+@@ -0,0 +1,28 @@
++// FreeJ builds the JavaScript JIT without either WebAssembly compiler.
++// SpiderMonkey queries both tiers before exposing WebAssembly to a realm.
++// Keep the dispatch entry points for the shared runtime and fail closed.
++#include "wasm/WasmBaselineCompile.h"
++#include "wasm/WasmIonCompile.h"
++
++namespace js::wasm {
++bool BaselinePlatformSupport() { return false; }
++bool IonPlatformSupport() { return false; }
++
++bool BaselineCompileFunctions(const CodeMetadata&, const CompilerEnvironment&,
++                              LifoAlloc&, const FuncCompileInputVector&,
++                              CompiledCode*, UniqueChars*) {
++  return false;
++}
++
++bool IonCompileFunctions(const CodeMetadata&, const CodeTailMetadata*,
++                         const CompilerEnvironment&, LifoAlloc&,
++                         const FuncCompileInputVector&, CompiledCode*,
++                         UniqueChars*) {
++  return false;
++}
++
++bool IonDumpFunction(const CompilerEnvironment&, const CodeMetadata&,
++                     const FuncCompileInput&, GenericPrinter&, UniqueChars*) {
++  return false;
++}
++}  // namespace js::wasm

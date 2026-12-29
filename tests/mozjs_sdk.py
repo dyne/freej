@@ -29,6 +29,7 @@ RECIPE_FILES = (
     'tests/legacy-linux-sdk.lock', 'tests/legacy-linux-sdk.py', 'tests/musl-inputs.lock',
     'tests/musl_inputs.py', 'tests/mozjs-inputs.sh', 'tests/mozjs-linux-sdk.sh',
     'tests/mozjs-musl-build.sh', 'tests/mozjs-stage-provenance.py', 'tests/mozjs_sdk.py',
+    'tests/mozjs-probe/smoke.js', 'tests/mozjs-probe/lean.options', 'tests/mozjs-probe/no-wasm.patch',
     'tests/mozjs-probe/musl.lock', 'tests/mozjs-probe/native-stack-static.patch',
     '.github/scripts/build-mozjs-sdk.sh', WORKFLOW,
 )
@@ -84,6 +85,22 @@ def stage_files(stage):
     return files
 
 
+def check_lean_config(config):
+    # Some options are emitted only in defines, others only in substs.
+    forbidden = {
+        'JS_HAS_INTL_API', 'MOZ_ICU4X', 'MOZ_ICU_VERSION', 'MOZ_SYSTEM_ICU',
+        'JS_DEBUG', 'MOZ_DEBUG', 'MOZ_DEBUG_SYMBOLS', 'MOZ_PROFILING', 'MOZ_VTUNE',
+        'MOZ_EXECUTION_TRACING', 'JS_TRACE_LOGGING', 'JS_JITSPEW', 'JS_STRUCTURED_SPEW',
+        'JS_ION_PERF', 'JS_GC_ZEAL', 'JS_GC_PROBES', 'JS_OOM_BREAKPOINT', 'WASM_CODEGEN_DEBUG',
+        'ENABLE_WASM_MOZ_INTGEMM', 'ENABLE_WASM_JSPI', 'ENABLE_WASM_RELAXED_SIMD',
+        'ENABLE_WASM_BRANCH_HINTING', 'ENABLE_WASM_COMPACT_IMPORTS', 'ENABLE_WASM_RESIZABLE_ARRAYBUFFER',
+    }
+    enabled = sorted(key for key in forbidden
+                     if config['defines'].get(key) or config['substs'].get(key))
+    if enabled:
+        raise ValueError('Unexpected SpiderMonkey features: ' + ', '.join(enabled))
+
+
 def validate_stage(stage, lock):
     version = source_pin(lock)[2]
     name = library(lock)
@@ -104,6 +121,7 @@ def validate_stage(stage, lock):
     if (files[f'lib/lib{name}.a'] != proof['archive_sha256'] or
             files[f'share/{name}/config.status.json'] != proof['config_sha256']):
         raise ValueError('SpiderMonkey SDK archive or configuration differs from producer proof')
+    check_lean_config(json.loads((metadata / 'config.status.json').read_text()))
     for member in (f'include/{name}/jsapi.h', f'share/{name}/engine.lock', 'share/licenses/mozjs/LICENSE',
                    'share/licenses/mozjs/licenses.json', 'share/licenses/mozjs/sourcestamp.txt'):
         if member not in files:

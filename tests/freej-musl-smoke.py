@@ -106,6 +106,8 @@ home.mkdir(exist_ok=True)
 script = smoke / 'evaluation.js'
 marker = 'FREEJ_SOURCE_BUILT_MUSL_JS_42'
 script.write_text('const value = [6, 7].reduce((a, b) => a * b, 1);\n'
+                  'if (typeof Intl !== "undefined" || typeof WebAssembly !== "undefined")\n'
+                  '    throw new Error("unexpected Intl or WebAssembly support");\n'
                   'if (value !== 42) throw new Error("musl JS evaluation failed");\n'
                   'echo("' + marker + '");\nquit();\n')
 binary_sha = sha(binary)

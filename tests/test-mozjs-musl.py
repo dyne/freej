@@ -53,7 +53,8 @@ with tempfile.TemporaryDirectory(prefix='mozjs-musl-check-') as temporary:
     host = subprocess.check_output([env['HOST_CC'], '-dumpmachine'], text=True).strip()
     command = [str(Path(proof['source']) / 'js/src/configure'), '--host=' + host,
                '--target=x86_64-linux-musl', '--disable-bootstrap', '--disable-tests',
-               '--disable-jemalloc', '--disable-debug-symbols', '--disable-shared-js', '--with-system-zlib']
+               '--disable-jemalloc', *(recipe / 'mozjs-probe/lean.options').read_text().splitlines(),
+               '--disable-shared-js', '--with-system-zlib']
     if cache := shutil.which('ccache'):
         command.append('--with-ccache=' + cache)
     result = subprocess.run(command, cwd=negative_obj, env=env, capture_output=True, text=True)

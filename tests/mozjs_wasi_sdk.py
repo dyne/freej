@@ -11,7 +11,8 @@ import subprocess
 import tarfile
 import tempfile
 
-from mozjs_sdk import ENGINE_LOCK, REPO, TESTS, input_rows, materialize_notices, source_pin, stage_files
+from mozjs_sdk import (ENGINE_LOCK, REPO, TESTS, check_lean_config, input_rows,
+                       materialize_notices, release, source_pin, stage_files)
 
 PUBLISHER = "dyne/freej"
 WORKFLOW = ".github/workflows/mozjs-wasi-sdk.yml"
@@ -19,6 +20,7 @@ TARGET = "wasm32-wasip1"
 WASI_LOCK = TESTS / "mozjs-probe/wasi.lock"
 ASSET = "mozjs-sdk-wasm32-wasip1.tar.xz"
 RECIPES = (
+    "tests/mozjs-probe/lean.options", "tests/mozjs-probe/no-wasm.patch",
     "tests/mozjs-inputs.sh", "tests/mozjs_sdk.py", "tests/mozjs-wasi-build.sh",
     "tests/mozjs-wasi-smoke.sh", "tests/mozjs_wasi_sdk.py",
     "tests/show-replay/wasi-js-probe.cpp", "tests/native-ci.lock", "tests/wasi-graphics.lock",
@@ -60,7 +62,9 @@ def validate(stage):
     )
     if any(path not in files for path in required):
         raise ValueError("incomplete SpiderMonkey WASI SDK")
-    config = json.loads((stage / f"share/{name}/config.status.json").read_text())["substs"]
+    status = json.loads((stage / f"share/{name}/config.status.json").read_text())
+    check_lean_config(status)
+    config = status["substs"]
     if (config["MOZILLA_VERSION"], config["TARGET_OS"], config["RUST_TARGET"], config["JS_STANDALONE"]) != (
         version, "WASI", TARGET, "1"
     ):
@@ -143,8 +147,12 @@ def unpack(archive, destination):
 
 
 def fetch(destination):
+    tag = identity()
+    if release(tag) is None:
+        print(f"No published WASI SDK for {tag}")
+        return 3
     with tempfile.TemporaryDirectory(prefix="mozjs-wasi-fetch-") as scratch:
-        subprocess.run(["gh", "release", "download", identity(), "--repo", PUBLISHER,
+        subprocess.run(["gh", "release", "download", tag, "--repo", PUBLISHER,
                         "--pattern", ASSET, "--dir", scratch], check=True)
         archive = Path(scratch) / ASSET
         subprocess.run(["gh", "attestation", "verify", archive, "--repo", PUBLISHER,
@@ -167,6 +175,5 @@ if __name__ == "__main__":
     if args.command == "identity":
         print(identity())
     else:
-        {"pack": pack, "unpack": unpack, "fetch": fetch}[args.command](
-            *(getattr(args, path).resolve() for path in args.paths)
-        )
+        action = {"pack": pack, "unpack": unpack, "fetch": fetch}[args.command]
+        raise SystemExit(action(*(getattr(args, path).resolve() for path in args.paths)))

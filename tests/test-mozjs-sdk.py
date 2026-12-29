@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import mozjs_sdk as sdk
+import mozjs_wasi_sdk as wasi
 from musl_inputs import inputs, sha256
 
 
@@ -28,7 +29,7 @@ class SpiderMonkeySDK(unittest.TestCase):
         self.write(f'lib/lib{self.name}.a', 'engine fixture')
         self.write(f'include/{self.name}/jsapi.h', 'header fixture')
         meta = f'share/{self.name}'
-        config = self.write(f'{meta}/config.status.json', '{}')
+        config = self.write(f'{meta}/config.status.json', json.dumps(dict(defines={}, substs={})))
         self.write(f'{meta}/engine.lock', self.lock)
         stamp = next(line.split()[4] for line in self.lock.splitlines()
                      if line.startswith('# Release archive sourcestamp:'))
@@ -47,6 +48,25 @@ class SpiderMonkeySDK(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         return path
+
+    def test_lean_engine_checks_both_config_sections(self):
+        for key in ('JS_HAS_INTL_API', 'MOZ_ICU4X', 'MOZ_ICU_VERSION', 'JS_DEBUG',
+                    'MOZ_DEBUG_SYMBOLS', 'JS_JITSPEW', 'MOZ_PROFILING', 'JS_GC_ZEAL',
+                    'MOZ_EXECUTION_TRACING', 'ENABLE_WASM_MOZ_INTGEMM', 'ENABLE_WASM_JSPI'):
+            for section in ('defines', 'substs'):
+                config = dict(defines={}, substs={})
+                config[section][key] = '1'
+                with self.subTest(section=section, key=key), self.assertRaisesRegex(ValueError, key):
+                    sdk.check_lean_config(config)
+
+    def test_wasi_bootstrap_requires_absent_release(self):
+        with patch.object(wasi, 'release', return_value=None):
+            self.assertEqual(wasi.fetch(self.engine), 3)
+        with patch.object(wasi, 'release', return_value={}), \
+                patch.object(wasi.subprocess, 'run', side_effect=[None, subprocess.CalledProcessError(3, 'gh')]), \
+                self.assertRaises(subprocess.CalledProcessError):
+            wasi.fetch(self.engine)
+        self.assertFalse(self.engine.exists())
 
     def test_round_trip_after_producer_is_removed(self):
         sdk.pack(self.stage, self.archive)

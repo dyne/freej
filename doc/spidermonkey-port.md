@@ -79,10 +79,12 @@ tar -xf inputs/firefox-161.0.1.source.tar.xz \
     --exclude='firefox-161.0.1/testing/web-platform/tests' \
     --exclude='firefox-161.0.1/js/src/tests/test262'
 patch -d "$scratch/firefox-161.0.1" -p1 < "$repo/tests/mozjs-probe/native-stack-static.patch"
+patch -d "$scratch/firefox-161.0.1" -p1 < "$repo/tests/mozjs-probe/no-wasm.patch"
+mapfile -t lean < "$repo/tests/mozjs-probe/lean.options"
 cd "$scratch/engine"
 time "$scratch/firefox-161.0.1/js/src/configure" \
     --disable-bootstrap --disable-tests --disable-jemalloc \
-    --disable-debug-symbols --with-ccache="$(command -v ccache)"
+    "${lean[@]}" --with-ccache="$(command -v ccache)"
 time make -j10
 
 cd "$repo"
@@ -94,8 +96,19 @@ and cbindgen 0.29.4. Debian 13 supplies GNU binutils and the shared C++
 runtime. A C++17 compile fails in the pinned public headers on
 `std::remove_cvref_t`. Compile consumers with C++20 and the Linux
 `XP_UNIX` definition required by the exported Mozilla headers. Keep the
-generated public headers with this exact engine build. The engine is built
-with JIT, standalone NSPR emulation and bundled ICU and ICU4X enabled.
+generated public headers with this exact engine build.
+
+The native engine keeps the JavaScript JIT and standalone NSPR emulation.
+Linux, Windows and WASI share [the release options](../tests/mozjs-probe/lean.options).
+They disable Intl, embedded ICU data, ICU4X, debug symbols, profiling, tracing,
+JIT logging and GC probes. Script exceptions still include file and line numbers.
+Firefox 161 has no standalone switch to disable WebAssembly while retaining
+the JavaScript JIT. [The compiler patch](../tests/mozjs-probe/no-wasm.patch)
+omits both WebAssembly compilers and reports both tiers as unsupported.
+SpiderMonkey still needs shared runtime types and stack handling. Verify
+the patch on engine upgrades with the probe, which checks both globals are
+absent and exercises Unicode casing and BigInt.
+
 The shared link uses Debian's zlib, and the static link uses the pinned
 native SDK's zlib archive. Keep the upstream shell target
 enabled during the engine build. The pinned source adds its Rust library
@@ -115,7 +128,24 @@ missing glibc symbol lookup by taking SpiderMonkey's existing pthread stack
 query path. On the main thread, glibc can read `/proc/self/maps` to resolve the
 stack bounds.
 
-## Measured results
+## Linux release size comparison
+
+Both builds used FreeJ `67026130`, Firefox 161.0.1 and the x86-64 musl
+v4.0.0 SDK. The static Release configuration included Blender and LunaSVG,
+with PDF and test hooks disabled. Only the SpiderMonkey stage changed.
+
+| Artifact | Previous build | Lean build | Reduction |
+| --- | ---: | ---: | ---: |
+| Merged engine archive | 85.1 MiB | 53.5 MiB | 37.1% |
+| Stripped JSAPI probe | 39.6 MiB | 18.1 MiB | 54.2% |
+| Stripped FreeJ executable | 116.3 MiB | 94.9 MiB | 18.4% |
+
+The original executable contained `icudt78_dat`. The lean executable omits
+it and retains the JavaScript Ion JIT. Both rendered the same four-frame
+vector show at 30 fps with `--monitor off`, `render` and `live`. Decoded
+RGBA pixels and frame timestamps matched across all six outputs.
+
+## Original probe measurements with Intl enabled
 
 The patched engine built from an empty object directory and compiler cache in
 3m 31s with ten parallel jobs on Debian 13. The build used 34 minutes of
@@ -197,7 +227,7 @@ With one job pending for each of two shows, retiring B before collection
 and dispatch drops its job and leaves A's effect observable. A six-step
 Promise chain and an independently queued job then span four frame ticks.
 The test checks the exact order within and between batches of 2, 2, 2 and
-1. Including the Intl, ownership and compile-only fixtures, each link runs
+1. Including the JavaScript, ownership and compile-only fixtures, each link runs
 12 checks.
 
 ## FreeJ port inventory

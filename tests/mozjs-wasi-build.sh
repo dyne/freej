@@ -40,18 +40,21 @@ tar -xf "${firefox[0]}" --strip-components=1 -C "$work/source" \
     --exclude="$root/testing/web-platform/tests" --exclude="$root/js/src/tests/test262"
 mozjs_source_stamp "$tests/mozjs-probe/engine.lock" "$work/source"
 
+patch --batch --forward -d "$work/source" -p1 < "$tests/mozjs-probe/no-wasm.patch"
+
 export MOZBUILD_STATE_PATH="$toolchain/mozbuild" LC_ALL=C
+export MACH_BUILD_PYTHON_NATIVE_PACKAGE_SOURCE=none
 unset MOZ_AUTOMATION CFLAGS CPPFLAGS CXXFLAGS LDFLAGS RUSTFLAGS
 export CC="$WASI_SDK/bin/clang" CXX="$WASI_SDK/bin/clang++" AR="$WASI_SDK/bin/llvm-ar"
 export HOST_CC=/usr/bin/clang HOST_CXX=/usr/bin/clang++
 export CARGO_TARGET_WASM32_WASIP1_LINKER="$CC"
-configure=()
+mapfile -t configure < "$tests/mozjs-probe/lean.options"
 if compiler_cache=$(command -v ccache); then configure+=("--with-ccache=$compiler_cache"); fi
 
 cd -- "$work/obj"
 "$work/source/js/src/configure" --enable-project=js --target=wasm32-unknown-wasi \
-    --disable-bootstrap --disable-stdcxx-compat --without-system-zlib --without-intl-api \
+    --disable-bootstrap --disable-stdcxx-compat --without-system-zlib \
     --disable-jemalloc --disable-jit --disable-shared-js --disable-shared-memory --disable-tests \
-    --disable-clang-plugin --disable-debug-symbols --enable-optimize \
+    --disable-clang-plugin --enable-optimize \
     --with-sysroot="$WASI_SDK/share/wasi-sysroot" "${configure[@]}"
 make -j"$jobs"

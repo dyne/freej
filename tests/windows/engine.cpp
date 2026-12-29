@@ -113,7 +113,9 @@ int main(int argc, char **argv) {
     if (!global) return 1;
     JSAutoRealm realm(cx.get(), global);
     if (!JS::InitRealmStandardClasses(cx.get())) return 1;
-    constexpr char expression[] = "6 * 7";
+    constexpr char expression[] =
+        "if (typeof Intl !== 'undefined' || typeof WebAssembly !== 'undefined') "
+        "throw new Error('unexpected engine features'); 6 * 7";
     JS::SourceText<mozilla::Utf8Unit> source;
     if (!source.init(cx.get(), expression, sizeof(expression) - 1,
                      JS::SourceOwnership::Borrowed)) return 1;

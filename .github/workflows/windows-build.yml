@@ -92,7 +92,8 @@ jobs:
           FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
           ENGINE_RECIPE: >-
             ${{ hashFiles('.github/workflows/windows-build.yml', '.gitattributes',
-            'tests/mozjs-probe/engine.lock', 'tests/musl-inputs.lock', 'tests/windows/*.patch',
+            'tests/mozjs-probe/engine.lock', 'tests/mozjs-probe/lean.options',
+            'tests/mozjs-probe/no-wasm.patch', 'tests/musl-inputs.lock', 'tests/windows/*.patch',
             'tests/windows/build-engine-stages.ps1', 'tests/windows/engine-stage-cache.py',
             'tests/windows/Apply-Frei0rPatch.ps1', 'tests/windows/Write-Frei0rMetadata.ps1',
             'tests/windows/stage-notices.py') }}

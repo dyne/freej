@@ -8,12 +8,13 @@ from pathlib import Path
 import subprocess
 import sys
 from musl_inputs import sdk_identity
-from mozjs_sdk import ENGINE_LOCK, library, materialize_notices, source_pin
+from mozjs_sdk import ENGINE_LOCK, check_lean_config, library, materialize_notices, source_pin
 
 source, work, sysroot, compiler_bin = map(lambda value: Path(value).resolve(), sys.argv[1:])
 recipe = Path(__file__).resolve().parent
 obj, stage = work / 'obj', work / 'stage'
 config = json.loads((obj / 'config.status.json').read_text())
+check_lean_config(config)
 substs = config['substs']
 lock = ENGINE_LOCK.read_text()
 name = library(lock)
@@ -65,7 +66,10 @@ provenance = {
         'build/pure_virtual/libpure_virtual.a', 'js/src/shell/js.list']},
     'verified_downloads': {p.name: sha(p) for p in sorted((work / 'inputs').iterdir())},
     'toolchain_sha256': sha(work / 'target-toolchain.cmake'),
-    'recipes': {str(p): sha(p) for p in [recipe / 'mozjs-linux-sdk.sh', recipe / 'mozjs-musl-build.sh', recipe / 'mozjs-stage-provenance.py', recipe / 'musl_inputs.py', recipe / 'musl-inputs.lock', recipe / 'mozjs-probe/engine.lock', recipe / 'mozjs-probe/musl.lock', recipe / 'mozjs-probe/native-stack-static.patch']},
+    'recipes': {str(recipe / path): sha(recipe / path) for path in [
+        'mozjs-linux-sdk.sh', 'mozjs-musl-build.sh', 'mozjs-stage-provenance.py',
+        'musl_inputs.py', 'musl-inputs.lock', 'mozjs-probe/engine.lock', 'mozjs-probe/musl.lock',
+        'mozjs-probe/native-stack-static.patch', 'mozjs-probe/lean.options', 'mozjs-probe/no-wasm.patch']},
     'compilers': {str(compiler_bin / ('x86_64-linux-musl-' + name)): sha(compiler_bin / ('x86_64-linux-musl-' + name)) for name in ['gcc', 'g++']},
     'environment': {key: os.environ.get(key) for key in ['CC', 'CXX', 'HOST_CC', 'HOST_CXX', 'RUSTC', 'CARGO', 'CBINDGEN', 'RUSTFLAGS', 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER', 'PKG_CONFIG_LIBDIR', 'CMAKE_TOOLCHAIN_FILE', 'MUSL_VERSION', 'MUSL_SHA256']},
 }
