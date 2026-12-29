@@ -53,6 +53,7 @@
 #include <new>
 
 #include <frei0r_freej.h>
+#include "frei0r_pixels.h"
 #ifdef FREEJ_FREI0R_BUNDLED
 #include <frei0r/bundle.h>
 #include <frei0r-inventory.h>
@@ -562,8 +563,7 @@ bool Freior::dispatch(FilterInstance *inst, double seconds, const uint32_t *cons
       memcpy(copy, inputs[i], pixels * 4);
       packing.count(freej_engine::observation::Counter::bytes, pixels*4);
       if (rgba) {
-        auto *bytes = reinterpret_cast<unsigned char *>(copy);
-        for (size_t p = 0; p < pixels; ++p) std::swap(bytes[p*4], bytes[p*4+2]);
+        for (size_t p = 0; p < pixels; ++p) copy[p] = freej_pixels::swap_red_blue(copy[p]);
       }
       frames[i] = copy;
     }
@@ -577,8 +577,7 @@ bool Freior::dispatch(FilterInstance *inst, double seconds, const uint32_t *cons
       module->abi.update(inst->core, seconds, frames[0], out);
   } catch(...) {inst->revise_still();throw;}
   if (rgba) {
-    auto *bytes = reinterpret_cast<unsigned char *>(out);
-    for (size_t p = 0; p < pixels; ++p) std::swap(bytes[p*4], bytes[p*4+2]);
+    for (size_t p = 0; p < pixels; ++p) out[p] = freej_pixels::swap_red_blue(out[p]);
   }
   return true;
 }

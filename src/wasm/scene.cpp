@@ -1,4 +1,5 @@
 // WASI scene reactor. The host supplies source text, time, and pointer input.
+#include "frei0r_pixels.h"
 #include "rgba_pixels.h"
 #include "scene_svg.h"
 #include "svg_pixels.h"
@@ -51,10 +52,6 @@ bool unit(JS::HandleValue value, double &out) {
   if (!value.isNumber()) return false;
   out = value.toNumber();
   return out >= 0 && out <= 1;
-}
-
-uint32_t swap_red_blue(uint32_t pixel) {
-  return (pixel & 0xff00ff00) | ((pixel & 0xff0000) >> 16) | ((pixel & 0xff) << 16);
 }
 
 struct Effect {
@@ -310,7 +307,7 @@ bool effect_node(JSContext *cx, unsigned argc, JS::Value *vp) {
     if (rgba) {
       auto &temp = scene->filter_inputs[i];
       temp.resize(scene->size);
-      std::transform(input->begin(), input->end(), temp.begin(), swap_red_blue);
+      std::transform(input->begin(), input->end(), temp.begin(), freej_pixels::swap_red_blue);
       inputs[i] = temp.data();
     } else {
       inputs[i] = input->data();
@@ -327,7 +324,7 @@ bool effect_node(JSContext *cx, unsigned argc, JS::Value *vp) {
     plugin->update2(effect->instance, scene->time, inputs[0], inputs[1], inputs[2], out->data());
   else
     return scene->fail("frei0r effect has no render function");
-  if (rgba) std::transform(out->begin(), out->end(), out->begin(), swap_red_blue);
+  if (rgba) std::transform(out->begin(), out->end(), out->begin(), freej_pixels::swap_red_blue);
   args.rval().setInt32(scene->nodes);
   return true;
 }

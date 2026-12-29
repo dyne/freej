@@ -3,6 +3,8 @@
 #include "filter_chain.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include "../../src/frei0r_pixels.h"
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -40,6 +42,27 @@ int main() {
       }
       require(rejected && sentinel == 0xff123456, "invalid filter boundary admitted");
       std::printf("PASS %s rejected-before-dispatch\n",row.name);
+    }
+    // Check byte order independently of the integer representation.
+    constexpr std::array<std::uint8_t,4> sample{0x41,0x52,0xa7,0x69};
+    constexpr auto swapped=freej_pixels::swap_red_blue(std::bit_cast<std::uint32_t>(sample));
+    static_assert(std::bit_cast<decltype(sample)>(swapped)==std::array<std::uint8_t,4>{0xa7,0x52,0x41,0x69});
+    // Tight aligned and byte-offset sources must take the same plugin path.
+    for (unsigned offset : {0,1}) {
+      std::vector<std::uint32_t> storage(129,0x7f102030);
+      auto *source=reinterpret_cast<unsigned char *>(storage.data())+offset;
+      const auto original=storage;
+      auto output=chain.process({source,16,8,64},0.125);
+      for (int i=0;i<128;++i) {
+        std::uint32_t word;
+        std::memcpy(&word,source+4*i,4);
+        require(static_cast<const std::uint32_t *>(output.pixels)[i]==(word^0x00ffffffu),
+                "tight input changed pixels or alpha");
+      }
+      require(storage==original,"filter wrote through borrowed input");
+      auto *slice=static_cast<unsigned char *>(output.pixels)+offset*4;
+      const auto feedback=chain.process({slice,8,8,32},0.25);
+      require(std::memcmp(feedback.pixels,source+offset*4,8*8*4)==0,"reconfigured feedback lost its source");
     }
     // A padded stride is valid: poison padding, preserve input, check every
     // output byte against the independent invert formula, including alpha.
