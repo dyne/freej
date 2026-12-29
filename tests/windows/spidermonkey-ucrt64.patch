@@ -23,3 +23,21 @@ diff --git a/js/src/build/moz.build b/js/src/build/moz.build
 +    OS_LIBS += ["winpthread"]
 +
  OS_LIBS += CONFIG["LIBATOMIC_LIBS"]
+diff --git a/js/src/wasm/WasmGenerator.cpp b/js/src/wasm/WasmGenerator.cpp
+--- a/js/src/wasm/WasmGenerator.cpp
++++ b/js/src/wasm/WasmGenerator.cpp
+@@ -920,9 +920,9 @@ bool ModuleGenerator::finishCodeBlock(CodeBlockResult* result) {
+-  for (CallFarJump far : callFarJumps_) {
+-    if (funcIsCompiledInBlock(far.targetFuncIndex)) {
++  for (CallFarJump jump : callFarJumps_) {
++    if (funcIsCompiledInBlock(jump.targetFuncIndex)) {
+       masm_->patchFarJump(
+-          jit::CodeOffset(far.jumpOffset),
+-          funcCodeRangeInBlock(far.targetFuncIndex).funcUncheckedCallEntry());
+-    } else if (!linkData_->callFarJumps.append(far)) {
++          jit::CodeOffset(jump.jumpOffset),
++          funcCodeRangeInBlock(jump.targetFuncIndex).funcUncheckedCallEntry());
++    } else if (!linkData_->callFarJumps.append(jump)) {
+       return false;
+     }
+   }
