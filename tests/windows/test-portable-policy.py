@@ -242,20 +242,47 @@ class ArchivePolicy(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 subprocess.run([*tool, 'verify', *args, 'qualified'], check=True, capture_output=True)
 
+    def test_suite_matches_windows_test_registrations(self):
+        # Configure only the test directory. No Windows binaries are built or run.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'CMakeLists.txt').write_text(f"""
+cmake_minimum_required(VERSION 3.20)
+project(windows_suite LANGUAGES C CXX)
+enable_testing()
+set(PROJECT_SOURCE_DIR "{REPO.as_posix()}")
+add_executable(freej IMPORTED)
+set_target_properties(freej PROPERTIES IMPORTED_LOCATION "${{CMAKE_COMMAND}}")
+set(FREEJ_TEST_PWSH "${{CMAKE_COMMAND}}")
+set(FREEJ_FIXTURE_FFMPEG "${{CMAKE_COMMAND}}")
+add_subdirectory("{HERE.as_posix()}" windows)
+get_property(names DIRECTORY "{HERE.as_posix()}" PROPERTY TESTS)
+file(WRITE "${{CMAKE_BINARY_DIR}}/names.txt" "${{names}}")
+""", encoding='utf-8')
+            subprocess.run(['cmake', '-S', root, '-B', root / 'build'], check=True, stdout=subprocess.DEVNULL)
+            names = (root / 'build/names.txt').read_text().split(';')
+            # The shared mixer test is registered separately in tests/mixer.
+            self.maxDiff = None
+            self.assertCountEqual(producer.EXPECTED_TESTS, ['mixer-portable', *names])
+
     def test_suite_requires_every_production_test_and_no_skip(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'suite.xml'
             root = ET.Element('testsuite')
             cases = [ET.SubElement(root, 'testcase', name=name) for name in sorted(producer.EXPECTED_TESTS)]
             ET.ElementTree(root).write(path)
-            self.assertEqual(producer.EXPECTED_TESTS, {'mixer-portable', 'windows-libraries', 'windows-decoder',
-                'windows-engine-probe', 'windows-playback', 'windows-mix', 'windows-bundle', 'windows-show', 'windows-frei0r-dll',
-                'gpu-platforms-windows', 'gpu-platforms-windows-smoke', 'windows-powershell-help', 'windows-artwork', 'image-analysis'})
-            self.assertEqual(producer.verify_suite(path)['passed'], 14)
-            ET.SubElement(cases[0], 'skipped')
-            ET.ElementTree(root).write(path)
-            with self.assertRaisesRegex(ValueError, 'failure/error/skip'):
-                producer.verify_suite(path)
+            self.assertEqual(producer.verify_suite(path)['passed'], 47)
+            for result in ('skipped', 'failure', 'error'):
+                child = ET.SubElement(cases[0], result)
+                ET.ElementTree(root).write(path)
+                with self.assertRaisesRegex(ValueError, 'failure/error/skip'):
+                    producer.verify_suite(path)
+                cases[0].remove(child)
+            for name in (cases[1].get('name'), 'unknown-test'):
+                cases[0].set('name', name)
+                ET.ElementTree(root).write(path)
+                with self.assertRaisesRegex(ValueError, 'identities'):
+                    producer.verify_suite(path)
             root.remove(cases[0])
             ET.ElementTree(root).write(path)
             with self.assertRaisesRegex(ValueError, 'identities'):
