@@ -9,6 +9,20 @@ and has not been compiled on an Apple host. Neither artifact proves a native
 device draw or installed application support. Explicit `--gpu=metal` and
 `--gpu=direct3d12` fail before playback until those paths are qualified.
 
+`operations.json` binds the private operation version and IDs to their
+existing shader modes, reflected native layouts, constants and independent
+fixture hashes. Keep the SPIR-V, DXIL and MSL locks current when changing a
+native shader. Update the operation contract and its fixtures together when a
+versioned operation changes. Verify the cross-target metadata with
+`node tools/gpu/shader-operations.mjs`.
+
+The web packager embeds reviewed GLSL ES 3.00 checker stages into
+`shader-operations.mjs`. Its offscreen fixture uses a top-left logical origin
+and straight RGBA8UI bytes, including hidden colour. Source hashes, uniform
+layout and high-precision integer and float requirements are explicit. Run the
+checker fixture on the built website with `FREEJ_BROWSER_SHADER_CONTRACT=1`
+and the existing `website/live/tests/browser.mjs` harness.
+
 Verify without any shader compiler:
 
 ```sh

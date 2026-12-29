@@ -2,6 +2,7 @@
 #include "device_owner.h"
 #include "shader_registry.h"
 #include "nv12_shader.h"
+#include "../rgba_pixels.h"
 #include <chrono>
 #include <cstring>
 #include <limits>
@@ -19,28 +20,19 @@ const char *validate(const ImageKey &key, PixelRows rows, ValidRows &valid) {
   if (!key.incarnation || !key.generation || !width || !height || !rows.data)
     return "invalid-image";
   // Both the SDL transfer allocation size and packed byte count must fit Uint32.
-  if (width > std::numeric_limits<Uint32>::max() / 4 ||
-      height > std::numeric_limits<Uint32>::max() / (width * 4)) return "size-overflow";
+  std::uint64_t bytes = 0;
+  if (!freej_ops::image_bytes(width, height, std::numeric_limits<Uint32>::max(), bytes))
+    return "size-overflow";
   switch (key.layout.format) {
     case freej_engine::FrameFormat::rgba32:
     case freej_engine::FrameFormat::bgra32:
     case freej_engine::FrameFormat::argb32: break;
     default: return "invalid-format";
   }
-  const std::uint64_t pitch = rows.stride < 0 ?
-      std::uint64_t(-(rows.stride + 1)) + 1 : std::uint64_t(rows.stride);
-  if (pitch > std::numeric_limits<std::size_t>::max()) return "row-overflow";
-  if (pitch < width * 4 || pitch != key.layout.stride_bytes) return "invalid-stride";
-  if (height - 1 > std::numeric_limits<std::size_t>::max() / pitch) return "row-overflow";
-  const auto delta = std::size_t(height - 1) * std::size_t(pitch);
-  std::size_t last = rows.first_row;
-  if (rows.stride < 0) {
-    if (rows.first_row < delta) return "row-bounds";
-  } else {
-    if (rows.first_row > std::numeric_limits<std::size_t>::max() - delta) return "row-overflow";
-    last += delta;
-  }
-  if (last > rows.size || width * 4 > rows.size - last) return "row-bounds";
+  std::size_t pitch = 0;
+  if (const auto *reason = freej_ops::check_rows(std::size_t(width * 4), key.layout.height,
+        key.layout.stride_bytes, {rows.size, rows.first_row, rows.stride, rows.encoding}, pitch))
+    return reason;
   switch (rows.encoding) {
     case PixelEncoding::native_argb_word:
     case PixelEncoding::rgba_bytes:
@@ -54,7 +46,7 @@ const char *validate(const ImageKey &key, PixelRows rows, ValidRows &valid) {
       break;
     default: return "invalid-encoding";
   }
-  valid = {std::size_t(pitch), Uint32(width * height * 4)};
+  valid = {pitch, Uint32(bytes)};
   return nullptr;
 }
 
@@ -69,8 +61,7 @@ void pack(void *destination, const ImageKey &key, PixelRows rows, ValidRows vali
       if (rows.encoding == PixelEncoding::native_argb_word) {
         std::uint32_t word;
         std::memcpy(&word, row, sizeof word);
-        output[0] = (word >> 16) & 255; output[1] = (word >> 8) & 255;
-        output[2] = word & 255; output[3] = word >> 24;
+        freej_pixels::pack_rgba(output, word);
       } else if (rows.encoding == PixelEncoding::rgba_bytes) std::memcpy(output, row, 4);
       else if (rows.encoding == PixelEncoding::bgra_bytes) {
         output[0] = row[2]; output[1] = row[1]; output[2] = row[0]; output[3] = row[3];

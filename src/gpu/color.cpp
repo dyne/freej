@@ -1,4 +1,5 @@
 #include "color.h"
+#include "../engine/portable_operations.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -11,18 +12,13 @@ ColorPlan plan_color(const ColorInput &input) {
   if(!input.plugin.empty())return reject("unsupported-effect-plugin");
   if(int(input.kind)<0 || int(input.kind)>int(Color::chroma_key))return reject("color-kind");
   const auto &f=input.frame;
-  if(!f || !f->layout.width || !f->layout.height || f->layout.width>8192 || f->layout.height>8192 ||
-     std::uint64_t(f->layout.width)*f->layout.height*4>64*1024*1024 ||
+  if(!f || !freej_ops::packed_extent(f->layout.width,f->layout.height) ||
      f->layout.stride_bytes!=std::size_t(f->layout.width)*4 || f->layout.format!=freej_engine::FrameFormat::rgba32 ||
      f->pixels.size()!=std::size_t(f->layout.width)*f->layout.height || !f->generation || !f->source_incarnation)
     return reject("color-frame");
-  auto range=[](double value,double lo,double hi){return std::isfinite(value) && value>=lo && value<=hi;};
-  if(!range(input.amount,input.kind==Color::brightness?-1:0,input.kind==Color::brightness?1:2) ||
-     !range(input.threshold,0,1) || !range(input.softness,0,1))return reject("color-parameter");
-  for(auto value:input.key)if(!range(value,0,1))return reject("color-parameter");
-  auto byte=[](double value){return int(std::floor(value*255+0.5));};
-  plan.uniform={int(input.kind),input.kind==Color::brightness?byte(input.amount):int(std::floor(input.amount*256+0.5)),
-                byte(input.threshold),byte(input.softness),byte(input.key[0]),byte(input.key[1]),byte(input.key[2]),0};
+  const auto operation=freej_ops::Operation(int(freej_ops::Operation::brightness)+int(input.kind));
+  if(!freej_ops::color_controls(operation,input.amount,input.key,input.threshold,input.softness,plan.uniform))
+    return reject("color-parameter");
   plan.width=f->layout.width;plan.height=f->layout.height;plan.input=input;plan.reason="none";return plan;
 }
 std::vector<std::uint32_t> color_scalar(const ColorPlan &plan) {

@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "version": 1,
+  "operations": [
+    { "id": 1, "name": "brightness", "arity": 1, "kernel": "color", "mode": 0 },
+    { "id": 2, "name": "contrast", "arity": 1, "kernel": "color", "mode": 1 },
+    { "id": 3, "name": "saturation", "arity": 1, "kernel": "color", "mode": 2 },
+    { "id": 4, "name": "chroma_key", "arity": 1, "kernel": "color", "mode": 3 },
+    { "id": 5, "name": "crossfade", "arity": 2, "kernel": "transition", "mode": 0 },
+    { "id": 6, "name": "wipe_left", "arity": 2, "kernel": "transition", "mode": 1 },
+    { "id": 7, "name": "wipe_right", "arity": 2, "kernel": "transition", "mode": 2 },
+    { "id": 8, "name": "wipe_up", "arity": 2, "kernel": "transition", "mode": 3 },
+    { "id": 9, "name": "wipe_down", "arity": 2, "kernel": "transition", "mode": 4 },
+    { "id": 10, "name": "luma_matte", "arity": 3, "kernel": "transition", "mode": 5 },
+    { "id": 11, "name": "gaussian_blur", "arity": 1, "kernel": "blur" },
+    { "id": 12, "name": "checker", "arity": 0, "kernel": "checker" },
+    { "id": 13, "name": "straight_over", "arity": 2, "kernel": "over" }
+  ],
+  "kernels": {
+    "color": {
+      "native": { "source": "color.frag", "uniform_bytes": 32, "sampler_bindings": [0] },
+      "fixtures": ["color"],
+      "constants": { "luma": [77, 150, 29], "q8_denominator": 256, "byte_max": 255 }
+    },
+    "transition": {
+      "native": { "source": "transition.frag", "uniform_bytes": 16, "sampler_bindings": [0, 1, 2] },
+      "fixtures": ["transition"],
+      "constants": { "luma": [77, 150, 29], "q16_denominator": 65536 }
+    },
+    "blur": {
+      "native": { "source": "blur.frag", "uniform_bytes": 64, "sampler_bindings": [0] },
+      "fixtures": ["spatial"],
+      "constants": { "q14_denominator": 16384, "max_radius": 8 }
+    },
+    "checker": {
+      "native": { "source": "generate.frag", "uniform_bytes": 16, "sampler_bindings": [] },
+      "fixtures": ["spatial", "webgl_checker"],
+      "constants": { "tile": 8, "byte_max": 255, "seed_shifts": [0, 8, 16, 24] }
+    },
+    "over": {
+      "fixtures": ["wasm_cpu"],
+      "constants": { "byte_max": 255 }
+    },
+    "fusion": {
+      "native": { "source": "fusion.frag", "uniform_bytes": 272, "sampler_bindings": [0] },
+      "fixtures": ["fusion"],
+      "constants": { "max_operations": 8, "operation_bytes": 32 }
+    }
+  },
+  "fixtures": {
+    "color": { "file": "tests/gpu/color.py", "sha256": "f19d5719fdb0705d63a9f4e665d0e50665edd91229c0a5792f0e065a7a98c0b2" },
+    "transition": { "file": "tests/gpu/transition.py", "sha256": "e1aa18ad7cb7c8cc4afc02b4b85596fe6e1bf039f18de4a71323b923b0247199" },
+    "spatial": { "file": "tests/gpu/spatial.py", "sha256": "2b96c5720cddefd86da5b5c120ae9065f3865a82860807be086225b14adfcb7a" },
+    "fusion": { "file": "tests/gpu/fusion.py", "sha256": "70504456c2549fd0806889e973d8d80c79ce3fb5770c11292a7707cf202772a5" },
+    "wasm_cpu": { "file": "website/live/tests/cpu-reference.json", "sha256": "b7293665099962b3f3fedcb30c8d18af385710a076e62680b7bb4a90b519b988" },
+    "webgl_checker": { "file": "tests/gpu/shader-checker.json", "sha256": "fc62c08cb6aa05f776e6024f09a8c351df79ae8441a9c21fac92425f15bb2351" }
+  },
+  "webgl2": {
+    "checker": {
+      "vertex": { "file": "checker.vert", "sha256": "a9ef449d368ab3d7add8a8b3fba41c89b44fb18aa5162e4023c1769a212e4305" },
+      "fragment": { "file": "checker.frag", "sha256": "8a04c8173e5ca9af5924356e8ca1638b0b7ea01e9d7113a11e0726965b5c1905" },
+      "target": "rgba8ui",
+      "origin": "top-left",
+      "alpha": "straight",
+      "precision": { "int_range_min": 31, "int_range_max": 30, "float_bits": 23 },
+      "layout": {
+        "block": "CheckerInputs", "binding": 0, "uniform_bytes": 32,
+        "offsets": { "phaseSeed": 0, "extent": 16 }, "color_location": 0
+      }
+    }
+  }
+}

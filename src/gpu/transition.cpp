@@ -1,12 +1,12 @@
 #include "transition.h"
+#include "../engine/portable_operations.h"
 #include <cstring>
 #include <algorithm>
 namespace freej_gpu {
 TransitionPlan::operator bool() const {return std::strcmp(reason,"none")==0;}
 namespace {
 bool valid(const freej_engine::FrameLease &f) {
-  return f && f->layout.width && f->layout.height && f->layout.width<=8192 && f->layout.height<=8192 &&
-    std::uint64_t(f->layout.width)*f->layout.height*4<=64*1024*1024 &&
+  return f && freej_ops::packed_extent(f->layout.width,f->layout.height) &&
     f->layout.stride_bytes==std::size_t(f->layout.width)*4 && f->layout.format==freej_engine::FrameFormat::rgba32 &&
     f->pixels.size()==std::size_t(f->layout.width)*f->layout.height && f->generation && f->source_incarnation;
 }
@@ -18,22 +18,16 @@ TransitionPlan plan_transition(const TransitionInput &input) {
   if(int(input.kind)<0 || int(input.kind)>int(Transition::luma_matte))return reject("transition-kind");
   if(!valid(input.first))return reject("transition-first");
   if(!valid(input.second))return reject("transition-second");
-  if(input.kind!=Transition::luma_matte && input.matte)return reject("transition-arity");
+  const auto operation=freej_ops::Operation(int(freej_ops::Operation::crossfade)+int(input.kind));
+  if(input.kind!=Transition::luma_matte && !freej_ops::permits(freej_ops::version,operation,2+bool(input.matte)))
+    return reject("transition-arity");
   if(input.kind==Transition::luma_matte && !valid(input.matte))return reject("transition-matte");
   const auto &a=input.first->layout;
   const auto same=[&](const auto &f){return f->layout.width==a.width && f->layout.height==a.height;};
   if(!same(input.second) || (input.kind==Transition::luma_matte && !same(input.matte)))return reject("transition-extents");
-  if(input.clock.count()<0 || input.start.count()<0 || input.duration.count()<=0)return reject("transition-clock");
+  if(!freej_ops::transition_progress(input.clock.count(),input.start.count(),input.duration.count(),plan.progress))
+    return reject("transition-clock");
   plan.width=a.width;plan.height=a.height;
-  if(input.clock>input.start) {
-    auto remainder=std::uint64_t(input.clock.count()-input.start.count());
-    const auto duration=std::uint64_t(input.duration.count());
-    if(remainder>=duration)plan.progress=65536;
-    else for(unsigned bit=0;bit<16;++bit) {
-      remainder*=2;plan.progress*=2;
-      if(remainder>=duration){remainder-=duration;++plan.progress;}
-    }
-  }
   plan.input=input;plan.reason="none";return plan;
 }
 std::vector<std::uint32_t> transition_scalar(const TransitionPlan &plan) {

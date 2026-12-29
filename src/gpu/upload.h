@@ -3,6 +3,7 @@
 #include "snapshot.h"
 #include "cpu_replay.h"
 #include "resource_budget.h"
+#include "../engine/portable_operations.h"
 #include <SDL3/SDL.h>
 #include <memory>
 #include <vector>
@@ -11,7 +12,7 @@ namespace freej_gpu {
 
 // Explicit byte encodings. native_argb_word is the historical layer convention,
 // independent of host endianness and the misleading historical rgba32 tag.
-enum class PixelEncoding { native_argb_word, rgba_bytes, bgra_bytes, argb_bytes };
+using PixelEncoding = freej_ops::PixelEncoding;
 
 struct PixelRows {
   // Extent begins at data; first_row is a byte offset to logical top-left.

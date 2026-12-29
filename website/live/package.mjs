@@ -4,11 +4,13 @@ import { fileURLToPath } from 'node:url'
 import { WASI } from 'node:wasi'
 import { build } from 'esbuild'
 import { createSceneRuntime } from './scene-runtime.mjs'
+import { readShaderOperations } from '../../tools/gpu/shader-operations.mjs'
 
 const [input, output] = process.argv.slice(2)
 if (!input || !output) throw new Error('Usage: node live/package.mjs FREEJ.wasm OUTPUT_DIRECTORY')
 const source = fileURLToPath(new URL('.', import.meta.url))
 const outdir = resolve(output)
+const shaderOperations = await readShaderOperations()
 await mkdir(outdir, { recursive: true })
 const wasm = await readFile(input)
 const module = await WebAssembly.compile(wasm)
@@ -19,14 +21,15 @@ if (effects.length !== 172 || new Set(effects.map(effect => effect.id)).size !==
   throw new Error('Unexpected CPU frei0r inventory.')
 
 await build({
-  entryPoints: ['player', 'worker', 'scene-runtime'].map(name => join(source, name + '.mjs')),
+  entryPoints: ['player', 'worker', 'scene-runtime', 'shader-operations'].map(name => join(source, name + '.mjs')),
   outdir,
   outExtension: { '.js': '.mjs' },
   bundle: true,
   format: 'esm',
   platform: 'browser',
   legalComments: 'eof',
-  logLevel: 'warning'
+  logLevel: 'warning',
+  define: { FREEJ_SHADER_OPERATIONS: JSON.stringify(shaderOperations) }
 })
 await writeFile(join(outdir, 'freej-web.wasm'), wasm)
 await cp(join(source, 'examples'), join(outdir, 'examples'), { recursive: true })
