@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "operation": 12,
+  "version": 1,
+  "origin": "top-left",
+  "alpha": "straight",
+  "cases": [
+    {
+      "name": "hidden-rgb",
+      "width": 9,
+      "height": 3,
+      "seed": 3412734,
+      "phase": 5,
+      "sha256": "37d78fd688e84e9f24a0be7445a3d83e15c8bc5e0115868edcd8bf7811cd2d29",
+      "corners": [[3, 23, 255, 0], [11, 23, 0, 0], [3, 25, 255, 0], [11, 25, 0, 0]]
+    },
+    {
+      "name": "partial-alpha",
+      "width": 11,
+      "height": 9,
+      "seed": 2152006404,
+      "phase": 2,
+      "sha256": "430a2ea9c7932d318b81d8a0665e0780a725c82f3c4a4c03ab05f4248b59142d",
+      "corners": [[6, 5, 255, 128], [16, 5, 0, 128], [6, 13, 0, 128], [16, 13, 255, 128]]
+    }
+  ]
+}

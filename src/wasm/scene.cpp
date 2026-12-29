@@ -1,5 +1,6 @@
 // WASI scene reactor. The host supplies source text, time, and pointer input.
 #include "frei0r_pixels.h"
+#include "engine/portable_operations.h"
 #include "rgba_pixels.h"
 #include "scene_svg.h"
 #include "svg_pixels.h"
@@ -51,7 +52,7 @@ std::string string(JSContext *cx, JS::HandleValue value) {
 bool unit(JS::HandleValue value, double &out) {
   if (!value.isNumber()) return false;
   out = value.toNumber();
-  return out >= 0 && out <= 1;
+  return freej_ops::unit(out);
 }
 
 struct Effect {
@@ -331,7 +332,9 @@ bool effect_node(JSContext *cx, unsigned argc, JS::Value *vp) {
 
 bool over_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   const auto args = JS::CallArgsFromVp(argc, vp);
-  if (!scene->active || argc != 3) return scene->fail("over needs two input layers and opacity");
+  if (!scene->active || argc == 0 ||
+      !freej_ops::permits(freej_ops::version, freej_ops::Operation::straight_over, argc - 1))
+    return scene->fail("over needs two input layers and opacity");
   const auto *background = scene->surface(args[0]);
   const auto *foreground = scene->surface(args[1]);
   double opacity;
@@ -341,9 +344,7 @@ bool over_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   if (!out) return scene->fail("too many layers and effects in a frame");
   std::copy(background->begin(), background->end(), out->begin());
   for (uint32_t i = 0; i < scene->size; ++i) {
-    const auto fg = (*foreground)[i];
-    const uint32_t alpha = std::lround((fg >> 24) * opacity);
-    freej_pixels::straight_over((*out)[i], (fg & 0xffffff) | (alpha << 24));
+    freej_pixels::straight_over((*out)[i], freej_ops::opacity_alpha((*foreground)[i], opacity));
   }
   args.rval().setInt32(scene->nodes);
   return true;
@@ -368,7 +369,8 @@ void json_string(std::string &out, const char *text) {
 } // namespace
 
 extern "C" int freej_init(uint32_t width, uint32_t height) {
-  if (scene || width < 8 || height < 8 || width > 1024 || height > 1024 ||
+  if (scene || !freej_ops::packed_extent(width, height) ||
+      width < 8 || height < 8 || width > 1024 || height > 1024 ||
       width % 8 || height % 8) {
     startup_error = "canvas dimensions must be multiples of 8 between 8 and 1024";
     return 0;

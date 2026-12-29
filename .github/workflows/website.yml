@@ -7,6 +7,14 @@ on:
       - .agents/skills/freej/references/svg.md
       - website/**
       - src/wasm/**
+      - src/engine/portable_operations.h
+      - src/gpu/shaders/**
+      - tools/gpu/shader-operations.mjs
+      - tests/gpu/color.py
+      - tests/gpu/transition.py
+      - tests/gpu/spatial.py
+      - tests/gpu/fusion.py
+      - tests/gpu/shader-checker.json
       - src/vector_painter.*
       - src/geo_path.cpp
       - src/include/geo_path.h
@@ -37,6 +45,14 @@ on:
       - .agents/skills/freej/references/svg.md
       - website/**
       - src/wasm/**
+      - src/engine/portable_operations.h
+      - src/gpu/shaders/**
+      - tools/gpu/shader-operations.mjs
+      - tests/gpu/color.py
+      - tests/gpu/transition.py
+      - tests/gpu/spatial.py
+      - tests/gpu/fusion.py
+      - tests/gpu/shader-checker.json
       - src/vector_painter.*
       - src/geo_path.cpp
       - src/include/geo_path.h
@@ -101,6 +117,8 @@ jobs:
           tag=$(git ls-files -z -- COPYING website/live website/package-lock.json scripts/*-wasi-web.sh \
             .agents/skills/freej/references/svg.md \
             src/wasm src/vector_painter.* src/geo_path.cpp src/include/geo_path.h src/rgba_pixels.h src/frei0r_pixels.h \
+            src/engine/portable_operations.h src/gpu/shaders tools/gpu/shader-operations.mjs \
+            tests/gpu/color.py tests/gpu/transition.py tests/gpu/spatial.py tests/gpu/fusion.py tests/gpu/shader-checker.json \
             src/svg_document.* src/svg_pixels.h cmake/LunaSVG.cmake lib/lunasvg \
             .github/workflows/website.yml .github/workflows/mozjs-wasi-sdk.yml \
             tests/*wasi* tests/mozjs-probe/*.lock tests/mozjs-probe/lean.options tests/mozjs-probe/no-wasm.patch tests/mozjs-inputs.sh tests/mozjs_sdk.py \
@@ -117,6 +135,7 @@ jobs:
           BASE_PATH: ${{ github.event_name == 'pull_request' && '/freej/' || format('{0}/', steps.pages.outputs.base_path) }}
         run: |
           node --disable-warning=ExperimentalWarning live/tests/runtime.mjs "$RUNNER_TEMP/freej-wasi-web"
+          node live/tests/shader-operations.mjs "$RUNNER_TEMP/freej-wasi-web"
           node live/tests/browser.mjs .vitepress/dist "$BASE_PATH"
       - name: Archive the tested web package
         run: tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/freej-wasi-web.tar.gz" freej-wasi-web

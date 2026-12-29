@@ -1,6 +1,7 @@
 #pragma once
 // Private CPU execution adapter. Native IDs never enter the frei0r inventory.
 #include "editor/json.h"
+#include "engine/portable_operations.h"
 #include "gpu/color.h"
 #include "gpu/spatial.h"
 #include "gpu/transition.h"
@@ -13,12 +14,7 @@ using freej_edit::Json;
   throw freej_edit::Error("invalid_request","/picture/native",text);
 }
 inline unsigned arity(const std::string &id) {
-  if(id=="native:source")return 0;
-  if(id=="native:brightness" || id=="native:contrast" || id=="native:saturation" ||
-     id=="native:chroma-key" || id=="native:gaussian-blur")return 1;
-  if(id=="native:crossfade" || id=="native:wipe-left" || id=="native:wipe-right" ||
-     id=="native:wipe-up" || id=="native:wipe-down")return 2;
-  if(id=="native:luma-matte")return 3;
+  if(const auto *info=freej_ops::describe(freej_ops::version,freej_ops::native_operation(id)))return info->arity;
   invalid("unknown native operation: "+id);
 }
 inline double number(const Json &v,const std::string &key,double lo,double hi,bool integer=false) {
@@ -26,7 +22,7 @@ inline double number(const Json &v,const std::string &key,double lo,double hi,bo
   if(auto *p=std::get_if<double>(&v.value))n=*p;
   else if(auto *p=std::get_if<std::int64_t>(&v.value))n=double(*p);
   else invalid("native parameter "+key+" must be a number");
-  if(!std::isfinite(n) || n<lo || n>hi || (integer && std::floor(n)!=n))
+  if(!freej_ops::in_range(n,lo,hi) || (integer && std::floor(n)!=n))
     invalid("native parameter "+key+" is out of range");
   return n;
 }
@@ -57,7 +53,8 @@ inline Json parameters(const std::string &id,const Json &raw) {
     else if(key=="amount")number(value,key,id=="native:brightness"?-1:0,id=="native:brightness"?1:2);
     else number(value,key,0,1);
   }
-  if(!count && number(defaults.at("width"),"width",1,8192)*number(defaults.at("height"),"height",1,8192)*4>64*1024*1024)
+  if(!count && !freej_ops::packed_extent(unsigned(number(defaults.at("width"),"width",1,8192)),
+                                        unsigned(number(defaults.at("height"),"height",1,8192))))
     invalid("native source exceeds 64 MiB");
   return defaults;
 }
@@ -76,6 +73,7 @@ using Plan=std::variant<freej_gpu::ColorPlan,freej_gpu::SpatialPlan,freej_gpu::T
 inline Plan plan(const std::string &id,const Json &params,
     const std::vector<freej_engine::FrameLease> &frames,double seconds) {
   const auto count=arity(id);
+  const auto operation=freej_ops::native_operation(id);
   if(count!=frames.size())invalid("native input arity differs");
   const auto timestamp=clock(seconds);
   for(const auto &frame:frames) if(frame->layout.width!=frames[0]->layout.width || frame->layout.height!=frames[0]->layout.height)
@@ -93,9 +91,7 @@ inline Plan plan(const std::string &id,const Json &params,
   auto n=[&](const char *key){return number(params.at(key),key,-4294967295.0,4294967295.0);};
   if(count>1) {
     freej_gpu::TransitionInput in;
-    in.kind=id=="native:crossfade"?freej_gpu::Transition::crossfade:
-      id=="native:wipe-left"?freej_gpu::Transition::wipe_left:id=="native:wipe-right"?freej_gpu::Transition::wipe_right:
-      id=="native:wipe-up"?freej_gpu::Transition::wipe_up:id=="native:wipe-down"?freej_gpu::Transition::wipe_down:freej_gpu::Transition::luma_matte;
+    in.kind=freej_gpu::Transition(int(operation)-int(freej_ops::Operation::crossfade));
     in.first=leases[0];in.second=leases[1];if(count==3)in.matte=leases[2];
     // Q16 progress is the transition twin's stable quantization contract.
     in.duration=std::chrono::nanoseconds(65536);in.clock=std::chrono::nanoseconds(std::int64_t(std::floor(n("progress")*65536)));
@@ -109,8 +105,7 @@ inline Plan plan(const std::string &id,const Json &params,
     return plan;
   } else {
     freej_gpu::ColorInput in;in.frame=leases[0];
-    in.kind=id=="native:brightness"?freej_gpu::Color::brightness:id=="native:contrast"?freej_gpu::Color::contrast:
-      id=="native:saturation"?freej_gpu::Color::saturation:freej_gpu::Color::chroma_key;
+    in.kind=freej_gpu::Color(int(operation)-int(freej_ops::Operation::brightness));
     if(in.kind==freej_gpu::Color::chroma_key) {
       const auto &rgb=std::get<Json::Array>(params.at("key").value);
       for(unsigned i=0;i<3;++i)in.key[i]=number(rgb[i],"key",0,1);

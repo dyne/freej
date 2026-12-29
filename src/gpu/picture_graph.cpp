@@ -1,8 +1,7 @@
 #include "picture_render.h"
 #include "picture_operation.h"
+#include "../engine/portable_graph.h"
 #include "../picture_native.h"
-#include <numeric>
-#include <set>
 
 namespace freej_gpu {
 FrameToken execute_picture_graph(DeviceOwner &owner,std::uint64_t output,freej_engine::PictureGraph &graph,const std::function<bool()> &reserve_output,bool fail_after_plugin,bool fail_admission,bool fail_trace) {
@@ -11,36 +10,38 @@ FrameToken execute_picture_graph(DeviceOwner &owner,std::uint64_t output,freej_e
     picture_graph_cpu(graph,"cpu-owner");return {};
   }
   const auto count=graph.nodes.size(),epoch=owner.generation();
+  constexpr freej_ops::GraphCapacity capacity{256};
   if(!count)throw std::runtime_error("invalid graph size");
-  if(count>256){picture_graph_cpu(graph,"gpu-graph-node-limit");return {};}
-  std::vector<unsigned> groups(count),sizes(count);std::iota(groups.begin(),groups.end(),0);
-  auto root=[&](unsigned n){while(groups[n]!=n)n=groups[n];return n;};
-  for(unsigned i=0;i<count;++i)for(auto input:graph.nodes[i].inputs) {
-    if(input>=i)throw std::runtime_error("invalid graph order");
-    if(graph.nodes[i].kind==PictureGraphNode::native && graph.nodes[input].kind==PictureGraphNode::native)
-      groups[root(i)]=root(input);
+  if(count>capacity.nodes){picture_graph_cpu(graph,"gpu-graph-node-limit");return {};}
+  std::vector<freej_ops::GraphNode> nodes;
+  nodes.reserve(count);
+  for(const auto &node:graph.nodes) {
+    using Kind=freej_ops::GraphKind;
+    auto kind=Kind::cpu;
+    if(node.kind==PictureGraphNode::native)
+      kind=FREEJ_NATIVE_GPU_EFFECTS || std::holds_alternative<TransitionPlan>(node.plan)
+          ? Kind::supported : Kind::unsupported;
+    std::uint64_t bytes=0;
+    if(!freej_ops::image_bytes(node.layout.width,node.layout.height,UINT64_MAX,bytes))
+      throw std::runtime_error("invalid graph extent");
+    const auto *spatial=std::get_if<SpatialPlan>(&node.plan);
+    nodes.push_back({node.inputs,bytes,kind,freej_ops::Observation::none,spatial && spatial->input.radius});
   }
-  for(unsigned i=0;i<count;++i)if(graph.nodes[i].kind==PictureGraphNode::native)++sizes[root(i)];
-  std::vector<bool> eligible(count,true),gpu(count),download(count);
-  unsigned native_count=0;bool effects_disabled=false;
-  for(unsigned i=0;i<count;++i)if(graph.nodes[i].kind==PictureGraphNode::native) {
-    ++native_count;
-    if(!FREEJ_NATIVE_GPU_EFFECTS && !std::holds_alternative<TransitionPlan>(graph.nodes[i].plan)) {
-      eligible[root(i)]=false;effects_disabled=true;
+  const auto schedule=freej_ops::plan_graph(nodes,graph.render,capacity);
+  using Status=freej_ops::GraphStatus;
+  if(schedule.status!=Status::gpu) {
+    const char *reason=nullptr;
+    switch(schedule.status) {
+      case Status::no_native: reason="cpu-only-graph";break;
+      case Status::unsupported: reason="gpu-effects-disabled";break;
+      case Status::next_consumer_cpu: reason="cpu-next-consumer";break;
+      case Status::capacity:
+      case Status::size_overflow: reason="graph-upload-budget";break;
+      default: throw std::runtime_error("invalid graph order");
     }
+    picture_graph_cpu(graph,reason);return {};
   }
-  for(unsigned i=0;i<count;++i)gpu[i]=graph.nodes[i].kind==PictureGraphNode::native && eligible[root(i)] &&
-    (sizes[root(i)]>=2 || (graph.render && root(i)==root(count-1)));
-  for(unsigned i=0;i<count;++i)for(auto input:graph.nodes[i].inputs)if(gpu[input] && !gpu[i])download[input]=true;
-  if(!graph.render && gpu.back())download.back()=true;
-  std::uint64_t upload_budget=0;std::set<unsigned> uploads;
-  unsigned planned=0;
-  for(unsigned i=0;i<count;++i)if(gpu[i]) {
-    ++planned;const auto &node=graph.nodes[i];
-    for(auto input:node.inputs)if(!gpu[input])uploads.insert(input);
-  }
-  for(auto input:uploads)upload_budget+=std::uint64_t(graph.nodes[input].layout.width)*graph.nodes[input].layout.height*8;
-  if(!planned){picture_graph_cpu(graph,!native_count?"cpu-only-graph":effects_disabled?"gpu-effects-disabled":"cpu-next-consumer");return {};}
+  const auto &scheduled=schedule.steps;
   std::vector<FrameToken> tokens(count);
   const auto cleanup=[&](bool keep_root) {
     picture_operation(owner,epoch,[&](auto*){
@@ -56,19 +57,20 @@ FrameToken execute_picture_graph(DeviceOwner &owner,std::uint64_t output,freej_e
   } guard{cleanup};
   const char *admission="none";
   {
-    if(graph.render && gpu.back() && reserve_output && !reserve_output()) {
+    if(graph.render && scheduled.back().gpu && reserve_output && !reserve_output()) {
       picture_graph_cpu(graph,"output-busy");return {};
     }
     picture_operation(owner,epoch,[&](auto*) {
       auto &pool=owner.resources(epoch);
-      pool.trim_graph(output,planned);
-      for(unsigned i=0;i<count;++i)if(gpu[i]) {
-        const auto &node=graph.nodes[i];auto *spatial=std::get_if<SpatialPlan>(&node.plan);
-        auto result=pool.begin(output,node.layout.width,node.layout.height,download[i],{},spatial && spatial->input.radius,512);
+      pool.trim_graph(output,schedule.gpu_nodes);
+      for(unsigned i=0;i<count;++i)if(scheduled[i].gpu) {
+        const auto &node=graph.nodes[i];
+        auto result=pool.begin(output,node.layout.width,node.layout.height,scheduled[i].materialize,{},nodes[i].scratch,512);
         tokens[i]=result.token;if(!result.token){admission=result.reason;break;}
       }
       if(fail_admission)throw std::runtime_error("injected graph admission exception");
-      if(std::string(admission)=="none" && !pool.graph_upload_budget(upload_budget,uploads.size()))admission="graph-upload-budget";
+      if(std::string(admission)=="none" &&
+         !pool.graph_upload_budget(schedule.upload_bytes*capacity.upload_copies,schedule.uploads))admission="graph-upload-budget";
     });
   }
   if(std::string(admission)!="none") {
@@ -83,7 +85,7 @@ FrameToken execute_picture_graph(DeviceOwner &owner,std::uint64_t output,freej_e
   std::vector<FrameLease> frames(count);unsigned plugins=0,natives=0,cpus=0,draws=0;
   freej_edit::Json::Array steps,plan;
   unsigned current=0;
-  for(unsigned i=0;i<count;++i)plan.emplace_back(freej_edit::Json::Object{{"node",int(i)},{"id",graph.nodes[i].id},{"mode",gpu[i]?"gpu":"cpu"}});
+  for(unsigned i=0;i<count;++i)plan.emplace_back(freej_edit::Json::Object{{"node",int(i)},{"id",graph.nodes[i].id},{"mode",scheduled[i].gpu?"gpu":"cpu"}});
   auto trace=[&](const char *reason) {
     std::uint64_t up=0,down=0,ub=0,db=0;
     const bool observed=picture_operation(owner,epoch,[&](auto*){const auto &pool=owner.resources(epoch);
@@ -112,10 +114,10 @@ FrameToken execute_picture_graph(DeviceOwner &owner,std::uint64_t output,freej_e
     for(unsigned i=0;i<count;++i) {
       current=i;
       const auto &node=graph.nodes[i];
-      if(gpu[i]) {
+      if(scheduled[i].gpu) {
         std::vector<GraphTextureInput> inputs;
         for(auto index:node.inputs) {
-          GraphTextureInput input;if(gpu[index])input.resident=tokens[index];
+          GraphTextureInput input;if(scheduled[index].gpu)input.resident=tokens[index];
           else {input.cpu.frame=frames[index];input.cpu.image={frames[index]->source_incarnation,epoch,frames[index]->generation,frames[index]->layout};}
           inputs.push_back(std::move(input));
         }
@@ -142,11 +144,11 @@ FrameToken execute_picture_graph(DeviceOwner &owner,std::uint64_t output,freej_e
         FrameStore store;auto frame=store.prepare(result->pixels.data(),node.layout);frame->timestamp=freej_picture::clock(graph.seconds);
         store.publish(std::move(frame));frames[i]=store.acquire();
       }
-      steps.emplace_back(freej_edit::Json::Object{{"node",int(i)},{"id",node.id},{"mode",gpu[i]?"gpu":"cpu"}});
+      steps.emplace_back(freej_edit::Json::Object{{"node",int(i)},{"id",node.id},{"mode",scheduled[i].gpu?"gpu":"cpu"}});
     }
-    if(!graph.render || !gpu.back())graph.result=materialize(count-1);
+    if(!graph.render || !scheduled.back().gpu)graph.result=materialize(count-1);
     if(fail_trace)throw std::runtime_error("injected graph trace exception");
-    trace("gpu");const bool retain=graph.render && gpu.back();guard.keep=retain;return retain?tokens.back():FrameToken{};
+    trace("gpu");const bool retain=graph.render && scheduled.back().gpu;guard.keep=retain;return retain?tokens.back():FrameToken{};
   }catch(...){try{trace("failed-no-replay");}catch(...){}throw;}
 }
 }

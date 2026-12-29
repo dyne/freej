@@ -8,11 +8,13 @@ import { extname, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { cpuReferences, deliveryScene, sha256, verifyDeliveryFrame, verifyReferenceFrame } from './cpu-reference.mjs'
 import { expectTraffic } from './frame-traffic.mjs'
+import { drawCheckerFixtures } from './browser-shader.mjs'
 
 const root = resolve(process.argv[2])
 const base = process.argv[3] ?? '/freej/'
 const screenshots = process.env.FREEJ_BROWSER_SCREENSHOTS
 const viewport = process.env.FREEJ_BROWSER_VIEWPORT
+const shaderContract = process.env.FREEJ_BROWSER_SHADER_CONTRACT === '1'
 const references = await cpuReferences(name => readFile(join(root, 'freej-live', 'examples', name), 'utf8'))
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm',
                 '.html': 'text/html', '.css': 'text/css', '.svg': 'image/svg+xml' }
@@ -41,7 +43,8 @@ await once(server, 'listening')
 const origin = 'http://127.0.0.1:' + server.address().port
 const profile = await mkdtemp(join(tmpdir(), 'freej-chrome-'))
 const browser = spawn(process.env.CHROME_BIN ?? 'google-chrome', [
-  '--headless', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run',
+  '--headless', ...(shaderContract ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu']),
+  '--disable-dev-shm-usage', '--no-first-run',
   '--user-data-dir=' + profile, '--remote-debugging-port=0', 'about:blank'
 ], { stdio: ['ignore', 'ignore', 'pipe'] })
 let browserFailure
@@ -127,6 +130,32 @@ try {
   if (screenshots) await mkdir(screenshots, { recursive: true })
 
   await visit('freej-live/examples/', 'button[data-play]')
+  if (shaderContract) {
+    const bytes = await readFile(new URL('../../../tests/gpu/shader-checker.json', import.meta.url))
+    const fixtures = JSON.parse(bytes)
+    const path = base + 'freej-live/shader-operations.mjs'
+    const evidence = await evaluate(`(${drawCheckerFixtures})(${JSON.stringify(path)},${JSON.stringify(fixtures)})`)
+    assert.equal(evidence.fixtureSha256, sha256(bytes))
+    assert.match(evidence.renderer, /SwiftShader/i)
+    assert.equal(evidence.captures.length, fixtures.cases.length)
+    for (const [index, fixture] of fixtures.cases.entries()) {
+      const capture = evidence.captures[index]
+      assert.equal(capture.name, fixture.name)
+      assert.equal(capture.bytes.length, fixture.width * fixture.height * 4)
+      assert.equal(sha256(Uint8Array.from(capture.bytes)), fixture.sha256)
+      const { width, height } = fixture
+      const cornerOffsets = [0, width - 1, (height - 1) * width, height * width - 1].map(pixel => pixel * 4)
+      assert.deepEqual(cornerOffsets.map(offset => capture.bytes.slice(offset, offset + 4)), fixture.corners)
+    }
+    assert.deepEqual(evidence.controls.map(control => control.mutation), ['bindings', 'seed', 'origin', 'alpha', 'coefficient'])
+    for (const control of evidence.controls) {
+      assert.equal(control.bytes.length, fixtures.cases[1].width * fixtures.cases[1].height * 4)
+      assert.notEqual(sha256(Uint8Array.from(control.bytes)), fixtures.cases[1].sha256, control.mutation)
+    }
+    if (process.env.FREEJ_BROWSER_SHADER_EVIDENCE)
+      await writeFile(process.env.FREEJ_BROWSER_SHADER_EVIDENCE, JSON.stringify(evidence, null, 2) + '\n')
+    console.log('PASS WebGL 2 shader contract: two exact offscreen fixtures and five detecting mutations')
+  }
   await evaluate(`document.querySelector('[data-play="inline"]').click();
     document.querySelector('[data-play="external"]').click()`)
   const states = await until(async () => {
