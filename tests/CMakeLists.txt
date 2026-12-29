@@ -1378,6 +1378,16 @@ if(FREEJ_WITH_CAIRO)
     add_test(NAME freej-script-vector-atomic COMMAND freej-script-test vector-atomic)
     set_tests_properties(freej-script-vector-path freej-script-vector-atomic
         PROPERTIES TIMEOUT 20 ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        # Check the exception-free painter shared by the WASI replay and web
+        # reactor with the configured compiler. This is not a WASI link test.
+        list(TRANSFORM CAIRO_INCLUDE_DIRS PREPEND "-I" OUTPUT_VARIABLE painter_cairo_includes)
+        add_test(NAME vector-painter-wasi-contract COMMAND "${CMAKE_CXX_COMPILER}"
+            -std=c++20 -fno-exceptions -fsyntax-only -D__wasi__=1 -DXP_UNIX
+            "-I${PROJECT_BINARY_DIR}" "-I${PROJECT_SOURCE_DIR}/src/include" ${painter_cairo_includes}
+            "${PROJECT_SOURCE_DIR}/src/vector_painter.cpp")
+        set_tests_properties(vector-painter-wasi-contract PROPERTIES TIMEOUT 30)
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FREEJ_STRICT_STATIC)
         # Exercise the real Windows JS host with the native SDK/ABI. This does
         # not validate Win32, native Windows delivery or display performance.
