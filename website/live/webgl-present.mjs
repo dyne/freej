@@ -1,4 +1,4 @@
-import { checkWebgl, createWebglCompositor, createWebglProgram, requireUniform, requireWebgl } from './webgl-compose.mjs'
+import { checkWebgl, createWebglCompositor, createWebglProgram, planComposition, requireUniform, requireWebgl } from './webgl-compose.mjs'
 
 const fenceTimeoutMs = 1000
 
@@ -141,7 +141,7 @@ export function probeWebglPresenter(width, height) {
     compositor = createWebglCompositor(gl)
   }
 
-  function submit(graph, bgra, pixels, counts) {
+  function submit(graph, bgra, pixels, counts, observation) {
     requireContext()
     requireWebgl(!flight, 'webgl2-busy', 'The WebGL 2 drawable has an outstanding frame.')
     collectRetired()
@@ -150,15 +150,19 @@ export function probeWebglPresenter(width, height) {
         buildPrograms()
         counts.texture_bytes += resizeTarget(sceneWidth, sceneHeight)
       }
-      const texture = compositor.render(graph, bgra, counts)
+      const plan = planComposition(graph)
+      // For a source or a single composition, avoid a synchronous full-frame
+      // read and channel conversion. The CPU result can serve both outputs.
+      const useCpu = observation && plan.passes < 2
+      const texture = useCpu ? null : compositor.render(graph, bgra, counts, plan)
       if (texture) draw(texture, true, counts)
       else {
-        counts.fallbacks++
+        if (!useCpu) counts.fallbacks++
         draw(compositor.uploadRgba(pixels(), counts), false, counts)
       }
       const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
       requireWebgl(fence, 'webgl2-fence', 'Could not fence the WebGL 2 frame.')
-      flight = { fence, epoch, width: canvas.width, height: canvas.height }
+      flight = { fence, epoch, texture, observation, counts, width: canvas.width, height: canvas.height }
       gl.flush()
       return flight
     } catch (error) {
@@ -192,6 +196,8 @@ export function probeWebglPresenter(width, height) {
         checkWebgl(gl, 'webgl2-bitmap', 'Could not acquire the WebGL 2 output bitmap.')
         requireWebgl(bitmap.width === ticket.width && bitmap.height === ticket.height,
           'webgl2-bitmap', 'The WebGL 2 output bitmap has an invalid extent.')
+        if (ticket.texture && ticket.observation)
+          ticket.observed = compositor.readRgba(ticket.texture, ticket.observation, ticket.counts)
         return bitmap
       } catch (error) {
         bitmap.close()

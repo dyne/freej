@@ -1,4 +1,5 @@
 import { createFrameStats } from './frame-stats.mjs'
+import { renderIndexedFrames, validateFrameSequence } from './frame-sequence.mjs'
 
 async function sceneSource(scene, signal) {
   if (typeof scene?.textContent === 'string') {
@@ -18,45 +19,57 @@ const pointerActions = ['pointerdown', 'pointermove', 'pointerup', 'pointercance
 const maxPointerEvents = 256
 const frameTimeoutMs = 10000
 const closeTimeoutMs = 250
+const workerFrameCounts = Symbol('worker frame counts')
+const workerURL = new URL(typeof FREEJ_WORKER_URL === 'undefined' ? './worker.mjs' : FREEJ_WORKER_URL,
+  import.meta.url)
+
+function validateRenderer(renderer) {
+  if (!['cpu', 'webgl2', 'auto'].includes(renderer))
+    throw new TypeError('Renderer must be cpu, webgl2, or auto.')
+}
+
+function bindCanvas(canvas) {
+  const context = canvas.getContext('2d')
+  if (!context) throw Object.assign(new Error('A 2D canvas is required.'), { code: 'canvas-2d-unavailable' })
+  return context
+}
+
+function requireLiveCanvas(context) {
+  if (context.isContextLost?.()) throw new Error('The receiving 2D context is lost.')
+}
+
+function paintBitmap(context, bitmap) {
+  context.save()
+  try {
+    context.resetTransform()
+    context.globalAlpha = 1
+    context.globalCompositeOperation = 'copy'
+    context.filter = 'none'
+    context.shadowColor = 'transparent'
+    context.shadowBlur = 0
+    context.shadowOffsetX = 0
+    context.shadowOffsetY = 0
+    context.imageSmoothingEnabled = false
+    context.drawImage(bitmap, 0, 0)
+  } finally { context.restore() }
+}
 
 /** Create a stopped player for a scene element, {text}, or same-origin {url}. */
 export function createFreejPlayer(canvas, scene, {
   fps = 25, duration, loop = false, pointer = false, frameStatsLimit = 0, renderer = 'cpu',
   onFrame = () => {}, onEnded = () => {}, onError = console.error
 } = {}) {
-  if (!['cpu', 'webgl2', 'auto'].includes(renderer))
-    throw new TypeError('Renderer must be cpu, webgl2, or auto.')
+  validateRenderer(renderer)
   const stats = createFrameStats(frameStatsLimit,
     renderer === 'webgl2' ? 'webgl2-presentation-worker' : 'canvas2d-cpu-worker')
   let context
   function bindPresenter() {
-    context ??= canvas.getContext('2d')
-    if (!context) throw Object.assign(new Error('A 2D canvas is required.'), { code: 'canvas-2d-unavailable' })
-  }
-  function requireLiveCanvas() {
-    if (context.isContextLost?.()) throw new Error('The receiving 2D context is lost.')
-  }
-  function paintBitmap(bitmap) {
-    context.save()
-    try {
-      context.resetTransform()
-      context.globalAlpha = 1
-      context.globalCompositeOperation = 'copy'
-      context.filter = 'none'
-      context.shadowColor = 'transparent'
-      context.shadowBlur = 0
-      context.shadowOffsetX = 0
-      context.shadowOffsetY = 0
-      context.imageSmoothingEnabled = false
-      context.drawImage(bitmap, 0, 0)
-    } finally { context.restore() }
+    context ??= bindCanvas(canvas)
   }
   if (renderer === 'cpu') bindPresenter()
   if (!Number.isFinite(fps) || fps < 1 || fps > 60) throw new RangeError('FPS must be between 1 and 60.')
   if (duration !== undefined && (!Number.isFinite(duration) || duration <= 0))
     throw new RangeError('Duration must be a positive number of seconds.')
-  const workerURL = new URL(typeof FREEJ_WORKER_URL === 'undefined' ? './worker.mjs' : FREEJ_WORKER_URL,
-    import.meta.url)
   const pointerEvents = []
   const interval = 1000 / fps
   let session
@@ -278,10 +291,10 @@ export function createFreejPlayer(canvas, scene, {
         // Count logical bytes submitted to Canvas. Browser copies are opaque.
         let outcome = 'failed', presentationError
         try {
-          requireLiveCanvas()
-          if (data.bitmap) paintBitmap(data.bitmap)
+          requireLiveCanvas(context)
+          if (data.bitmap) paintBitmap(context, data.bitmap)
           else context.putImageData(new ImageData(data.pixels, width, height), 0, 0)
-          requireLiveCanvas()
+          requireLiveCanvas(context)
           stats?.payload(frame.sample, 'present', width * height * 4)
           outcome = 'completed'
         } catch (cause) {
@@ -372,4 +385,156 @@ export function playFreej(canvas, scene, options) {
   const player = createFreejPlayer(canvas, scene, options)
   player.play()
   return player
+}
+
+function openSequenceWorker() {
+  const worker = new Worker(workerURL, { type: 'module' })
+  let pending, failure
+  worker.onmessage = ({ data }) => {
+    if (pending && data.frameId === pending.frameId && data.type === pending.type)
+      pending.finish(true, data)
+    else {
+      data.bitmap?.close()
+      if (pending && data.frameId === pending.frameId && data.type === 'error')
+        pending.finish(false, Object.assign(new Error(data.message),
+          { code: data.code, [workerFrameCounts]: data.counts }))
+    }
+  }
+  worker.onerror = event => {
+    failure = Object.assign(new Error(event.message || 'FreeJ worker could not start.'), { code: 'worker-error' })
+    pending?.finish(false, failure)
+  }
+  return {
+    request(message, type, signal) {
+      return new Promise((resolve, reject) => {
+        signal?.throwIfAborted()
+        if (failure) throw failure
+        const cancel = () => finish(false, signal.reason)
+        const timer = setTimeout(() => finish(false,
+          Object.assign(new Error('The FreeJ worker did not respond.'), { code: 'worker-timeout' })), frameTimeoutMs)
+        function finish(ok, result) {
+          pending = null
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', cancel)
+          if (ok) resolve(result)
+          else reject(result)
+        }
+        pending = { type, frameId: message.frameId, finish }
+        signal?.addEventListener('abort', cancel, { once: true })
+        try { worker.postMessage(message) }
+        catch (error) { finish(false, error) }
+      })
+    },
+    close() { worker.terminate() }
+  }
+}
+
+/** Render an indexed browser sequence with a canvas, owned RGBA consumers, or both. */
+export async function renderFreejFrames(scene, {
+  canvas, width = canvas?.width, height = canvas?.height, frames, fps, mode = 'render',
+  renderer = 'cpu', present, write, signal, frameStatsLimit = 0
+} = {}) {
+  validateRenderer(renderer)
+  validateFrameSequence({ frames, fps, mode, write, present }, Boolean(canvas))
+  if ([width, height].some(size => !Number.isInteger(size) || size < 8 || size > 1024 || size % 8))
+    throw new RangeError('Canvas dimensions must be multiples of 8 between 8 and 1024.')
+
+  const stats = createFrameStats(frameStatsLimit, 'browser-indexed-worker')
+  const setupCounts = {}
+  const frameBytes = width * height * 4
+  const ownedPixels = Boolean(present || write)
+  const rendererStatus = { requested: renderer, selected: null, probeDraws: 0 }
+  let context, client, completed = 0, displayed = 0, presented = 0, written = 0
+  const progress = status => ({
+    status, frames, completed, displayed, presented, written, renderer: rendererStatus,
+    frameStats: stats?.snapshot() ?? null
+  })
+  const cancelled = error => signal?.aborted && Object.is(error, signal.reason)
+  function requireExtent() {
+    if (canvas.width !== width || canvas.height !== height)
+      throw Object.assign(new Error('The FreeJ canvas extent changed during the sequence.'), { code: 'canvas-resized' })
+  }
+  function countSetup(name, amount) {
+    if (stats && amount) {
+      setupCounts[name] = amount
+      stats.add(null, name, amount)
+    }
+  }
+  try {
+    signal?.throwIfAborted()
+    const source = await sceneSource(scene, signal)
+    signal?.throwIfAborted()
+    client = openSequenceWorker()
+    if (renderer === 'cpu') rendererStatus.selected = 'cpu'
+    else {
+      const { type: _type, ...selection } =
+        await client.request({ type: 'select-renderer', renderer, width, height }, 'renderer', signal)
+      Object.assign(rendererStatus, selection)
+      if (selection.selected === null)
+        throw Object.assign(new Error(selection.message), { code: selection.code })
+      if (selection.fallback) countSetup('fallbacks', 1)
+    }
+    if (canvas) {
+      requireExtent()
+      context = bindCanvas(canvas)
+    }
+    const ready = await client.request({ type: 'load', source, width, height, frameStats: Boolean(stats) }, 'ready', signal)
+    countSetup('texture_bytes', ready.textureBytes)
+
+    await renderIndexedFrames({ frames, fps, mode, signal }, async (index, seconds) => {
+      const display = Boolean(canvas && (!canvas.hidden || !ownedPixels))
+      const sample = stats?.begin(index, seconds, index === 0 ? setupCounts : undefined)
+      let outcome = 'failed'
+      try {
+        if (display) requireExtent()
+        const data = await client.request({ type: 'frame', frameId: index + 1, seconds,
+          outputs: { display, ownedPixels } }, 'frame', signal)
+        try {
+          if (stats) {
+            stats.merge(sample, data.counts)
+            if (data.bitmap) stats.add(sample, 'worker_transfer_calls')
+            if (data.displayPixels) stats.payload(sample, 'worker_transfer', data.displayPixels.byteLength)
+            if (data.pixels) stats.payload(sample, 'worker_transfer', data.pixels.byteLength)
+          }
+          signal?.throwIfAborted()
+          if (data.recovery) rendererStatus.lastRecovery = data.recovery
+          if (display) {
+            requireExtent()
+            requireLiveCanvas(context)
+            if (data.bitmap) paintBitmap(context, data.bitmap)
+            else context.putImageData(new ImageData(data.displayPixels, width, height), 0, 0)
+            requireLiveCanvas(context)
+            stats?.payload(sample, 'present', frameBytes)
+            displayed++
+          }
+        } finally { data.bitmap?.close() }
+        signal?.throwIfAborted()
+        if (present) {
+          const pixels = write ? data.pixels.slice() : data.pixels
+          if (write) stats?.payload(sample, 'display_copy', pixels.byteLength)
+          stats?.payload(sample, 'display_delivery', pixels.byteLength)
+          await present(pixels, index, seconds)
+          presented++
+        }
+        signal?.throwIfAborted()
+        if (write) {
+          stats?.payload(sample, 'writer', data.pixels.byteLength)
+          await write(data.pixels, index, seconds)
+          written++
+        }
+        completed++
+        outcome = 'completed'
+      } catch (error) {
+        if (error?.[workerFrameCounts]) stats?.merge(sample, error[workerFrameCounts])
+        if (cancelled(error)) outcome = 'cancelled'
+        throw error
+      } finally { stats?.finish(sample, outcome) }
+    })
+    return progress('completed')
+  } catch (cause) {
+    const status = cancelled(cause) ? 'aborted' : 'failed'
+    const message = cause instanceof Error ? cause.message : String(cause)
+    throw Object.assign(new Error(message, { cause }),
+      { code: cause?.code, progress: progress(status) })
+  } finally { client?.close() }
 }

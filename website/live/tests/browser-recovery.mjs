@@ -228,6 +228,7 @@ export function installRecoveryWorker(playerURL) {
     }
     const getParameter = gl.getParameter
     gl.getParameter = function (name) {
+      if (options.rejectByteReadback && name === this.IMPLEMENTATION_COLOR_READ_TYPE) return this.UNSIGNED_INT
       return limits && name === this.MAX_TEXTURE_SIZE ? limits : getParameter.call(this, name)
     }
     for (const [create, remove, set] of [
@@ -290,7 +291,13 @@ export function installRecoveryWorker(playerURL) {
       }
       return wait.apply(this, args)
     }
-    gl.readPixels = function () { throw Error('The playback worker read back a framebuffer') }
+    let readbacks = 0
+    const readPixels = gl.readPixels
+    gl.readPixels = function (...args) {
+      if (!options.allowReadback) throw Error('The playback worker read back a framebuffer')
+      readbacks++
+      return readPixels.apply(this, args)
+    }
 
     self.onmessage = event => {
       const { data } = event
@@ -309,7 +316,7 @@ export function installRecoveryWorker(playerURL) {
     }
     self.postMessage = (data, ...args) => {
       if (data.type === 'frame' || data.type === 'closed') {
-        data.test = { evaluations, materializations, closedBitmaps, allocations, waits, transferReservations,
+        data.test = { evaluations, materializations, closedBitmaps, allocations, waits, transferReservations, readbacks,
           textures: tracked.textures.size, programs: tracked.programs.size,
           framebuffers: tracked.framebuffers.size, fences: tracked.fences.size }
         if (fired || fault === 'fence-timeout') fault = null

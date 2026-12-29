@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -13,6 +13,8 @@ import { exerciseIntegerComposition } from './browser-compose.mjs'
 import { exerciseLinearBlends } from './browser-blend.mjs'
 import { exerciseRecovery, installRecoveryWorker, showRecoveredPlayer, verifyPlayerResize } from './browser-recovery.mjs'
 import { exerciseAutomaticSelection, exerciseWorkerDisplay } from './browser-display.mjs'
+import { exerciseObservation } from './browser-observation.mjs'
+import { captureIndexedStream, exerciseIndexedDelivery, indexedScene } from './browser-delivery.mjs'
 
 const root = resolve(process.argv[2])
 const base = process.argv[3] ?? '/freej/'
@@ -25,6 +27,11 @@ if (flags.some(flag => !['--webgl-required', '--disable-webgl', '--break-present
   throw Error('Usage: browser.mjs SITE_DIRECTORY [BASE [--webgl-required [--disable-webgl | --break-presentation-shader]]]')
 const screenshots = process.env.FREEJ_BROWSER_SCREENSHOTS
 const viewport = process.env.FREEJ_BROWSER_VIEWPORT
+const indexedExport = process.env.FREEJ_BROWSER_INDEXED_EXPORT
+const indexedExportURL = base + '__test/indexed-rgba'
+let indexedSink
+if (indexedExport && (!webglRequired || disableWebgl || breakShader))
+  throw Error('Indexed export requires the enabled WebGL lane')
 const shaderContract = !disableWebgl && (webglRequired || process.env.FREEJ_BROWSER_SHADER_CONTRACT === '1')
 const rendererSelection = webglRequired || process.env.FREEJ_BROWSER_RENDERER_SELECTION === '1'
 const { version, assets } = JSON.parse(await readFile(join(root, 'freej-live', 'deployment.json'), 'utf8'))
@@ -51,6 +58,27 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost')
   const path = url.pathname
   requests.push(path + url.search)
+  if (indexedSink && path === indexedExportURL && req.method === 'POST') {
+    try {
+      const { handle, index, fps, frames } = indexedSink
+      const length = 320 * 192 * 4
+      assert.equal(req.headers['x-frame-index'], String(index))
+      assert.equal(req.headers['x-scene-seconds'], String(index / fps))
+      assert.equal(req.headers['content-length'], String(length))
+      assert.ok(index < frames)
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      const bytes = Buffer.concat(chunks)
+      assert.equal(bytes.length, length)
+      const result = await handle.write(bytes, 0, bytes.length, index * length)
+      assert.equal(result.bytesWritten, length)
+      indexedSink.index++
+      res.writeHead(204).end()
+    } catch (error) {
+      res.writeHead(400).end(error.message)
+    }
+    return
+  }
   if (webglRequired && path === reversedBlendFixture) {
     assert.equal(composeSource.split(subtraction).length, 2, 'the linear negative control must reverse one subtraction')
     res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' })
@@ -135,19 +163,19 @@ try {
     if (message.error) fail(Error(message.error.message))
     else done(message.result)
   })
-  function call(method, params = {}) {
+  function call(method, params = {}, timeout = 20000) {
     return new Promise((done, fail) => {
       const request = ++id
       const timer = setTimeout(() => {
         pending.delete(request)
         fail(Error('Chrome command timed out: ' + method))
-      }, 20000)
+      }, timeout)
       pending.set(request, { done, fail, timer })
       socket.send(JSON.stringify({ id: request, method, params }))
     })
   }
-  async function evaluate(expression) {
-    const result = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+  async function evaluate(expression, timeout) {
+    const result = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, timeout)
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text)
     return result.result.value
   }
@@ -303,6 +331,113 @@ try {
 
   await visit('freej-live/examples/', 'button[data-play]')
   const displayURL = assetPath('player.mjs')
+  if (!disableWebgl && !breakShader) {
+    const delivery = await evaluate(`(${exerciseIndexedDelivery})(${JSON.stringify(displayURL)},
+      ${JSON.stringify(indexedScene(60))},${JSON.stringify(webglRequired ? 'webgl2' : 'cpu')})`)
+    for (const mode of delivery.modes) {
+      assert.deepEqual(mode.heldRequests, [1])
+      assert.deepEqual(mode.requested.map(request => [request.id, request.seconds, request.display, request.ownedPixels]),
+        [[1, 0, true, true], [2, 1 / 60, false, true], [3, 2 / 60, true, true], [4, 3 / 60, true, true]])
+      assert.deepEqual(mode.received.map(receipt => [receipt.id, receipt.bitmap, receipt.pixels, receipt.displayPixels]),
+        [1, 2, 3, 4].map(id => [id, webglRequired && id !== 2, true, !webglRequired && id !== 2]))
+      assert.deepEqual(mode.callbacks, [0, 1, 2, 3].flatMap(index =>
+        [['present', index, index / 60], ['write', index, index / 60]]))
+      assert.deepEqual(mode.logical.map(bytes => bytes.slice(0, 4)), Array(4).fill([255, 98, 31, 255]))
+      assert.deepEqual(mode.preview, [mode.logical[0], mode.logical[0], mode.logical[2], mode.logical[3]])
+      const { progress } = mode
+      assert.equal(progress.status, 'completed')
+      assert.deepEqual([progress.completed, progress.displayed, progress.presented, progress.written], [4, 3, 4, 4])
+      assert.equal(progress.frameStats.totals.scene_calls, 4)
+      assert.equal(progress.frameStats.totals.download_calls, webglRequired ? 3 : 0)
+      assert.deepEqual(progress.frameStats.pending, [])
+    }
+    assert.deepEqual(delivery.modes[0].logical, delivery.modes[1].logical)
+    assert.deepEqual(delivery.interrupted.map(({ callbacks, progress }) => [callbacks,
+      progress.status, progress.completed, progress.displayed, progress.presented, progress.written]), [
+      [[['present', 0], ['write', 0], ['present', 1], ['write', 1], ['present', 2], ['write', 2]], 'failed', 2, 3, 3, 2],
+      [[['present', 0], ['write', 0], ['present', 1]], 'aborted', 1, 2, 2, 1]
+    ])
+    for (const { received, progress } of delivery.interrupted) {
+      assert.deepEqual(received.map(frame => frame.id), Array.from({ length: progress.presented }, (_, index) => index + 1))
+      assert.deepEqual(progress.frameStats.pending, [])
+    }
+    assert.deepEqual(delivery.heldAbort.requested, [{ id: 1, seconds: 0, display: false, ownedPixels: true }])
+    assert.deepEqual(delivery.heldAbort.received, [{ id: 1, bitmap: false, pixels: true, displayPixels: false }])
+    const heldAbort = delivery.heldAbort.progress
+    assert.deepEqual([heldAbort.status, heldAbort.completed, heldAbort.displayed, heldAbort.written],
+      ['aborted', 1, 0, 1])
+    assert.equal(delivery.restarted.completed, 1)
+    assert.deepEqual(delivery.restart.received, [{ id: 1, bitmap: webglRequired, pixels: false, displayPixels: !webglRequired }])
+    await screenshot('indexed-recording-preview')
+    if (screenshots) await writeFile(join(screenshots, 'indexed-delivery.json'), JSON.stringify(delivery, null, 2))
+    await evaluate("document.querySelector('#indexed-delivery-fixture').remove()")
+    console.log('PASS indexed delivery with gated writes, hidden preview, transfer isolation, failure, abort and restart')
+  }
+  if (indexedExport) {
+    await mkdir(indexedExport, { recursive: true })
+    for (const [frames, fps, mode] of [[300, 30, 'live'], [600, 60, 'render']]) {
+      const source = indexedScene(fps)
+      await writeFile(join(indexedExport, fps + '.js'), source)
+      const handle = await open(join(indexedExport, fps + '.rgba'), 'wx')
+      indexedSink = { handle, frames, fps, index: 0 }
+      try {
+        const progress = await evaluate(`(${captureIndexedStream})(${JSON.stringify(displayURL)},
+          ${JSON.stringify(indexedExportURL)},${JSON.stringify(source)},${frames},${fps},${JSON.stringify(mode)})`, 90000)
+        const { frameStats, status, renderer } = progress
+        assert.equal(renderer.selected, 'webgl2')
+        assert.equal(status, 'completed')
+        assert.deepEqual([progress.completed, progress.displayed, progress.written, indexedSink.index],
+          [frames, frames, frames, frames])
+        assert.equal(frameStats.totals.scene_calls, frames)
+        assert.equal(frameStats.totals.composition_passes, frames * 2)
+        assert.equal(frameStats.totals.download_calls, frames)
+        assert.equal(frameStats.totals.download_bytes, frames * 320 * 192 * 4)
+        assert.equal(frameStats.totals.wasm_output_copy_calls, 0)
+        assert.deepEqual(frameStats.pending, [])
+        await writeFile(join(indexedExport, fps + '.json'), JSON.stringify(progress, null, 2))
+        console.log(`PASS exact indexed ${mode} export: ${frames} GPU preview and owned frames at ${fps} fps`)
+      } finally {
+        await handle.close()
+        indexedSink = null
+      }
+    }
+  }
+  if (webglRequired && !disableWebgl && !breakShader) {
+    const { captures: observations, portable } =
+      await evaluate(`(${exerciseObservation})(${JSON.stringify(displayURL)},(${installRecoveryWorker}))`)
+    const receipts = observations.map(({ bitmap, bytes, preview, counts, test, recovery }) =>
+      [bitmap, Boolean(bytes), Boolean(preview), counts.scene_calls, counts.composition_passes,
+        counts.download_calls, counts.wasm_output_copy_calls, test.readbacks, recovery ?? null])
+    assert.deepEqual(receipts, [
+      [true, false, false, 1, 2, 0, 0, 0, null],
+      [false, true, false, 1, 0, 0, 1, 0, null],
+      [true, true, false, 1, 2, 1, 0, 1, null],
+      [true, true, false, 1, 0, 0, 1, 1, null],
+      [false, true, true, 1, 0, 0, 1, 1, 'webgl2-context-lost']
+    ], 'worker output demands must independently select preview and byte observation')
+    for (const [index, capture] of observations.entries()) {
+      assert.deepEqual(capture.cpuPreview, capture.expected)
+      expectTraffic(capture.cpuCounts, { scene_calls: 1, wasm_output_copy_calls: 1, wasm_output_copy_bytes: 256,
+        display_copy_calls: 1, display_copy_bytes: 256 })
+      if (index > 0) {
+        assert.deepEqual(capture.bytes, capture.expected)
+        assert.deepEqual(capture.afterPreviewTransfer, capture.expected)
+      }
+      if (index > 1) assert.deepEqual(capture.retained, observations[1].expected)
+      if (capture.preview) assert.deepEqual(capture.preview, capture.expected)
+    }
+    assert.equal(observations[2].counts.download_bytes, 256)
+    assert.equal(observations[4].counts.display_copy_bytes, 256)
+    assert.equal(portable.bitmap, true)
+    assert.deepEqual(portable.pixels, observations[0].expected)
+    assert.equal(portable.counts.composition_passes, 2)
+    assert.equal(portable.counts.download_calls, 0)
+    assert.equal(portable.counts.wasm_output_copy_calls, 1)
+    assert.equal(portable.test.readbacks, 0)
+    if (screenshots) await writeFile(join(screenshots, 'frame-observations.json'),
+      JSON.stringify({ observations, portable }, null, 2))
+    console.log('PASS worker output demands: preview only, write only, exact combined observation, short chain and context loss')
+  }
   const displayEvidence = webglRequired ?
     await evaluate(`(${exerciseWorkerDisplay})(${JSON.stringify(displayURL)},${JSON.stringify(assetPath('examples/scene.js'))})`) : null
   if (displayEvidence) {

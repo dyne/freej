@@ -307,6 +307,41 @@ finalization and cleanup on error. Use a video encoder in the write callback
 when a container is needed. The interactive player retains its existing
 requestAnimationFrame loop.
 
+In the browser, import `renderFreejFrames` from `player.mjs` to use the
+same indexed delivery with a worker canvas preview. Pass a canvas for
+preview, `write` for recording, or both. Without a canvas, pass `width`
+and `height`. The renderer (`cpu`, `webgl2`, or `auto`), pacing mode
+(`render` or `live`), and outputs are independent options.
+
+```js
+import { renderFreejFrames } from './player.mjs'
+
+const controller = new AbortController()
+const result = await renderFreejFrames({ url: './scenes/show.js' }, {
+  canvas, renderer: 'webgl2', mode: 'live', frames: 300, fps: 30,
+  signal: controller.signal,
+  write: bytes => stream.write(bytes)
+})
+await stream.close()
+```
+
+Canvas preview precedes the optional `present(pixels, index, seconds)`
+callback, and that callback settles before `write(pixels, index, seconds)`
+starts. The preview callback can mutate or transfer its own bytes. Set
+`canvas.hidden` while a byte consumer is active to suspend canvas updates
+at the next frame and continue delivering every indexed picture.
+
+On success the result gives `status: 'completed'` and counts for
+`completed` frames, canvas frames `displayed`, callbacks `presented`,
+and writer callbacks `written`. The callback counts include only settled
+successes. On failure or cancellation, the rejection's `cause` is the
+original error or signal reason and `progress` holds the same counts with
+`status: 'failed'` or `status: 'aborted'`. An in-progress callback settles
+before delivery stops, so callbacks that can block on I/O should handle
+the signal themselves. A new call opens a fresh scene session. To inspect
+frame traffic, set `frameStatsLimit` and read `result.frameStats` or
+`error.progress.frameStats`.
+
 ### Frame traffic
 
 Set `frameStatsLimit` to an integer from 1 to 10000 in the player options
@@ -329,6 +364,14 @@ counts describe invocation with owned bytes. The browser compositor, physical
 display and encoder internals are outside this accounting. An in-flight worker
 request terminated before delivering a message is cancelled, with no received
 transfer or presentation attributed to it.
+
+The worker keeps texture preview and owned RGBA8 output as independent
+demands. A texture-only preview performs zero explicit downloads. A
+pixels-only frame follows the CPU path. A combined frame uses the frozen CPU
+result for a short graph, or can read the final integer texture once on devices
+that support exact byte readback. The readback preserves straight RGBA and is
+counted independently from preview. CPU recovery uses the same scene
+evaluation, with separate byte arrays when both outputs need CPU pixels.
 
 The WebGL presenter counts logical RGBA8 scene texture storage once per
 successful allocation. Reusing the texture charges only each frame's upload.

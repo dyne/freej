@@ -299,7 +299,7 @@ test('graph borrows resolve current memory after growth and reject use after rel
   let savedSource, savedPixels
   const next = frameGraph.get(runtime)
   try {
-    next(0, [], (graph, bgra, pixels) => {
+    const recover = next(0, [], (graph, bgra, pixels) => {
       assert.equal(oldBuffer.byteLength, 0)
       const source = bgra(graph.output)
       assert.equal(source.buffer, memory.buffer)
@@ -310,10 +310,14 @@ test('graph borrows resolve current memory after growth and reject use after rel
       assert.equal(source.buffer.byteLength, 0)
       assert.equal(rgba.buffer, memory.buffer)
       assert.deepEqual(firstPixel(rgba), [0x12, 0x34, 0x56, 0xff])
+      memory.grow(1)
+      assert.equal(rgba.byteLength, 0)
+      assert.deepEqual(firstPixel(pixels()), [0x12, 0x34, 0x56, 0xff])
       assert.equal(bgra(graph.output).buffer, memory.buffer)
       savedSource = bgra
       savedPixels = pixels
     })
+    assert.deepEqual(firstPixel(recover()), [0x12, 0x34, 0x56, 0xff])
     assert.equal(evaluations, 1)
     assert.equal(materializations, 1)
     assert.throws(() => savedSource(1), /outside its callback/)
