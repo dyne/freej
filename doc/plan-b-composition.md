@@ -10,13 +10,16 @@ experiment. Admit a complete frame before recording it. Keep Cairo drawing,
 image decoding and CPU plugins on their existing paths. Transfer their final
 immutable pixels to the same device that owns composition and presentation.
 Keep unsupported frames on CPU. The first proposed scope has one output and
-packed CPU-backed sources. Decoder interoperability and direct vector drawing
-have separate gates.
+packed CPU-backed sources. [Decoder interoperability](plan-b-decoders.md) and
+direct vector drawing have separate gates.
 
 The [shader correctness gate](plan-b-shader-check.md) gives the existing
 software diagnostic, its reproducible oracle and the Windows integration limits.
 The [vector feasibility design](plan-b-vectors.md) gives the separate operation
 subset, retained-input fallback and geometry payload bounds for the 40 ridges.
+The [effect equivalence contract](plan-b-effects.md) distinguishes native
+operations, audited still reuse and CPU plugin barriers before any future
+device effect experiment.
 
 ## Evidence and source boundary
 
