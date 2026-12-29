@@ -8,6 +8,7 @@ continues to use the exact catalog IDs. Native IDs are separate from that catalo
 | ID | Ordered inputs | Parameters (defaults) |
 | --- | --- | --- |
 | `native:source` | `[]` | Required integer `width`, `height`; uint32 `seed` (4278190080) |
+| `native:solid` | `[]` | Required integer `width`, `height` and uint32 `color` in straight `0xRRGGBBAA` order |
 | `native:brightness` | `[A]` | `amount` in [-1,1] (0) |
 | `native:contrast`, `native:saturation` | `[A]` | `amount` in [0,2] (1) |
 | `native:chroma-key` | `[A]` | RGB `key` ([0,1,0]), `threshold`, `softness` in [0,1] (0) |
@@ -21,6 +22,8 @@ or 2048-pixel limits. Source dimensions are independent of any input. The source
 uses the supplied sample clock and seed, never wall time. It emits R from x,
 G from y, a blue checker and alpha from the seed's high byte. Its millisecond
 phase wraps at 256. Native clocks must fit signed 64-bit nanoseconds.
+A solid source emits the same color at every coordinate and sample time,
+including RGB at zero alpha.
 
 Parameters use the same live functions and typed saved keys as plugins; unknown
 names, invalid types, ranges and future key values fail explicitly. Functions

@@ -39,7 +39,7 @@ namespace {
 constexpr uint32_t max_nodes = 16;
 constexpr uint32_t max_source_bytes = 2 * 1024 * 1024;
 // Private little-endian bridge. See website/live/frame-graph.mjs for the reader.
-constexpr uint32_t graph_version = 4, graph_color = 8, graph_transition = 9;
+constexpr uint32_t graph_version = 5, graph_color = 8, graph_transition = 9, graph_checker = 10, graph_solid = 11;
 constexpr uint32_t graph_header_words = 5, graph_node_words = 9;
 const JSClass global_class = {"FreeJScene", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps};
 
@@ -61,6 +61,7 @@ struct Layer {
   Clip clip;
   std::optional<std::array<int, 8>> color;
   std::optional<Transition> transition;
+  std::optional<freej_ops::Generator> generator;
   bool materialized = false;
 };
 
@@ -117,7 +118,7 @@ struct Scene {
   std::vector<uint8_t> rgba;
   std::array<uint32_t, graph_header_words + max_nodes * graph_node_words> descriptor;
   std::string source, error;
-  uint32_t nodes = 0, effects = 0, rendered = 0;
+  uint32_t nodes = 0, effects = 0, rendered = 0, plugin_updates = 0;
   bool active = false, failed = false, recording = false, packed = false;
   double time = 0;
 
@@ -161,7 +162,11 @@ struct Scene {
     auto &layer = layers[id - 1];
     if (!layer.materialized) {
       layer.pixels.resize(size);
-      if (layer.transition) {
+      if (layer.generator) {
+        for (uint32_t y = 0; y < height; ++y)
+          for (uint32_t x = 0; x < width; ++x)
+            layer.pixels[y * width + x] = layer.generator->pixel(x, y);
+      } else if (layer.transition) {
         const auto [operation, progress, matte] = *layer.transition;
         if (!progress || progress == freej_ops::transition_end) {
           const auto &endpoint = materialize(progress ? layer.foreground : layer.background);
@@ -210,7 +215,7 @@ struct Scene {
     uint32_t reachable = 1u << (rendered - 1);
     for (uint32_t id = rendered; id > 0; --id) {
       const auto &layer = layers[id - 1];
-      if ((reachable & (1u << (id - 1))) && !layer.materialized) {
+      if ((reachable & (1u << (id - 1))) && !layer.materialized && !layer.generator) {
         reachable |= 1u << (layer.foreground - 1);
         if (!layer.color) reachable |= 1u << (layer.background - 1);
         if (layer.transition && layer.transition->matte) reachable |= 1u << (layer.transition->matte - 1);
@@ -224,7 +229,8 @@ struct Scene {
       if (!(reachable & (1u << index))) continue;
       order[count++] = index;
       const auto &layer = layers[index];
-      if (!layer.materialized && !layer.color && !layer.transition && layer.blend == freej_ops::LinearBlend::none)
+      if (!layer.materialized && !layer.generator && !layer.color && !layer.transition &&
+          layer.blend == freej_ops::LinearBlend::none)
         for (uint32_t a = 0; a < 256; ++a)
           alpha[index][a] = freej_ops::opacity_alpha(a << 24, layer.opacity);
     }
@@ -238,6 +244,10 @@ struct Scene {
           const auto &layer = layers[index];
           if (layer.materialized) {
             value[index] = layer.pixels[pixel];
+            continue;
+          }
+          if (layer.generator) {
+            value[index] = layer.generator->pixel(x, y);
             continue;
           }
           const auto foreground = value[layer.foreground - 1];
@@ -285,6 +295,7 @@ struct Scene {
     layer.background = layer.foreground = 0;
     layer.color.reset();
     layer.transition.reset();
+    layer.generator.reset();
     layer.materialized = true;
     layer.pixels.resize(size);
     return &layer.pixels;
@@ -301,6 +312,7 @@ struct Scene {
     layer.clip = clip;
     layer.color.reset();
     layer.transition.reset();
+    layer.generator.reset();
     layer.materialized = false;
     if (!recording) materialize(nodes);
     return true;
@@ -313,6 +325,7 @@ struct Scene {
     layer.foreground = source;
     layer.color = uniform;
     layer.transition.reset();
+    layer.generator.reset();
     layer.materialized = false;
     if (!recording) materialize(nodes);
     return true;
@@ -326,8 +339,19 @@ struct Scene {
     layer.foreground = second;
     layer.color.reset();
     layer.transition = Transition{operation, progress, matte};
+    layer.generator.reset();
     layer.materialized = false;
     if (!recording) materialize(nodes);
+    return true;
+  }
+
+  bool generate(freej_ops::Generator generator) {
+    if (nodes == max_nodes) return false;
+    auto &layer = layers[nodes++];
+    layer.color.reset();
+    layer.transition.reset();
+    layer.generator = generator;
+    layer.materialized = false;
     return true;
   }
 
@@ -341,7 +365,11 @@ struct Scene {
       const auto &layer = layers[i];
       auto *record = descriptor.data() + graph_header_words + i * graph_node_words;
       std::fill_n(record, graph_node_words, 0u);
-      if (!layer.materialized && layer.color) {
+      if (layer.generator) {
+        record[0] = layer.generator->operation == freej_ops::Operation::solid ? graph_solid : graph_checker;
+        record[1] = layer.generator->value;
+        record[2] = layer.generator->phase;
+      } else if (!layer.materialized && layer.color) {
         record[0] = graph_color;
         record[1] = layer.foreground;
         std::copy_n(layer.color->begin(), 7, record + 2);
@@ -602,6 +630,7 @@ bool effect_node(JSContext *cx, unsigned argc, JS::Value *vp) {
     plugin->update2(effect->instance, scene->time, inputs[0], inputs[1], inputs[2], out->data());
   else
     return scene->fail("frei0r effect has no render function");
+  ++scene->plugin_updates;
   if (rgba) std::transform(out->begin(), out->end(), out->begin(), freej_pixels::swap_red_blue);
   args.rval().setInt32(scene->nodes);
   return true;
@@ -756,6 +785,26 @@ bool transition_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   return true;
 }
 
+bool generator_node(JSContext *cx, unsigned argc, JS::Value *vp) {
+  const auto args = JS::CallArgsFromVp(argc, vp);
+  if (!scene->active || argc != 2 || !args[0].isBoolean() || !args[1].isNumber())
+    return scene->fail("native source needs an unsigned 32-bit value");
+  const auto number = args[1].toNumber();
+  if (!freej_ops::in_range(number, 0, UINT32_MAX) || std::trunc(number) != number)
+    return scene->fail("native source needs an unsigned 32-bit value");
+  const auto operation = args[0].toBoolean() ? freej_ops::Operation::solid : freej_ops::Operation::checker;
+  freej_ops::Generator generator{operation, uint32_t(number)};
+  if (operation == freej_ops::Operation::checker) {
+    std::int64_t tick;
+    if (!freej_ops::spatial_nanoseconds(scene->time, tick) || !freej_ops::spatial_phase(tick, generator.phase))
+      return scene->fail("invalid native source clock");
+  }
+  if (!scene->generate(generator))
+    return scene->fail("too many layers and effects in a frame");
+  args.rval().setInt32(scene->nodes);
+  return true;
+}
+
 void json_string(std::string &out, const char *text) {
   out += '"';
   for (const auto *p = reinterpret_cast<const unsigned char *>(text ? text : ""); *p; ++p) {
@@ -802,6 +851,7 @@ extern "C" int freej_init(uint32_t width, uint32_t height) {
          JS_DefineFunction(cx, scene->global, "__freejBlend", blend_node, 5, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejColor", color_node, 3, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejTransition", transition_node, 6, 0) &&
+         JS_DefineFunction(cx, scene->global, "__freejGenerate", generator_node, 2, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgCreate", svg_create, 1, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgAccess", svg_access, 3, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgNode", svg_node, 1, 0);
@@ -839,6 +889,7 @@ static bool evaluate_frame(double time, bool with_input, bool recording) {
   if (!scene || !scene->global) return false;
   scene->rendered = 0;
   scene->packed = false;
+  scene->plugin_updates = 0;
   auto *cx = scene->cx;
   JSAutoRealm realm(cx, scene->global);
   JS::RootedValue render(cx), result(cx);
@@ -892,6 +943,10 @@ extern "C" const uint8_t *freej_frame_input(double time) {
 
 extern "C" const uint32_t *freej_frame_graph(double time, int with_input) {
   return evaluate_frame(time, with_input != 0, true) ? scene->graph() : nullptr;
+}
+
+extern "C" uint32_t freej_plugin_updates() {
+  return scene ? scene->plugin_updates : 0;
 }
 
 extern "C" const char *freej_error() {

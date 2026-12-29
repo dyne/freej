@@ -10,6 +10,7 @@ import subprocess
 import struct
 import sys
 import tempfile
+from procedural import validate as validate_procedural
 
 cli, helper, output = map(lambda s: Path(s).resolve(),sys.argv[1:4])
 output.mkdir(parents=True,exist_ok=True)
@@ -38,6 +39,15 @@ try:
     home=output/'home';(home/'.freej/plugins').mkdir(parents=True,exist_ok=True)
     if fixture:shutil.copy2(fixture,home/'.freej/plugins/graph-fixture.so')
     env['HOME']=str(home)
+    def native_run(label,argv,timeout=120):
+        start=datetime.datetime.now(datetime.timezone.utc).isoformat()
+        p=subprocess.run(argv,cwd=output,env=env,capture_output=True,timeout=timeout)
+        (output/(label+'.stdout')).write_bytes(p.stdout);(output/(label+'.stderr')).write_bytes(p.stderr)
+        (output/(label+'-run.json')).write_text(json.dumps(dict(command=argv,cwd=str(output),exit=p.returncode,
+            observedAt=start,completedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            stdoutSha256=hashlib.sha256(p.stdout).hexdigest(),stderrSha256=hashlib.sha256(p.stderr).hexdigest()),indent=2)+'\n')
+        return p
+
     captures={}
     for selected in (['off','vulkan'] if mode=='vulkan' else ['off']):
         tracefile=output/(selected+'-plugin.trace');env['FREEJ_EFFECT_TRACE']=str(tracefile)
@@ -154,22 +164,29 @@ try:
         cpu={r['name']:r['frame'] for r in captures['off']['rows']}
         for row in captures['vulkan']['rows']:
             assert row['frame']==cpu[row['name']],(row['name'],'CPU/GPU pixels differ')
+    procedural = output/'procedural.js'
+    procedural.write_text('try { include(' + json.dumps(str(helper)) + ');\n' +
+                          Path(__file__).with_name('procedural.js').read_text() +
+                          '\n} catch(e) {echo("GRAPH_ERROR:"+String(e)); quit();}\n')
+    last_procedural = None
+    for selected in captures:
+        label = 'procedural-' + selected
+        p = native_run(label, [str(cli), '--gpu', selected, '-c', '-s', '32x16', '-j', str(procedural)])
+        assert p.returncode == 1, (label, p.returncode)
+        last_procedural = validate_procedural(p.stdout, effects and selected == 'vulkan', output, label)
     driver=env.get('FREEJ_GPU_GRAPH_DRIVER')
     if driver and mode=='vulkan':
-        def native_run(label,argv,timeout=120):
-            start=datetime.datetime.now(datetime.timezone.utc).isoformat()
-            p=subprocess.run(argv,cwd=output,env=env,capture_output=True,timeout=timeout)
-            (output/(label+'.stdout')).write_bytes(p.stdout);(output/(label+'.stderr')).write_bytes(p.stderr)
-            (output/(label+'-run.json')).write_text(json.dumps(dict(command=argv,cwd=str(output),exit=p.returncode,
-                observedAt=start,completedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                stdoutSha256=hashlib.sha256(p.stdout).hexdigest(),stderrSha256=hashlib.sha256(p.stderr).hexdigest()),indent=2)+'\n')
-            return p
         env['FREEJ_EFFECT_TRACE']=str(output/'native-plugin.trace')
         p=native_run('native',[driver,str(script),str(output/'presented.argb'),'normal'])
         assert p.returncode==0,(p.returncode,p.stdout[-1500:],p.stderr[-1000:])
         last=next(row for row in captures['off']['rows'] if row['name']=='shared-plugin')['frame']['pixels']
         assert (output/'presented.argb').read_bytes()==struct.pack('<512I',*last),'actual committed GPU target differs'
         if effects:
+            target = output/'procedural-presented.argb'
+            p = native_run('procedural-native', [driver, str(procedural), str(target), 'normal'])
+            assert p.returncode == 0, (p.returncode, p.stdout[-500:], p.stderr[-500:])
+            assert target.read_bytes() == struct.pack('<512I', *last_procedural), 'committed procedural target differs'
+            validate_procedural(p.stdout, True, output, 'procedural-native')
             late=output/'late.js'
             late.write_text('try { include('+json.dumps(str(helper))+');\n'+
                 'var rows=Picture.catalog().effects; var builtin=rows.some(function(e){return e.id==="builtin:xfade0r";});\n'+

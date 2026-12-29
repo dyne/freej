@@ -15,7 +15,8 @@ const operations = [
   ['brightness', 1, 'color', 0], ['contrast', 1, 'color', 1], ['saturation', 1, 'color', 2],
   ['chroma_key', 1, 'color', 3], ['crossfade', 2, 'transition', 0], ['wipe_left', 2, 'transition', 1],
   ['wipe_right', 2, 'transition', 2], ['wipe_up', 2, 'transition', 3], ['wipe_down', 2, 'transition', 4],
-  ['luma_matte', 3, 'transition', 5], ['gaussian_blur', 1, 'blur'], ['checker', 0, 'checker'], ['straight_over', 2, 'over']
+  ['luma_matte', 3, 'transition', 5], ['gaussian_blur', 1, 'blur'], ['checker', 0, 'checker'],
+  ['straight_over', 2, 'over'], ['solid', 0, 'solid']
 ].map(([name, arity, kernel, mode], index) => ({
   id: index + 1, name, arity, kernel, ...(mode === undefined ? {} : { mode })
 }))
@@ -25,6 +26,7 @@ const constants = {
   blur: { q14_denominator: 16384, max_radius: 8 },
   checker: { tile: 8, byte_max: 255, seed_shifts: [0, 8, 16, 24] },
   over: { byte_max: 255 },
+  solid: { byte_max: 255 },
   fusion: { max_operations: 8, operation_bytes: 32 }
 }
 const fixtures = {
@@ -37,11 +39,11 @@ const fixtures = {
 }
 const kernelSources = {
   color: 'color.frag', transition: 'transition.frag', blur: 'blur.frag',
-  checker: 'generate.frag', fusion: 'fusion.frag'
+  checker: 'generate.frag', solid: 'solid.frag', fusion: 'fusion.frag'
 }
 const kernelFixtures = {
   color: ['color'], transition: ['transition'], blur: ['spatial'],
-  checker: ['spatial', 'webgl_checker'], over: ['wasm_cpu'], fusion: ['fusion']
+  checker: ['spatial', 'webgl_checker'], over: ['wasm_cpu'], solid: ['spatial'], fusion: ['fusion']
 }
 
 function requireEqual(actual, expected, label) {

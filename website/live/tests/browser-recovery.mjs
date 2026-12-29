@@ -201,6 +201,7 @@ export function installRecoveryWorker(playerURL) {
     const limits = options.maxTexture
     let evaluations = 0, materializations = 0, closedBitmaps = 0, allocations = 0, waits = 0
     let frameBytes = 0, submitted = false, transferReservations = 0
+    let frameUploads = 0, frameDraws = 0, failedLinks = 0
     const tracked = { textures: new Set(), programs: new Set(), framebuffers: new Set(), fences: new Set() }
     const gl = WebGL2RenderingContext.prototype
     const Clamped = Uint8ClampedArray
@@ -268,7 +269,7 @@ export function installRecoveryWorker(playerURL) {
     }
     const upload = gl.texSubImage2D
     gl.texSubImage2D = function (...args) {
-      if (currentFrame) submitted = true
+      if (currentFrame) { submitted = true; frameUploads++ }
       if (fire('before-upload')) extension.loseContext()
       return upload.apply(this, args)
     }
@@ -276,8 +277,26 @@ export function installRecoveryWorker(playerURL) {
     gl.drawArrays = function (mode, first, count) {
       if (fire('draw-error')) return draw.call(this, mode, first, -1)
       const value = draw.call(this, mode, first, count)
+      if (currentFrame) frameDraws++
       if (getParameter.call(this, this.DRAW_FRAMEBUFFER_BINDING) && fire('between-passes')) extension.loseContext()
       return value
+    }
+    const shaderSource = gl.shaderSource
+    gl.shaderSource = function (shader, source) {
+      if (source.includes('uniform uvec3 solidPhaseValue;') && fire('generator-link')) {
+        // Keep the fragment shader valid on its own and introduce an active
+        // input missing from the paired vertex shader so the real link fails.
+        source = source.replace('uniform uvec3 solidPhaseValue;',
+          'uniform uvec3 solidPhaseValue;\nin vec2 missingGeneratorVarying;')
+          .replace('uint phase = solidPhaseValue.y;',
+            'uint phase = solidPhaseValue.y + uint(missingGeneratorVarying.x);')
+      }
+      return shaderSource.call(this, shader, source)
+    }
+    const linkProgram = gl.linkProgram
+    gl.linkProgram = function (program) {
+      linkProgram.call(this, program)
+      if (currentFrame && !this.getProgramParameter(program, this.LINK_STATUS)) failedLinks++
     }
     const takeBitmap = OffscreenCanvas.prototype.transferToImageBitmap
     OffscreenCanvas.prototype.transferToImageBitmap = function () {
@@ -313,9 +332,14 @@ export function installRecoveryWorker(playerURL) {
         send({ type: 'test-armed', lossSupported: Boolean(extension) })
       } else if (data.type === 'test-restore') {
         if (context?.isContextLost()) extension.restoreContext()
+      } else if (data.type === 'test-drain') {
+        context.finish()
+        send({ type: 'test-drained' })
       } else {
         if (data.type === 'load') frameBytes = data.width * data.height * 4
-        if (data.type === 'frame') { currentFrame = data.frameId; submitted = false }
+        if (data.type === 'frame') {
+          currentFrame = data.frameId; submitted = false; frameUploads = frameDraws = 0
+        }
         return production(event)
       }
     }
@@ -323,7 +347,7 @@ export function installRecoveryWorker(playerURL) {
       if (data.type === 'frame' || data.type === 'closed') {
         data.test = { evaluations, materializations, closedBitmaps, allocations, waits, transferReservations, readbacks,
           textures: tracked.textures.size, programs: tracked.programs.size,
-          framebuffers: tracked.framebuffers.size, fences: tracked.fences.size }
+          framebuffers: tracked.framebuffers.size, fences: tracked.fences.size, frameUploads, frameDraws, failedLinks }
         if (fired || fault === 'fence-timeout') fault = null
       }
       send(data, ...args)

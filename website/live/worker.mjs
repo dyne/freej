@@ -45,7 +45,8 @@ self.onmessage = async ({ data }) => {
   }
 
   const gpu = { upload_calls: 0, upload_bytes: 0, draw_passes: 0, composition_passes: 0, color_passes: 0,
-    transition_passes: 0, download_calls: 0, download_bytes: 0, texture_bytes: 0, texture_peak_bytes: 0, fallbacks: 0 }
+    transition_passes: 0, generation_passes: 0, download_calls: 0, download_bytes: 0,
+    texture_bytes: 0, texture_peak_bytes: 0, fallbacks: 0 }
   const displayCopy = { display_copy_calls: 0, display_copy_bytes: 0 }
   function frameCounts() {
     const counts = runtime?.frameStats().latest?.counts

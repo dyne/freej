@@ -109,6 +109,10 @@ three ivec4s of weights (center, distances 1..8, three reserved zeros). Separate
 fragment pipelines avoid binding an uninitialized sampled texture during source
 generation. Both reuse placement.vert. Integer texelFetch and explicit clamping
 implement the finite kernel/byte quantization described in ../README.md.
+Spatial solid generation uses the existing Solid block with a straight RGBA
+vec4 normalized from the supplied bytes. Both source programs bind no
+textures. Browser generation writes straight BGRA bytes to the integer
+compositor target and hands the texture directly to subsequent passes.
 
 Color reuses placement.vert and a std140 32-byte pair of ivec4s at offsets
 0 and 16. The first is kind (brightness 0, contrast 1, saturation 2, key 3), quantized

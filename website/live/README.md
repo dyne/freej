@@ -154,7 +154,8 @@ A supplied 2D context may already be bound. The player restores its drawing
 properties after each frame, and the canvas clip needs to cover the full frame.
 Scale the canvas with CSS to change its on-page size while keeping the scene's
 logical resolution. The optional frame counters report uploads, composition
-passes, `color_passes`, `transition_passes`, total draws, allocated texture bytes, peak texture storage, fallbacks,
+passes, `color_passes`, `transition_passes`, `generation_passes`, `plugin_updates`,
+total draws, allocated texture bytes, peak texture storage, fallbacks,
 worker bitmap transfer and logical canvas presentation. Bitmap transfer byte
 counts remain unknown because the browser manages its internal copies.
 
@@ -222,12 +223,32 @@ that frame. The first playback frame has time 0. A layer covers
 | `frame.vector(draw)` | A VectorLayer. The synchronous `draw(g)` callback starts with a transparent Cairo surface. |
 | `frame.svg(asset)` | An SVG layer for the current frame. Construct `new SvgAsset(xml)` once per scene and keep its editable parts. |
 | `frame.generator(id, controls = {})` | A GeneratorLayer rendered by the named frei0r generator. |
+| `frame.source(seed = 0xff000000)` | A procedural layer with native checker and coordinate pattern. |
+| `frame.solid(rgba)` | A constant layer from an unsigned integer in straight `0xRRGGBBAA` order. |
 | `frame.filter(layer, id, controls = {})` | A new layer with one frei0r filter applied to the input. Leave the call out to remove that pass. |
 | `frame.mix(id, layers, controls = {})` | A new layer produced by a two- or three-input frei0r mixer. The input array supplies the plug-in's input order. |
 | `frame.over(background, foreground, opacity = 1)` | A new layer with source-over alpha compositing. Opacity is in `[0, 1]`. |
 | `frame.blend(mode, source, destination, opacity = 255, clip)` | A new layer using one of the explicit LINEAR byte operations below. Opacity is an integer in `[0, 255]`. |
 | `frame.color(mode, layer, controls = {})` | A new layer using one of the native straight-RGBA8 color operations below. |
 | `frame.transition(mode, first, second, controls = {})` | A new layer transitioning from the first input to the second on the supplied scene timeline. |
+
+The checker interprets the uint32 seed bytes from low to high as the red X
+offset, green Y offset, blue checker parity offset and straight alpha. The
+supplied scene clock is truncated to nanoseconds, then divided into whole
+milliseconds. Each step advances the phase modulo 256. Calling at the same
+time reproduces the same bytes across holds, seeks and restarts. Solid layers
+preserve RGB even when alpha is zero. The opt-in WebGL 2 renderer draws these
+layers into scene textures with no source pixel uploads. Calls to
+`frame.generator` still invoke the selected frei0r provider in scene order,
+including when its layer is unused.
+
+Try <a href="./examples/procedural.html">Procedural sources</a> for a checker
+and solid layer fading through color correction and source-over. The Cairo
+foreground toggle adds a moving raster. Use `?renderer=webgl2` to run the
+display path with zero frame-pixel uploads in the procedural case and one
+raster upload per moving foreground frame. For indexed Node replay, run
+`node examples/render-node.mjs examples/procedural.js --frames 120 30 > procedural.rgba`
+from the package directory.
 
 `frame.blend` accepts `add` (saturated addition), `subtract` (source minus
 destination, clamped to zero), `difference` (absolute difference), and

@@ -18,6 +18,10 @@ import { exerciseAutomaticSelection, exerciseWorkerDisplay } from './browser-dis
 import { exerciseObservation } from './browser-observation.mjs'
 import { captureIndexedStream, exerciseIndexedDelivery, indexedScene } from './browser-delivery.mjs'
 import { colorCases, colorSource, verifyColorExample } from './color-reference.mjs'
+import { exerciseWorkerGenerators } from './browser-generator.mjs'
+import { generatorCases, generatorPixels, generatorScene, pluginSource } from './generator-reference.mjs'
+import { exerciseProceduralChain } from './browser-procedural.mjs'
+import { proceduralPixels, proceduralTicks } from './procedural-reference.mjs'
 
 const root = resolve(process.argv[2])
 const base = process.argv[3] ?? '/freej/'
@@ -501,15 +505,15 @@ try {
         assert.equal(frame.gl.integerTargets, true)
         assert.equal(frame.gl.graphFrames, index + 1)
         assert.equal(frame.gl.materializations, 0)
-        assert.deepEqual(frame.gl.graph, { version: 4, nodes: index === 0 ? 1 : 2 })
+        assert.deepEqual(frame.gl.graph, { version: 5, nodes: index === 0 ? 1 : 2 })
         expectTraffic(gpu.stats.frames[index].counts, {
-          scene_calls: 1, upload_calls: 1, upload_bytes: bytes, draw_passes: index === 1 ? 2 : 1,
+          scene_calls: 1, plugin_updates: Number(index === 2), upload_calls: 1, upload_bytes: bytes, draw_passes: index === 1 ? 2 : 1,
           composition_passes: Number(index === 1), texture_bytes: index <= 1 ? bytes : 0,
           texture_peak_bytes: (index === 0 ? 1 : 2) * bytes,
           worker_transfer_calls: 1, present_calls: 1, present_bytes: bytes
         })
         expectTraffic(cpu.stats.frames[index].counts, {
-          scene_calls: 1, wasm_output_copy_calls: 1, wasm_output_copy_bytes: bytes,
+          scene_calls: 1, plugin_updates: Number(index === 2), wasm_output_copy_calls: 1, wasm_output_copy_bytes: bytes,
           worker_transfer_calls: 1, worker_transfer_bytes: bytes, present_calls: 1, present_bytes: bytes
         })
       }
@@ -523,12 +527,12 @@ try {
     }
     console.log('PASS browser worker integer frame graph, no CPU materialization, exact display pixels at 8 and 1024')
     const fixtures = [
-      [evidence.demos.original, [3, 4, 4], 1, 2, 3],
-      [evidence.demos.chain, [4, 5, 5], 2, 2, 3],
-      [evidence.mixed, [6, 6, 6], 3, 3, 4],
-      [evidence.linear, [8, 8, 8], 5, 3, 4]
+      [evidence.demos.original, [3, 4, 4], 1, 2, 3, [1, 2, 2]],
+      [evidence.demos.chain, [4, 5, 5], 2, 2, 3, [1, 2, 2]],
+      [evidence.mixed, [6, 6, 6], 3, 3, 4, [1, 1, 1]],
+      [evidence.linear, [8, 8, 8], 5, 3, 4, [1, 1, 1]]
     ]
-    for (const [fixture, expectedNodes, passes, uploads, peak] of fixtures) {
+    for (const [fixture, expectedNodes, passes, uploads, peak, pluginUpdates] of fixtures) {
       const bytes = fixture.size ** 2 * 4
       assert.equal(fixture.gpu.stats.totals.composition_passes, passes * 3)
       assert.equal(fixture.gpu.stats.totals.texture_bytes, peak * bytes)
@@ -536,7 +540,7 @@ try {
       for (const [index, frame] of fixture.frames.entries()) {
         assert.deepEqual(frame.difference, null)
         assert.deepEqual(frame.opaqueDifference, null)
-        assert.deepEqual(frame.gl.graph, { version: 4, nodes: expectedNodes[index] })
+        assert.deepEqual(frame.gl.graph, { version: 5, nodes: expectedNodes[index] })
         assert.equal(frame.gl.graphFrames, index + 1)
         assert.equal(frame.gl.materializations, 0)
         assert.equal(frame.gl.readbacks, 0)
@@ -544,7 +548,7 @@ try {
         assert.equal(frame.gl.compositionDraws, passes * (index + 1))
         assert.equal(frame.gl.uploads, 1 + uploads * (index + 1))
         expectTraffic(fixture.gpu.stats.frames[index].counts, {
-          scene_calls: 1, upload_calls: uploads, upload_bytes: uploads * bytes,
+          scene_calls: 1, plugin_updates: pluginUpdates[index], upload_calls: uploads, upload_bytes: uploads * bytes,
           composition_passes: passes, draw_passes: passes + 1,
           texture_bytes: index === 0 ? peak * bytes : 0, texture_peak_bytes: peak * bytes,
           worker_transfer_calls: 1, present_calls: 1, present_bytes: bytes
@@ -1183,6 +1187,56 @@ try {
 
   const colorRequests = requests.length
   const colorRenderer = webglRequired ? 'webgl2' : 'cpu'
+  if (!viewport) {
+    const generators = await evaluate(`(${exerciseWorkerGenerators})(${JSON.stringify(assetPath('worker.mjs'))},
+      ${JSON.stringify(colorRenderer)}, ${JSON.stringify(generatorCases)}, ${JSON.stringify(generatorScene)},
+      ${JSON.stringify(pluginSource)})`)
+    const gpu = Number(webglRequired)
+    const rgba = []
+    assert.equal(generators.display.length, generatorCases.length)
+    assert.equal(generators.observed.length, generatorCases.length)
+    for (const [i, fixture] of generatorCases.entries()) {
+      for (const [probe, observed] of [[generators.display[i], false], [generators.observed[i], true]]) {
+        assert.equal(probe.bitmap, webglRequired)
+        const {counts} = probe
+        assert.equal(counts.scene_calls, 1)
+        assert.equal(counts.plugin_updates, 0)
+        assert.equal(counts.generation_passes, gpu)
+        assert.equal(counts.draw_passes, 2 * gpu)
+        assert.equal(counts.composition_passes, 0)
+        assert.equal(counts.upload_calls, 0)
+        assert.equal(counts.upload_bytes, 0)
+        assert.equal(counts.download_calls, observed ? gpu : 0)
+        assert.equal(counts.download_bytes, observed ? gpu * 1024 : 0)
+        assert.equal(counts.wasm_output_copy_calls, 1 - gpu)
+        assert.equal(counts.fallbacks, 0)
+        if (observed) {
+          const bytes = Buffer.from(probe.rgba, 'base64')
+          assert.deepEqual(bytes, Buffer.from(generatorPixels(fixture)), JSON.stringify(fixture))
+          rgba.push(bytes)
+        }
+      }
+    }
+    assert.equal(generators.plugin.length, 3)
+    for (const [i, probe] of generators.plugin.entries()) {
+      const bytes = Buffer.from(probe.rgba, 'base64')
+      assert.deepEqual([...bytes.subarray(0, 4)], i === 1 ? [255, 0, 0, 255] : [64, 122, 188, 0])
+      assert.equal(probe.counts.scene_calls, 1)
+      assert.equal(probe.counts.plugin_updates, 1)
+      assert.equal(probe.counts.generation_passes, i === 1 ? 0 : gpu)
+      assert.equal(probe.counts.upload_calls, i === 1 ? gpu : 0)
+    }
+    if (screenshots) {
+      const bytes = Buffer.concat(rgba)
+      await writeFile(join(screenshots, 'generator-native-parity.rgba'), bytes)
+      await writeFile(join(screenshots, 'generator-receipts.json'), JSON.stringify({
+        renderer: colorRenderer, fixtures: generatorCases, rgbaSha256: sha256(bytes),
+        display: generators.display.map(({ counts }) => counts), observed: generators.observed.map(({ counts }) => counts),
+        plugin: generators.plugin.map(({ counts }) => counts)
+      }, null, 2) + '\n')
+    }
+    console.log(`PASS ${colorRenderer} procedural sources: 64 exact RGBA vectors, zero direct uploads and three real frei0r updates`)
+  }
   await visit('freej-live/examples/color.html?renderer=' + colorRenderer, '#play')
   const colorFrames = await evaluate(`(async () => {
     const { renderFreejFrames } = await import(${JSON.stringify(assetPath('player.mjs'))});
@@ -1441,6 +1495,153 @@ try {
     renderer: colorRenderer, position, startupClick, versionedTransition, ...transition
   }, null, 2) + '\n')
   console.log('PASS transition demo controls: pointer, mode, CSS scale, pause/resume, restart and visible error')
+
+  const proceduralStart = requests.length
+  await visit('freej-live/examples/procedural.html?renderer=' + colorRenderer, '#play')
+  if (!viewport) {
+    const chain = await evaluate(`(${exerciseProceduralChain})(${JSON.stringify(assetPath('player.mjs'))},
+      ${JSON.stringify(assetPath('examples/procedural.js'))}, ${JSON.stringify(colorRenderer)},
+      ${JSON.stringify(proceduralTicks)}, (${installRecoveryWorker}))`)
+    const gpu = Number(webglRequired)
+    const raw = []
+    let raster = false
+    assert.equal(chain.display.length, proceduralTicks.length)
+    assert.equal(chain.observed.length, proceduralTicks.length)
+    for (const [i, [seconds, toggle]] of proceduralTicks.entries()) {
+      if (toggle) raster = !raster
+      for (const [probe, observed] of [[chain.display[i], false], [chain.observed[i], true]]) {
+        assert.equal(probe.bitmap, webglRequired)
+        assert.equal(probe.recovery, undefined)
+        const {counts, actual} = probe
+        assert.equal(counts.scene_calls, 1)
+        assert.equal(counts.plugin_updates, 0)
+        assert.equal(counts.generation_passes, gpu * 2)
+        assert.equal(counts.transition_passes, gpu)
+        assert.equal(counts.color_passes, gpu)
+        assert.equal(counts.composition_passes, gpu * (1 + Number(raster)))
+        assert.equal(counts.draw_passes, gpu * (6 + Number(raster)))
+        assert.equal(actual.frameDraws, counts.draw_passes)
+        assert.equal(counts.upload_calls, raster ? gpu : 0)
+        assert.equal(actual.frameUploads, counts.upload_calls)
+        assert.equal(counts.upload_bytes, counts.upload_calls * 2048)
+        assert.equal(counts.download_calls, observed ? gpu : 0)
+        assert.equal(counts.download_bytes, counts.download_calls * 2048)
+        assert.equal(actual.readbacks, observed ? gpu * (i + 1) : 0)
+        assert.equal(counts.wasm_output_copy_calls, 1 - gpu)
+        assert.equal(actual.materializations, 0)
+        if (webglRequired) assert.equal(actual.evaluations, i + 1)
+        if (observed) {
+          const bytes = Buffer.from(probe.rgba, 'base64')
+          assert.deepEqual(bytes, Buffer.from(proceduralPixels(seconds, raster)),
+            `procedural chain mismatch at ${seconds}, raster ${raster}`)
+          raw.push(bytes)
+        }
+      }
+    }
+    if (webglRequired) {
+      const {link, afterLink, lost, afterLoss, cpuOnly, afterCpuOnly} = chain.faults
+      const inverse = Buffer.from(proceduralPixels(0, false).map((value, i) => i % 4 === 3 ? value : 255 - value))
+      const outcomes = [
+        [link, 'webgl2-shader', false, 0, 0, 0, proceduralPixels(.25, false)],
+        [afterLink, undefined, true, 6, 0, 2, proceduralPixels(.25, false)],
+        [lost, 'webgl2-context-lost', false, 1, 0, 1, proceduralPixels(1.75, true)],
+        [afterLoss, undefined, true, 7, 1, 2, proceduralPixels(1.875, true)],
+        [cpuOnly, undefined, true, 1, 1, 0, inverse],
+        [afterCpuOnly, undefined, true, 6, 0, 2, proceduralPixels(0, false)]
+      ]
+      for (const [i, [probe, code, bitmap, draws, uploads, generations, rgba]] of outcomes.entries()) {
+        assert.equal(probe.recovery?.code, code)
+        assert.equal(probe.bitmap, bitmap)
+        assert.equal(probe.counts.scene_calls, 1)
+        assert.equal(probe.actual.evaluations, i + 1)
+        assert.equal(probe.counts.plugin_updates, Number(probe === cpuOnly))
+        assert.equal(probe.counts.draw_passes, draws)
+        assert.equal(probe.actual.frameDraws, draws)
+        assert.equal(probe.counts.generation_passes, generations)
+        assert.equal(probe.counts.upload_calls, uploads)
+        assert.equal(probe.actual.frameUploads, uploads)
+        assert.equal(probe.counts.fallbacks, Number(Boolean(code)))
+        assert.deepEqual(Buffer.from(probe.rgba, 'base64'), Buffer.from(rgba))
+      }
+      assert.equal(link.actual.failedLinks, 1)
+      assert.equal(afterLink.actual.failedLinks, 1)
+      assert.ok(lost.epoch > afterLink.epoch)
+      assert.equal(afterLoss.epoch, lost.epoch)
+      assert.equal(cpuOnly.counts.wasm_output_copy_calls, 1)
+      assert.equal(cpuOnly.counts.download_calls, 0)
+      console.log('PASS procedural chain link failure, real context restoration and once-only CPU frei0r stage')
+    }
+    if (screenshots) {
+      const bytes = Buffer.concat(raw)
+      await writeFile(join(screenshots, 'procedural-chain.rgba'), bytes)
+      await writeFile(join(screenshots, 'procedural-chain.json'), JSON.stringify({
+        renderer: colorRenderer, proceduralTicks, rgbaSha256: sha256(bytes),
+        display: chain.display, observed: chain.observed, faults: chain.faults
+      }, null, 2) + '\n')
+    }
+    console.log(`PASS ${colorRenderer} procedural chain: 9 exact frames and separate display-only draw and transfer receipts`)
+  }
+  const proceduralLayout = await evaluate(`(() => {
+    const box = document.querySelector('#output').getBoundingClientRect();
+    return {x: box.left + box.width / 2, y: box.top + box.height / 2, width: box.width,
+      scroll: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth,
+      viewport: innerWidth, height: innerHeight,
+      dpr: devicePixelRatio, font: getComputedStyle(document.documentElement).fontSize};
+  })()`)
+  assert.notEqual(proceduralLayout.width, 320)
+  assert.equal(proceduralLayout.scroll, proceduralLayout.clientWidth)
+  const rasterPressed = () => evaluate("document.querySelector('#raster').getAttribute('aria-pressed')")
+  const paint = () => evaluate("document.querySelector('#output').toDataURL()")
+  const marked = () => evaluate(`(() => {
+    const data = document.querySelector('#output').getContext('2d').getImageData(0, 77, 320, 1).data;
+    for (let i = 0; i < data.length; i += 4)
+      if (data[i] === 94 && data[i + 1] === 242 && data[i + 2] === 212 && data[i + 3] === 255) return true;
+    return false;
+  })()`)
+  await colorClick('play')
+  await until(async () => await colorStatus() === 'Playing')
+  await screenshot('procedural-playing')
+  const proceduralPointer = { x: proceduralLayout.x, y: proceduralLayout.y, button: 'left', clickCount: 1 }
+  await call('Input.dispatchMouseEvent', {type: 'mousePressed', ...proceduralPointer})
+  await call('Input.dispatchMouseEvent', {type: 'mouseReleased', ...proceduralPointer})
+  assert.equal(await rasterPressed(), 'true')
+  await until(marked)
+  await colorClick('pause')
+  assert.equal(await colorStatus(), 'Paused')
+  const proceduralPaused = await paint()
+  await delay(120)
+  assert.equal(await paint(), proceduralPaused)
+  await screenshot('procedural-mixed-paused')
+  await colorClick('play')
+  await until(async () => await colorStatus() === 'Playing' && await paint() !== proceduralPaused)
+  await colorClick('raster')
+  assert.equal(await rasterPressed(), 'false')
+  await until(async () => !await marked())
+  await colorClick('stop')
+  assert.equal(await colorStatus(), 'Stopped')
+  await colorClick('play')
+  await until(async () => await colorStatus() === 'Playing')
+  assert.equal(await rasterPressed(), 'false')
+  await screenshot('procedural-restarted')
+  await colorClick('stop')
+  await evaluate(`window.ProceduralTestWorker = Worker;
+    window.Worker = class { constructor() { throw Error('Procedural worker unavailable'); } };`)
+  try {
+    await colorClick('play')
+    const expected = webglRequired ? 'FreeJ worker could not start.' : 'Procedural worker unavailable'
+    await until(async () => await colorStatus() === expected)
+    if (viewport) assert.ok(await evaluate("document.querySelector('#status').getBoundingClientRect().bottom <= innerHeight"))
+    await screenshot('procedural-error')
+  } finally { await evaluate('window.Worker = window.ProceduralTestWorker') }
+  const proceduralRequests = [...new Set([...requests.slice(proceduralStart), ...await pageResources()])]
+  for (const file of ['examples/procedural.js', 'player.mjs'])
+    assert.ok(proceduralRequests.includes(assetPath(file)), 'missing fingerprinted procedural request for ' + file)
+  for (const file of ['worker.mjs', 'freej-web.wasm'])
+    assert.ok(requests.includes(assetPath(file)), 'missing fingerprinted procedural transitive request for ' + file)
+  if (screenshots) await writeFile(join(screenshots, 'procedural-layout.json'), JSON.stringify({
+    renderer: colorRenderer, layout: proceduralLayout, proceduralRequests
+  }, null, 2) + '\n')
+  console.log('PASS procedural demo controls: CSS-scaled pointer, foreground toggle, pause/resume, restart and visible error')
 } finally {
   socket?.close()
   if (browser.exitCode === null && browser.pid) {

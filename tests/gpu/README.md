@@ -16,9 +16,10 @@ on the same output through a chain, preserve fresh frame identities/timestamps,
 measure pipeline reuse/retry and require zero display-only downloads.
 
 `gpu-spatial` checks an independent exponential Gaussian kernel derivation and
-576 exact byte fixtures: constant, impulse, border, hidden RGB, odd and thin
-geometry, every radius 0–8 and the supplied-time/seed generator. Held clocks,
-INT64_MAX clock and seek returns use fixed independent expected pixels. Four
+640 exact byte fixtures: 576 covering constant, impulse, border, hidden RGB,
+odd and thin geometry, every radius 0–8 and the supplied-time/seed generator,
+plus 64 direct checker and solid cases matched in the browser. Held clocks,
+phase wrap, INT64_MAX and seek returns use fixed independent expected pixels. Four
 driver mutations (radius, clock, seed, hidden RGB) and three oracle alternatives
 (transparent-black edges, missing vertical pass, incorrect normalization) must
 change bytes. Sixteen invalid requests reject before allocation. A separate

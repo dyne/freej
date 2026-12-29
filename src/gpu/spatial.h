@@ -1,16 +1,18 @@
 #pragma once
 #include "engine/frame_storage.h"
+#include "engine/portable_operations.h"
 #include <array>
 #include <string>
 #include <vector>
 namespace freej_gpu {
 struct SpatialInput {
   freej_engine::FrameLease frame; // Absent for the native procedural source.
-  bool generate=false;
+  freej_ops::Operation source{}; // Zero for a supplied raster, or a portable generator.
   unsigned width=0,height=0,radius=0; // Generator extent; radius 0..8.
   std::chrono::nanoseconds clock{}; // Explicit nonnegative timeline clock.
-  std::uint32_t seed=0;
+  std::uint32_t value=0;
   std::string plugin;
+  bool generates() const { return source != freej_ops::Operation{}; }
 };
 struct SpatialPlan {
   SpatialInput input;

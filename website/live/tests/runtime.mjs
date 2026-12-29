@@ -10,6 +10,8 @@ import { expectTraffic } from './frame-traffic.mjs'
 import { createFrameStats } from '../frame-stats.mjs'
 import { testNativeColor } from './color-reference.mjs'
 import { testNativeTransition } from './transition-reference.mjs'
+import { testNativeGenerator } from './generator-reference.mjs'
+import { proceduralPixels, proceduralTicks } from './procedural-reference.mjs'
 
 const root = resolve(process.argv[2])
 const { createSceneRuntime } = await import(pathToFileURL(join(root, 'scene-runtime.mjs')))
@@ -19,6 +21,7 @@ const makeRuntime = async options =>
 
 testNativeColor(test, makeRuntime, () => readFile(join(root, 'examples/color.js'), 'utf8'))
 testNativeTransition(test, makeRuntime)
+testNativeGenerator(test, makeRuntime)
 
 const runtime = await makeRuntime()
 const effects = runtime.effects()
@@ -367,6 +370,32 @@ test('the Node sequence example streams only the requested RGBA pictures', async
     assert.deepEqual(bytes, expected)
   }
   host.close()
+})
+
+test('packaged procedural sources replay exact pure and Cairo frames under holds and seeks', async () => {
+  const host = await makeRuntime({frameStatsLimit: proceduralTicks.length})
+  const scene = join(root, 'examples/procedural.js')
+  const source = await readFile(scene, 'utf8')
+  try {
+    host.load(source, 32, 16)
+    let raster = false
+    for (const [seconds, toggle] of proceduralTicks) {
+      if (toggle) raster = !raster
+      const input = toggle ? [{ type: 'click', x: 16, y: 8 }] : []
+      assert.deepEqual(new Uint8Array(host.frame(seconds, input)), proceduralPixels(seconds, raster))
+      assert.equal(host.frameStats().latest.counts.scene_calls, 1)
+      assert.equal(host.frameStats().latest.counts.plugin_updates, 0)
+    }
+    assert.notDeepEqual(proceduralPixels(1.75, true), proceduralPixels(1.75, false))
+    assert.notDeepEqual(proceduralPixels(1.75, true), proceduralPixels(1.875, true))
+    assert.notDeepEqual(proceduralPixels(0.25, false), proceduralPixels(0, false))
+  } finally { host.close() }
+
+  for (const mode of ['render', 'live']) {
+    const bytes = execFileSync(process.execPath, [join(root, 'examples/render-node.mjs'), scene,
+      '--frames', '3', '4', mode], {timeout: 15000})
+    assert.deepEqual(bytes, Buffer.concat([0, .25, .5].map(t => proceduralPixels(t, false, 320, 192))))
+  }
 })
 
 test('frame counters separate held delivery, indexed writer and monitor-off copies', async () => {

@@ -32,8 +32,10 @@ inline Json parameters(const std::string &id,const Json &raw) {
   if(!object)invalid("native parameters must be an object");
   if(!count && !raw.has("width"))invalid("native source requires width");
   if(!count && !raw.has("height"))invalid("native source requires height");
+  if(id=="native:solid" && !raw.has("color"))invalid("native solid requires color");
   Json::Object defaults;
-  if(!count)defaults={{"width",nullptr},{"height",nullptr},{"seed",std::int64_t(0xff000000)}};
+  if(id=="native:solid")defaults={{"width",nullptr},{"height",nullptr},{"color",nullptr}};
+  else if(!count)defaults={{"width",nullptr},{"height",nullptr},{"seed",std::int64_t(0xff000000)}};
   else if(count>1)defaults={{"progress",0.0}};
   else if(id=="native:gaussian-blur")defaults={{"radius",0}};
   else if(id=="native:chroma-key")defaults={{"key",Json::Array{0,1,0}},{"threshold",0.0},{"softness",0.0}};
@@ -48,7 +50,7 @@ inline Json parameters(const std::string &id,const Json &raw) {
       if(!a || a->size()!=3)invalid("native parameter key requires three RGB numbers");
       for(const auto &c:*a)number(c,key,0,1);
     } else if(key=="width" || key=="height")number(value,key,1,8192,true);
-    else if(key=="seed")number(value,key,0,4294967295.0,true);
+    else if(key=="seed" || key=="color")number(value,key,0,4294967295.0,true);
     else if(key=="radius")number(value,key,0,8,true);
     else if(key=="amount")number(value,key,id=="native:brightness"?-1:0,id=="native:brightness"?1:2);
     else number(value,key,0,1);
@@ -59,9 +61,10 @@ inline Json parameters(const std::string &id,const Json &raw) {
   return defaults;
 }
 inline std::chrono::nanoseconds clock(double seconds) {
-  if(!std::isfinite(seconds) || seconds<0 || seconds>=double(INT64_MAX)/1e9)
+  std::int64_t tick;
+  if(!freej_ops::spatial_nanoseconds(seconds,tick))
     invalid("native clock exceeds nanosecond range");
-  return std::chrono::nanoseconds(std::int64_t(seconds*1e9));
+  return std::chrono::nanoseconds(tick);
 }
 // CPU plugins retain their original finite double clock contract. Internal
 // publication metadata saturates when that clock cannot fit nanoseconds.
@@ -98,9 +101,13 @@ inline Plan plan(const std::string &id,const Json &params,
     auto plan=freej_gpu::plan_transition(in);if(!plan)invalid(plan.reason);
     return plan;
   } else if(!count || id=="native:gaussian-blur") {
-    freej_gpu::SpatialInput in;in.generate=!count;in.clock=timestamp;
+    freej_gpu::SpatialInput in;in.clock=timestamp;
     if(count){in.frame=leases[0];in.radius=unsigned(n("radius"));}
-    else {in.width=unsigned(n("width"));in.height=unsigned(n("height"));in.seed=std::uint32_t(n("seed"));}
+    else {
+      in.source=operation;
+      in.width=unsigned(n("width"));in.height=unsigned(n("height"));
+      in.value=std::uint32_t(n(operation==freej_ops::Operation::solid?"color":"seed"));
+    }
     auto plan=freej_gpu::plan_spatial(in);if(!plan)invalid(plan.reason);
     return plan;
   } else {

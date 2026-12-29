@@ -153,7 +153,7 @@ export function probeWebglPresenter(width, height) {
       const plan = planComposition(graph)
       // For a source or a single over/blend, the CPU result can serve both
       // outputs. Observe the final texture of resident effects.
-      const useCpu = observation && plan.passes < 2 && !plan.effectPasses
+      const useCpu = observation && plan.passes < 2 && !plan.effectPasses && !plan.generationPasses
       const texture = useCpu ? null : compositor.render(graph, bgra, counts, plan)
       if (texture) draw(texture, true, counts)
       else {

@@ -14,7 +14,8 @@
     { "id": 10, "name": "luma_matte", "arity": 3, "kernel": "transition", "mode": 5 },
     { "id": 11, "name": "gaussian_blur", "arity": 1, "kernel": "blur" },
     { "id": 12, "name": "checker", "arity": 0, "kernel": "checker" },
-    { "id": 13, "name": "straight_over", "arity": 2, "kernel": "over" }
+    { "id": 13, "name": "straight_over", "arity": 2, "kernel": "over" },
+    { "id": 14, "name": "solid", "arity": 0, "kernel": "solid" }
   ],
   "kernels": {
     "color": {
@@ -41,6 +42,11 @@
       "fixtures": ["wasm_cpu"],
       "constants": { "byte_max": 255 }
     },
+    "solid": {
+      "native": { "source": "solid.frag", "uniform_bytes": 16, "sampler_bindings": [] },
+      "fixtures": ["spatial"],
+      "constants": { "byte_max": 255 }
+    },
     "fusion": {
       "native": { "source": "fusion.frag", "uniform_bytes": 272, "sampler_bindings": [0] },
       "fixtures": ["fusion"],
@@ -50,7 +56,7 @@
   "fixtures": {
     "color": { "file": "tests/gpu/color.py", "sha256": "f19d5719fdb0705d63a9f4e665d0e50665edd91229c0a5792f0e065a7a98c0b2" },
     "transition": { "file": "tests/gpu/transition.py", "sha256": "79dd1fdb8007bf55a41109fb926072b2cf1dfe24cd1524cd24de80db00df5d3e" },
-    "spatial": { "file": "tests/gpu/spatial.py", "sha256": "2b96c5720cddefd86da5b5c120ae9065f3865a82860807be086225b14adfcb7a" },
+    "spatial": { "file": "tests/gpu/spatial.py", "sha256": "6c8b44dda1b4b32f371365a6707a03ace5cd74526da63d41aff8397c6023ec13" },
     "fusion": { "file": "tests/gpu/fusion.py", "sha256": "70504456c2549fd0806889e973d8d80c79ce3fb5770c11292a7707cf202772a5" },
     "wasm_cpu": { "file": "website/live/tests/cpu-reference.json", "sha256": "b7293665099962b3f3fedcb30c8d18af385710a076e62680b7bb4a90b519b988" },
     "webgl_checker": { "file": "tests/gpu/shader-checker.json", "sha256": "fc62c08cb6aa05f776e6024f09a8c351df79ae8441a9c21fac92425f15bb2351" }

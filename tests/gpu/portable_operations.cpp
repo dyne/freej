@@ -25,7 +25,7 @@ void registry() {
     "native:crossfade", "native:wipe-left", "native:wipe-right", "native:wipe-up",
     "native:wipe-down", "native:luma-matte", "native:gaussian-blur", "native:source"
   };
-  constexpr unsigned arities[] = {1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 1, 0, 2};
+  constexpr unsigned arities[] = {1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 1, 0, 2, 0};
   for (unsigned i = 0; i < std::size(arities); ++i) {
     const auto id = Operation(i + 1);
     const auto *info = describe(1, id);
@@ -40,10 +40,13 @@ void registry() {
   check(permits(1, Operation::straight_over, 2), "straight over rejected");
   const auto *blur = describe(1, Operation::gaussian_blur);
   const auto *source = describe(1, Operation::checker);
+  const auto *solid = describe(1, Operation::solid);
   check(blur->border == Border::clamp && blur->alpha == Alpha::filter &&
         blur->quantization == Quantization::q14_per_axis, "incorrect blur domain");
   check(source->clock == Clock::generator_ns && source->extent == Extent::explicit_output &&
         source->seed == Seed::checker_xy_parity_alpha, "incorrect source domain");
+  check(native_operation("native:solid") == Operation::solid && solid->clock == Clock::none &&
+        solid->extent == Extent::explicit_output && solid->alpha == Alpha::preserve, "incorrect solid domain");
 }
 
 void controls() {
@@ -76,8 +79,17 @@ void clocks() {
   check(transition_progress(max, 1, 1, value) && value == 65536, "transition exceeds final progress");
   check(!spatial_phase(-1, value), "negative spatial clock accepted");
   check(spatial_phase(258999999, value) && value == 2, "wrong spatial phase after wrap");
+  std::int64_t tick;
+  check(spatial_nanoseconds(0.2559999999, tick) && spatial_phase(tick, value) && value == 255,
+        "generator clock rounded across wrap");
+  check(spatial_nanoseconds(0.256, tick) && spatial_phase(tick, value) && value == 0,
+        "generator phase did not wrap");
+  check(!spatial_nanoseconds(-1, tick) && !spatial_nanoseconds(0x1p63 / 1e9, tick),
+        "out-of-range generator clock accepted");
+  check(spatial_phase(258999999, value), "valid integer generator clock rejected");
   check(checker_pixel(8, 3, value, 0x7f090503) == 0x7f0d0a00, "checker seed layout changed");
   check(checker_pixel(0, 3, value, 0x00090503) == 0x00050aff, "checker lost hidden RGB");
+  check(Generator{Operation::solid, 0x12348700}.pixel(8, 3) == 0x00123487, "solid lost hidden RGB");
   check(gaussian_weights[2] == std::array{6596, 4001, 893, 0, 0, 0, 0, 0, 0}, "Q14 coefficients changed");
 }
 

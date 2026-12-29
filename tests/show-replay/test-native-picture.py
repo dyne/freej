@@ -28,6 +28,13 @@ def check(cli, helper, root):
                 (((x//8+y//8+244+16)&1)*255) for y in range(9) for x in range(17)]
     assert data['source']['pixels'] == expected
     assert data['source']['width'] == 17 and data['source']['height'] == 9
+    for solid in data['solid']:
+        assert solid['width'] == 17 and solid['height'] == 9 and solid['pixels'] == [0x00123487] * 153
+    expected_solid = [0x00123487, 0xff408060, 0xff408060, 0x00123487]
+    assert len(data['liveSolid']) == len(expected_solid)
+    for solid, expected_color in zip(data['liveSolid'], expected_solid):
+        assert solid['width'] == 17 and solid['height'] == 9 and solid['pixels'] == [expected_color] * 153
+    assert data['liveSolidCalls'] == [[t, t] for t in (0, .256, .256, 1, 2, 3, 4, 0)]
     assert data['calls'] == 1
     channels = lambda word: [(word >> shift) & 255 for shift in (16,8,0,24)]
     pack = lambda rgba: sum(v << shift for v,shift in zip(rgba,(16,8,0,24)))
@@ -73,7 +80,7 @@ def check(cli, helper, root):
     frames = [json.loads(v) for v in example_run.stdout.splitlines() if v.startswith(b'{"width"') or v.startswith(b'{"height"')]
     assert len(frames) == 1 and len(frames[0]['pixels']) == 153
     assert frames[0]['pixels'][0] == 0xff2a1a1a, frames[0]['pixels'][0]
-    print('PASS native Picture: generator oracle, all 12 operations, shared controls, GC, depth, errors, render/dispose')
+    print('PASS native Picture: checker and solid oracles, all 13 operations, shared controls, GC, depth, errors, render/dispose')
 
 
 if __name__ == '__main__':

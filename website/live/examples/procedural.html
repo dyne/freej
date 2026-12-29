@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreeJ procedural sources</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101725; color: #e9f1fb; }
+  body { max-width: 42rem; margin: 0 auto; padding: 1.5rem 1rem 2rem; }
+  h1 { margin: 0 0 0.75rem; font-size: 2rem; line-height: 1.1; }
+  canvas { display: block; width: min(100%, 640px); height: auto; background: #15213c; cursor: pointer; image-rendering: pixelated; }
+  .controls { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 1rem 0 0.65rem; }
+  button { font: inherit; padding: 0.35em 0.65em; color: inherit; background: #24334e; border: 1px solid #687c99; border-radius: 0.25rem; }
+  #play { color: #102036; background: #8de0d1; border-color: #8de0d1; }
+  button[aria-pressed="true"] { color: #102036; background: #ffc971; border-color: #ffc971; }
+  button:focus-visible { outline: 2px solid #ffc971; outline-offset: 2px; }
+  #status { display: block; }
+</style>
+<main>
+  <h1>Procedural sources</h1>
+  <canvas id="output" width="320" height="192" aria-label="Animated checker and solid color. Click to toggle the Cairo foreground."></canvas>
+  <div class="controls">
+    <button id="play" type="button">Play / resume</button>
+    <button id="pause" type="button">Pause</button>
+    <button id="stop" type="button">Stop</button>
+    <button id="raster" type="button" aria-pressed="false">Cairo foreground</button>
+  </div>
+  <output id="status" role="status">Ready</output>
+</main>
+<script id="scene" type="application/freej+javascript" src="./procedural.js"></script>
+<script type="module">
+  import { createFreejPlayer } from '../player.mjs'
+
+  const get = id => document.getElementById(id)
+  const canvas = get('output'), status = get('status'), raster = get('raster')
+  const renderer = new URLSearchParams(location.search).get('renderer') === 'webgl2' ? 'webgl2' : 'cpu'
+  const player = createFreejPlayer(canvas, get('scene'), {
+    renderer,
+    onFrame() { status.value = 'Playing' },
+    onError: showError
+  })
+  function showError(error) {
+    raster.setAttribute('aria-pressed', 'false')
+    status.value = error.message
+  }
+  function toggleRaster(x, y) {
+    if (player.sendPointer({type: 'click', x, y}))
+      raster.setAttribute('aria-pressed', String(raster.getAttribute('aria-pressed') !== 'true'))
+  }
+  get('play').onclick = () => {
+    status.value = 'Loading'
+    try { player.play() } catch (error) { showError(error) }
+  }
+  get('pause').onclick = () => { player.pause(); status.value = 'Paused' }
+  get('stop').onclick = () => {
+    player.stop()
+    raster.setAttribute('aria-pressed', 'false')
+    status.value = 'Stopped'
+  }
+  raster.onclick = () => toggleRaster(canvas.width / 2, canvas.height / 2)
+  canvas.addEventListener('click', event => {
+    if (!event.detail) return
+    const bounds = canvas.getBoundingClientRect()
+    if (bounds.width && bounds.height)
+      toggleRaster((event.clientX - bounds.left) * canvas.width / bounds.width,
+        (event.clientY - bounds.top) * canvas.height / bounds.height)
+  })
+  window.addEventListener('pagehide', () => player.stop(), {once: true})
+</script>

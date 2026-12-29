@@ -128,6 +128,26 @@ void main() {
   pixel = chooseSecond ? texelFetch(secondTexture, at, 0) : texelFetch(firstTexture, at, 0);
 }`
 
+const generateFragment = `#version 300 es
+precision highp float;
+precision highp int;
+uniform uvec3 solidPhaseValue;
+layout(location = 0) out uvec4 pixel;
+
+void main() {
+  uint phase = solidPhaseValue.y;
+  uint value = solidPhaseValue.z;
+  if (solidPhaseValue.x != 0u) {
+    pixel = uvec4((value >> 8u) & 255u, (value >> 16u) & 255u, value >> 24u, value & 255u);
+    return;
+  }
+  uvec2 at = uvec2(gl_FragCoord.xy);
+  uint r = (at.x + phase + (value & 255u)) & 255u;
+  uint g = (at.y + phase + ((value >> 8u) & 255u)) & 255u;
+  uint b = ((at.x / 8u + at.y / 8u + phase + ((value >> 16u) & 255u)) & 1u) * 255u;
+  pixel = uvec4(b, g, r, value >> 24u);
+}`
+
 // Logical texture bytes. The browser owns its drawing buffer, bitmap and
 // opaque copies, which are outside this pool.
 export const compositionBudget = 32 * 1024 * 1024
@@ -173,7 +193,7 @@ export function requireUniform(gl, program, name) {
 }
 
 function inputs(node) {
-  if (node.kind === 'source') return []
+  if (node.kind === 'source' || node.kind === 'generate') return []
   if (node.kind === 'color') return [node.source]
   if (node.kind === 'transition')
     return node.matte ? [node.first, node.second, node.matte] : [node.first, node.second]
@@ -188,16 +208,17 @@ export function planComposition(graph) {
     if (uses[id]) for (const input of inputs(nodes[id - 1])) uses[input]++
 
   const remaining = uses.slice()
-  let live = 0, peak = 0, passes = 0, effectPasses = 0
+  let live = 0, peak = 0, passes = 0, effectPasses = 0, generationPasses = 0
   for (let id = 1; id <= output; ++id) {
     if (!uses[id]) continue
     peak = Math.max(peak, ++live)
     const node = nodes[id - 1]
     if (node.kind !== 'source') passes++
     if (node.kind === 'color' || node.kind === 'transition') effectPasses++
+    if (node.kind === 'generate') generationPasses++
     for (const input of inputs(node)) if (--remaining[input] === 0) --live
   }
-  return { uses, peak, passes, effectPasses }
+  return { uses, peak, passes, effectPasses, generationPasses }
 }
 
 export function createWebglCompositor(gl, budget = compositionBudget) {
@@ -207,6 +228,7 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
   let program, framebuffer, opacity, blendMode, layerOpacity, clipBounds
   let colorProgram, colorControls, colorKey
   let transitionProgram, transitionControls
+  let generateProgram, generateControls
 
   function close() {
     for (const texture of slots.splice(0)) gl.deleteTexture(texture)
@@ -214,7 +236,8 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     if (program) gl.deleteProgram(program)
     if (colorProgram) gl.deleteProgram(colorProgram)
     if (transitionProgram) gl.deleteProgram(transitionProgram)
-    framebuffer = program = colorProgram = transitionProgram = null
+    if (generateProgram) gl.deleteProgram(generateProgram)
+    framebuffer = program = colorProgram = transitionProgram = generateProgram = null
   }
 
   function makeTexture() {
@@ -364,6 +387,21 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     }
   }
 
+  function setGenerator(node) {
+    if (!generateProgram) {
+      const prepared = createWebglProgram(gl, generateFragment, 'generator')
+      try {
+        generateControls = requireUniform(gl, prepared, 'solidPhaseValue')
+        generateProgram = prepared
+      } catch (error) {
+        gl.deleteProgram(prepared)
+        throw error
+      }
+    }
+    gl.useProgram(generateProgram)
+    gl.uniform3ui(generateControls, Number(node.solid), node.phase, node.value)
+  }
+
   function render(graph, sourcePixels, counts, { uses, peak } = planComposition(graph)) {
     requireWebgl(graph.width === width && graph.height === height, 'webgl2-limits',
       'The frame graph extent differs from the scene textures.')
@@ -391,10 +429,12 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
         if (node.kind === 'color') setColor(textures[node.source], node.controls)
         else if (node.kind === 'transition')
           setTransition(node, textures[node.first], textures[node.second], textures[node.matte])
+        else if (node.kind === 'generate') setGenerator(node)
         else setComposition(node, textures[node.background], textures[node.foreground])
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
         if (node.kind === 'color') counts.color_passes++
         else if (node.kind === 'transition') counts.transition_passes++
+        else if (node.kind === 'generate') counts.generation_passes++
         else counts.composition_passes++
         counts.draw_passes++
         const pass = node.kind === 'blend' || node.kind === 'over' ? 'composition' : node.kind

@@ -16,10 +16,10 @@ inline constexpr std::uint16_t version = 1;
 enum class Operation : std::uint16_t {
   brightness = 1, contrast = 2, saturation = 3, chroma_key = 4,
   crossfade = 5, wipe_left = 6, wipe_right = 7, wipe_up = 8, wipe_down = 9,
-  luma_matte = 10, gaussian_blur = 11, checker = 12, straight_over = 13
+  luma_matte = 10, gaussian_blur = 11, checker = 12, straight_over = 13, solid = 14
 };
 
-enum class Quantization { byte_offset, q8_8, byte_distance, q16, q14_per_axis, byte_phase, opacity_alpha };
+enum class Quantization { byte_offset, q8_8, byte_distance, q16, q14_per_axis, byte_phase, opacity_alpha, rgba_bytes };
 enum class Clock { none, transition_ns, generator_ns };
 enum class Extent { match_inputs, explicit_output };
 enum class Border { none, clamp };
@@ -60,7 +60,8 @@ inline constexpr OperationInfo operations[] = {
   {"native:gaussian-blur", 1, Quantization::q14_per_axis, untimed, match, Border::clamp, Alpha::filter},
   {"native:source", 0, Quantization::byte_phase, Clock::generator_ns, Extent::explicit_output, none, Alpha::seed,
    Seed::checker_xy_parity_alpha},
-  {{}, 2, Quantization::opacity_alpha, untimed, match, none, Alpha::straight_over}
+  {{}, 2, Quantization::opacity_alpha, untimed, match, none, Alpha::straight_over},
+  {"native:solid", 0, Quantization::rgba_bytes, untimed, Extent::explicit_output, none, keep}
 };
 }
 
@@ -251,12 +252,33 @@ inline constexpr bool spatial_phase(std::int64_t clock, unsigned &phase) {
   return true;
 }
 
+// Match Picture's historical truncation of binary64 seconds before dividing
+// by one millisecond. Transition clocks use their own rounding rule.
+inline bool spatial_nanoseconds(double seconds, std::int64_t &tick) {
+  if (!(seconds >= 0 && seconds < double(INT64_MAX) / 1e9)) return false;
+  const double nanoseconds = seconds * 1e9;
+  if (!(nanoseconds < 0x1p63)) return false;
+  tick = std::int64_t(nanoseconds);
+  return true;
+}
+
 inline constexpr std::uint32_t checker_pixel(unsigned x, unsigned y, unsigned phase, std::uint32_t seed) {
   const auto r = (x + phase + (seed & 255)) & 255;
   const auto g = (y + phase + ((seed >> 8) & 255)) & 255;
   const auto b = ((x / 8 + y / 8 + phase + ((seed >> 16) & 255)) & 1) * 255;
   return (seed & 0xff000000) | (r << 16) | (g << 8) | b;
 }
+
+struct Generator {
+  Operation operation;
+  std::uint32_t value; // Native checker seed or straight 0xRRGGBBAA.
+  unsigned phase = 0;
+
+  constexpr std::uint32_t pixel(unsigned x, unsigned y) const {
+    if (operation == Operation::solid) return (value >> 8) | (value << 24);
+    return checker_pixel(x, y, phase, value);
+  }
+};
 
 inline constexpr std::array<std::array<int, 9>, 9> gaussian_weights{{
   {16384,0,0,0,0,0,0,0,0}, {12894,1745,0,0,0,0,0,0,0}, {6596,4001,893,0,0,0,0,0,0},
