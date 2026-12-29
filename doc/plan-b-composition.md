@@ -15,6 +15,8 @@ have separate gates.
 
 The [shader correctness gate](plan-b-shader-check.md) gives the existing
 software diagnostic, its reproducible oracle and the Windows integration limits.
+The [vector feasibility design](plan-b-vectors.md) gives the separate operation
+subset, retained-input fallback and geometry payload bounds for the 40 ridges.
 
 ## Evidence and source boundary
 
