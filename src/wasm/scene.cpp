@@ -2,7 +2,7 @@
 #include "rgba_pixels.h"
 #include "scene_svg.h"
 #include "svg_pixels.h"
-#include "vector_painter.h"
+#include "vector_painter.js.h"
 
 #include <algorithm>
 #include <array>
@@ -167,44 +167,38 @@ bool svg_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   return true;
 }
 
+// The scene shell uses the exact operation table compiled into this reactor.
+bool vector_api(JSContext *cx, unsigned argc, JS::Value *vp) {
+  auto args = JS::CallArgsFromVp(argc, vp);
+  JS::RootedObject names(cx, JS::NewArrayObject(cx, vector_ops().size()));
+  if (!names) return false;
+  unsigned index = 0;
+  for (const auto &spec : vector_ops()) {
+    JS::RootedString name(cx, JS_NewStringCopyN(cx, spec.name.data(), spec.name.size()));
+    if (!name || !JS_SetElement(cx, names, index++, name)) return false;
+  }
+  if (!JS_DefineProperty(cx, names, "limit", freej_vector::operation_limit, JSPROP_READONLY)) return false;
+  args.rval().setObject(*names);
+  return true;
+}
+
 bool commands(JSContext *cx, JS::HandleValue input, VectorPainter &painter) {
-  JS::RootedObject rows(cx);
+  JS::RootedObject rows(cx), array(cx);
   uint32_t length;
-  if (!list(cx, input, &rows, length) || length > 65536) return false;
+  if (!list(cx, input, &rows, length) || length > freej_vector::operation_limit) return false;
   JS::RootedValue row(cx), value(cx);
-  JS::RootedObject array(cx);
   for (uint32_t i = 0; i < length; ++i) {
     uint32_t count;
-    if (!JS_GetElement(cx, rows, i, &row) || !list(cx, row, &array, count) ||
-        count < 1 || count > 7 || !JS_GetElement(cx, array, 0, &value))
-      return false;
-    const auto name = string(cx, value);
-    const auto ops = vector_ops();
-    const auto spec = std::find_if(ops.begin(), ops.end(), [&](const auto &op) { return op.name == name; });
-    if (spec == ops.end()) return false;
+    if (!freej_vector_js::element(cx, rows, i, &row) || !list(cx, row, &array, count) ||
+        count < 1 || count > freej_vector::argument_limit + 1 ||
+        !freej_vector_js::element(cx, array, 0, &value)) return false;
+    const auto *spec = freej_vector::lookup(string(cx, value), count - 1);
+    if (!spec) return false;
     VectorCommand command{spec->op};
     command.count = count - 1;
-    for (uint32_t arg = 0; arg < command.count; ++arg) {
-      if (!JS_GetElement(cx, array, arg + 1, &value)) return false;
-      if (value.isNumber()) {
-        command.args[arg] = value.toNumber();
-        if (!std::isfinite(command.args[arg])) return false;
-      } else if (command.op == VectorOp::line_dash && arg == 0) {
-        JS::RootedObject pattern(cx);
-        uint32_t spans;
-        if (!list(cx, value, &pattern, spans) || spans > 32) return false;
-        for (uint32_t span = 0; span < spans; ++span) {
-          if (!JS_GetElement(cx, pattern, span, &value) || !value.isNumber() ||
-              !std::isfinite(value.toNumber()))
-            return false;
-          command.dashes.push_back(value.toNumber());
-        }
-      } else {
-        const auto style = vector_style_value(spec->op, string(cx, value));
-        if (!style) return false;
-        command.args[arg] = *style;
-      }
-    }
+    for (uint32_t arg = 0; arg < command.count; ++arg)
+      if (!freej_vector_js::element(cx, array, arg + 1, &value) ||
+          !freej_vector_js::argument(cx, command, arg, value)) return false;
     if (!painter.apply(command)) return false;
   }
   return painter.complete();
@@ -395,6 +389,7 @@ extern "C" int freej_init(uint32_t width, uint32_t height) {
   if (!scene->global) return 0;
   JSAutoRealm realm(cx, scene->global);
   return JS::InitRealmStandardClasses(cx) &&
+         JS_DefineFunction(cx, scene->global, "__freejVectorApi", vector_api, 0, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejVector", vector_node, 1, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejEffect", effect_node, 3, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejOver", over_node, 3, 0) &&

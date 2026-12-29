@@ -2,35 +2,11 @@
 
 #include "engine/vector_diagnostics.h"
 #include "geo_path_js.h"
+#include "vector_painter.js.h"
 #include <js/experimental/TypedData.h>
 #include <utility>
 
 namespace freej_vector_js {
-
-inline constexpr std::size_t operation_limit = 65536;
-
-inline bool read_value(JSContext *cx, JS::HandleValue value, VectorOp op, double &out) {
-  if (!value.isString()) return js_get_double(cx, value, out);
-  std::string name;
-  if (!js_get_string(cx, value, name)) return false;
-  const auto style = vector_style_value(op, name);
-  if (!style) JS_ERROR("unknown vector style");
-  out = *style;
-  return true;
-}
-
-inline bool read_dash(JSContext *cx, JS::HandleValue value, std::vector<double> &out) {
-  uint32_t count;
-  if (!freej_path_js::array_length(cx, value, count)) return false;
-  if (count > 32) JS_ERROR("dash pattern exceeds 32 entries");
-  JS::RootedObject array(cx, &value.toObject());
-  JS::RootedValue item(cx);
-  out.resize(count);
-  for (uint32_t i = 0; i < count; ++i) {
-    if (!freej_path_js::dense_element(cx, array, i, &item) || !js_get_double(cx, item, out[i])) return false;
-  }
-  return true;
-}
 
 // Decode before preparing a surface. Only a whole-canvas clear can discard
 // the previous pixels. The host owns the painter and publishes on success.
@@ -46,11 +22,8 @@ bool execute(JSContext *cx, VectorOp op, const JS::HandleValueArray &args, Targe
   VectorCommand command{op};
   if (args.length() > command.args.size()) return false;
   command.count = args.length();
-  for (unsigned i = 0; i < command.count; ++i) {
-    if (op == VectorOp::line_dash && i == 0) {
-      if (!read_dash(cx, args[i], command.dashes)) return false;
-    } else if (!read_value(cx, args[i], op, command.args[i])) return false;
-  }
+  for (unsigned i = 0; i < command.count; ++i)
+    if (!argument(cx, command, i, args[i])) return false;
   if (legacy_color && (command.count == 1 || command.count == 2)) {
     const auto grey = command.args[0];
     command.args = {grey, grey, grey, command.count == 1 ? 255.0 : command.args[1]};

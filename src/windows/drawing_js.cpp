@@ -53,7 +53,7 @@ struct DrawScope {
   ~DrawScope() { drawing.active = false; }
 
   bool prepare(bool clear_first) {
-    if (++operations > freej_vector_js::operation_limit) return false;
+    if (++operations > freej_vector::operation_limit) return false;
     if (!painter) {
       scratch = drawing.prepare(clear_first);
       painter.emplace(scratch.get(), drawing.paint().context());
