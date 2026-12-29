@@ -115,3 +115,174 @@ tiles and history had measured GPU draws; the other forced workloads performed
 CPU composition, including all 4K cases. Vulkan stress payload/RSS medians were
 stable, while CPU/auto showed small resident growth requiring investigation
 before qualification. Physical x86_64/ARM64 benefit remains unknown.
+
+## Plan B native acceptance lane
+
+This is a future runbook requiring explicit authorization for the named native
+host, display, test inputs, collection tools and any remote session. Publishing
+the procedure does not authorize collection. The current correctness work
+neither runs this lane nor changes any requirement above. The shipped automatic
+qualification table remains empty. A passing proposed report still needs
+independent review; it cannot change runtime eligibility by itself.
+
+Windows-lite currently has no native GPU backend. Its expected
+`compiled=none`, `used=cpu`, `draw=unverified` result stops the accelerated lane.
+Keep that valid CPU/fallback result visible. An ICD override or shipped shader
+asset cannot enable a compiled-out application. A separately reviewed native
+application integration, actual SDL draws and a completion collector are
+prerequisites. The earlier 7 × 5 direct Vulkan shader readbacks prove none of
+those conditions and provide no performance baseline.
+
+### Freeze the native run before measuring
+
+1. Obtain the explicit host/test authorization and an already prepared native
+   build. Identify the installed executable by its full path, SHA-256, producer
+   commit and build receipt, architecture and profile. Save the SDK/compiler,
+   engine, bundled and DLL effect identities and installed provenance. A source
+   checkout SHA alone does not identify the installed executable. Unknown
+   installed revision, provider or private input blocks a comparison claim.
+2. Record Windows version/build, physical display and actual refresh, drawable
+   dimensions, desktop scaling, present mode/VSync, power source and power mode.
+   Record the adapter class, stable adapter identity, backend, device name and
+   driver name/version. Bind probe, attached device, drawing and completion
+   observations to that same identity; reject software, unknown or mixed
+   adapters/drivers. Run exclusively, without a concurrent build or benchmark.
+3. Keep private captures, archive, generated shows, luma maps and all evidence
+   outside Git. Pin every script/media byte and the intended baseline/candidate
+   executable pair independently before collection. Each variant keeps its
+   own fixed executable identity across repetitions. Use matching full-quality
+   geometry, resolution, source dimensions, effects, glow passes, opacity,
+   alpha convention, layer order, input hashes and animation clock. Reduced
+   Play and the separately adapted Linux control are different cohorts.
+4. Verify the installed native suite, help, script output, off/auto/unsupported
+   selection and orderly cancellation first. Clear software-only overrides
+   `VK_DRIVER_FILES`, `VK_ICD_FILENAMES` and `FREEJ_GPU_TEST_ICD` only in the
+   authorized child environment. Require hardware-only adapter selection and
+   an actual draw receipt. Preserve failures and driver validation availability.
+   Do not add a driver, device, budget exception or dependency to make a run pass.
+
+The operator may use the Windows guide's registry lookup to resolve `$freej`.
+The following is identity preflight only, after authorization, in PowerShell
+with an operator-supplied new result directory. It does not collect timings:
+
+```powershell
+$result = 'C:\Evidence\new-plan-b-run'
+New-Item -ItemType Directory -Path $result -ErrorAction Stop
+Get-FileHash -Algorithm SHA256 -LiteralPath $freej |
+    Format-List | Out-File "$result\installed-executable.txt"
+& $freej --help > "$result\help.txt"
+if ($LASTEXITCODE -ne 0) { throw 'Installed help failed' }
+& $freej --gpu-info > "$result\gpu.stdout" 2> "$result\gpu.stderr"
+if ($LASTEXITCODE -ne 0) { throw 'Installed GPU preflight failed' }
+```
+
+Manually reconcile those receipts with installed provenance and the physical
+display/device record. A successful command is insufficient when it reports
+CPU fallback or an unverified draw. This runbook introduces no fictional
+Plan B benchmark switch. The current CLI's buffered CPU observations alone
+cannot supply per-frame GPU completion, driver memory or physical scanout.
+Missing collection capability leaves that lane unavailable until separately
+implemented and reviewed.
+
+### Keep the experiment lanes distinct
+
+| Lane | Required comparison and retained evidence |
+|---|---|
+| Existing native qualification | Run the unchanged moving multilayer, single-layer control, size, mixed-effect, recovery and two-output gates above. The Plan B show does not replace them. |
+| Matched CPU changes | Pair the exact earlier and candidate native builds at the same full-quality inputs and pacing policy. Isolate deadline versus explicit legacy pacing, ordinary versus eligible still handling, and eager versus clear-first drawing where separately reviewed controls exist. Current Windows still archives remain unaudited; do not label them cached. |
+| Presentation only | Retain CPU raster/filter/composition work, count the completed-canvas upload and actual presents. This is not device composition or vector acceleration. |
+| Composition / vectors / effects | Admit each separately only when implemented, whole-frame supported, bounded, and exact recovery is available before GPU recording. Preserve retained inputs/tape for CPU fallback without rerunning JS or stateful effects. Current Plan B designs remain proposed. |
+| Combined | Use the same quality, inputs, clock and physical device as the individual lanes. Include all uploads, temporary targets, source generations, synchronization and fallback reasons. No attribution from unrelated machines. |
+| Pixel validation | Compare separately at matched native sample times against independently retained CPU frames. Preserve all 300/600 frame indices, cue sheets, native absolute differences, maximum/mean channel errors, counts and worst coordinates. No validation download belongs in display measurements. |
+| Paced display / uncapped throughput / completion | Separate cohorts. Service time excludes intentional wait; release-to-return and release-to-completion include debt. Completion uses a real resource drain without readback. A present return cannot stand for completion or scanout. |
+
+CPU and offline parity remain exact. A future vector-only comparison may allow
+at most one 8-bit channel step on a one-pixel antialias boundary mask computed
+independently from CPU geometry before the candidate comparison. Retain the
+mask and its hash. This allowance never covers interiors, alpha convention,
+filters, edge displacement, placement, opacity, border rows, layer order or
+clock/choreography differences. Record all changed coordinates/channels and
+reject any difference outside that predeclared limit. No such tolerance is
+used to excuse a current CPU mismatch.
+
+For every measurement run require at least **60 completed warmup frames and
+600 measured frames**, with **three alternating repetitions**. Use the existing
+off/Vulkan/auto order for its collector, retain the actual order and pair both
+sides of each repetition. A separate baseline/candidate CPU experiment likewise
+alternates its pair and declares that order before collection. Match the clock,
+cadence, input/provider hashes, warmup and complete sample inventory. Reset
+warmup debt before measurement. Reject dropped, duplicated or missing records,
+partial warmup, clock mixing and noisy cohorts; never discard slow samples.
+
+Require per-measured-frame IDs and correlated CPU preparation/submit, completion,
+sync, upload/download, draw, present and fallback counters. Measured GPU frames
+must equal `samples * repetitions`; draws and presents must each cover at least
+that many measured frames, with **zero CPU fallback frames**. Warmup activity
+cannot satisfy measured counters. Require zero display downloads and stable
+host RSS and device payload across matching phases after warmup. A high-water
+RSS number alone is not stability evidence. Count driver memory separately when
+available; retain it as unknown otherwise. Required missing counters or unknown
+memory stability reject a benefit/eligibility claim.
+
+### Report admission and exact boundaries
+
+Retain raw samples and hashes, installed/source/build/provider identities,
+device/display/power receipts, per-frame counter coverage, pixel/recovery
+results, memory series, order and all failures. Report p50/p95/p99 using the
+existing nearest-rank method, median and range across repetitions, CPU service,
+release-to-return/completion, missed deadlines and whole-show results separately.
+These are future required measurements; none are supplied by the local
+correctness matrix.
+
+| Requirement | Accept a complete matched report only when |
+|---|---|
+| Physical provenance | Exact installed revision/build and input/provider pair; physical display refresh/power known; probe, attachment, measured draw and completion device/backend/driver match; no software/unknown/mixed device |
+| Inventory | At least 60 warmup, 600 measured frames per run, three alternating repetitions; no missing/dropped records or partial warmup; same quality and clock |
+| Correctness and recovery | Full native pixel and independent-baseline gates pass; bounded whole-frame fallback/recovery passes; no JS/effect reevaluation |
+| GPU work | Actual draws, presents and completion receipts cover measured frames; zero measured fallback and zero display downloads; no missing required counters |
+| Memory and deadlines | Stable memory evidence; candidate completion misses do not exceed baseline misses; unknown/noisy observations reject admission |
+| Benefit | Moving multilayer median CPU reduction at least **15% OR** p95 completion reduction at least **10%** |
+| Control | Single-layer p95 completion regression at most **5%** |
+
+Boundaries are inclusive. With positive integer synthetic reference values of
+100, CPU 85 passes the 15% boundary, completion 90 passes the 10% boundary,
+and control 105 passes the 5% boundary. CPU 86 and completion 91 together fail;
+control 106 fails even if the moving workload improves. An unchanged miss count
+passes; one extra miss fails. Test these only as protocol fixtures on a
+correctness host, never as measured hardware. Also reject software/unknown or
+mixed devices, unknown revision/refresh/power, missing counters, zero draws,
+fallback, short/partial warmup, 599 samples, two repetitions, unmatched inputs
+or clocks, failed pixels/recovery, unstable memory and noisy data. Passing a
+synthetic protocol fixture establishes no hardware result or runtime class.
+
+### Whole-show check and next experiment
+
+Time each complete unmodified ten-second show separately from the warmed
+qualification cohorts. At 1920 × 1200, retain exactly 300 steps at 30 Hz and
+600 at 60 Hz, including all original geometry and glow passes, the 27/37-pixel
+terminal margins, sample-indexed choreography and independent native pixel
+checkpoints. Record setup separately and measure first release through final
+completion/presentation with the actual clock and missed deadlines disclosed.
+Use the Windows guide's initial 9.9–10.5-second simple-cadence window only for
+that declared sanity check; it does not prove smooth full-quality playback.
+Choose any full-show tolerance before collection and retain the actual result.
+A 300-frame ten-second show at 30 Hz is not a 600-frame qualification run.
+Do not extend or simplify its choreography to fill a benchmark quota.
+
+Check 720p and 1080p at 60/120 Hz as separate target cohorts. Retain 1440p/4K
+unfiltered controls separately: filter dimensions above 2048 are unsupported,
+not an excuse to resize the full-filter show. Sustained 60 Hz at 1920 × 1200,
+p95 near 16.67 ms and accurate ten-second choreography remain **unverified
+targets** until matching physical evidence exists. No automatic class is added
+by this runbook.
+
+Remaining work includes full Cairo path/gradient rasterization, straight-alpha
+conversion, frame publication copies, CPU composition/presentation, queue and
+completion accounting, source upload traffic and the conservative device/CPU
+recovery budgets. Fewer copies do not identify their elapsed costs. The next
+discriminating experiment, after explicit authorization and installed native
+CPU verification, is a matched full-quality CPU baseline/candidate run with
+deadline versus legacy isolated first. Preserve native pixels and measure the
+remaining work budget, actual completion and whole-show duration. Only after
+those costs and a real SDL integration are established should present-only,
+composition and vector device lanes be considered separately.

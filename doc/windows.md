@@ -463,3 +463,72 @@ export, and compare every native byte. Keep preview/contact sheets as visual
 navigation and the Linux control independent. A saved copy or allocation is an
 operation-count result; it establishes no frame-rate, completion-time or
 acceleration benefit.
+
+## Plan B future native handoff
+
+Native full-quality Plan B playback remains unverified. Any new host session,
+desktop capture or timing run requires explicit authorization for that host,
+inputs and collection tools. This guide grants no remote access or hardware
+test permission. Keep the existing Windows profile, packaging and automatic
+GPU eligibility unchanged. `windows-lite` still reports a compiled-out GPU
+backend; CPU fallback is valid behavior, not an accelerated result.
+
+Before a future authorized run, bind the installed `freej.exe` path and SHA-256
+to its producer commit/build receipt, architecture, profile, engine and actual
+built-in/DLL providers. A nearby checkout is not an installed revision receipt.
+Run the installed native tests, direct PowerShell help, script output,
+off/auto/unsupported-driver and cancellation checks first. Preserve the existing
+Setup/ZIP and desktop-scale matrix above. Record Windows build, physical display
+refresh, drawable size and scaling, power source/mode, VSync/present mode,
+adapter class/identity and exact backend/driver. Unknown provenance blocks a
+comparison claim.
+
+Use the complete native method and Plan B acceptance lane at
+`share\doc\freej\skills\freej\guide\gpu-benchmarks.md` inside the ZIP or
+installed application tree. It is beside the packaged skill's `windows.md`.
+Setup also copies it to
+`%USERPROFILE%\.agents\skills\freej\guide\gpu-benchmarks.md`; the portable
+ZIP alone does not install that per-user copy. The Windows reference at
+`share\doc\freej\windows.md` does not imply an adjacent benchmark guide;
+use the packaged skill-guide path above. These paths describe packaging, not
+an installed Windows validation performed by this report.
+That method remains the authority for the existing moving
+multilayer, single-layer control, resolution, mixed effects, recovery and
+two-output gates. The following checklist is self-contained for this handoff:
+
+| Lane | Required before interpreting a result |
+|---|---|
+| CPU baseline/candidate | Same native input/script/media/provider hashes, full geometry, gradients/glows, dimensions, opacity and clock; fixed declared binary pair; isolate deadline/legacy and drawing controls; no reduced Play substitution |
+| Device experiment | Separately reviewed native integration; physical hardware-only selection; matching probe/attached/draw/completion identity; actual measured GPU draws/presents; current shader assets and small direct Vulkan checks cannot supply this |
+| Repetitions | At least 60 completed warmup and 600 measured frames per run, three alternating matched repetitions; preserve order and every sample; reset warmup debt |
+| Evidence | Native independent pixel baseline, full frame indices/cues/differences, recovery, memory series, CPU/submit/completion/transfer counters and fallback reasons; missing required counters remain unavailable |
+| Required outcome | Stable memory, zero display downloads, zero measured GPU fallback, no extra completion misses; at least 15% median moving-workload CPU reduction OR 10% p95 completion reduction; single-layer p95 completion regression at most 5%, exact boundaries included |
+| Separate lanes | Pixel readback versus display, paced versus uncapped, CPU submit versus actual completion; no present-only result labeled vector/composition acceleration |
+
+Reject software, unknown or mixed devices/drivers, unknown installed revision,
+refresh or power, changed inputs/quality/clock, partial warmup, fewer than
+600 measured frames, fewer than three repetitions, missing/dropped records,
+missing counters, fallback, failed native pixels/recovery, noisy results,
+unstable memory, extra misses or threshold failures. Synthetic fixtures may
+exercise these rejection rules but provide no physical performance evidence.
+Keep validation readbacks out of display measurements. Preserve every failed
+or unavailable lane alongside passing CPU checks. No report promotes a hardware
+class without independent review and separately authorized implementation.
+
+Time the original ten-second show independently: 1920 × 1200, 300 steps at
+30 Hz and 600 at 60 Hz, the same native cue times and exactly 27 top/37 bottom
+terminal rows. Preserve every JS step and measure setup, completion and actual
+whole-show duration without changing the script to fit a benchmark quota.
+The simple 9.9–10.5-second cadence sanity check above is distinct from full-show
+acceptance. Test 720p/1080p 60/120-Hz targets separately; high-resolution
+unfiltered controls cannot replace an unsupported >2048 filter input.
+Sustained 60 Hz, p95 near 16.67 ms and accurate ten-second full-quality playback
+remain unverified targets until this physical evidence exists.
+
+The next authorized experiment should pair native CPU builds and isolate
+deadline versus legacy pacing before adding any device path. Cairo raster,
+gradients, full straight-alpha conversion, publication copies, mixer/present,
+queue/completion work and resource budgets remain possible costs to measure.
+The Linux audited still cache does not admit current Windows bundles. Retain
+their ordinary plugin execution and keep direct shader, SDL integration,
+display behavior and performance evidence separate.
