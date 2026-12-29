@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreeJ transition study</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101222; color: #f0e2d4; }
+  body { max-width: 42rem; margin: 0 auto; padding: 1.5rem 1rem 2rem; }
+  h1 { margin: 0 0 0.75rem; font-size: 2rem; line-height: 1.15; }
+  canvas { display: block; width: min(100%, 640px); height: auto; background: #261330; cursor: pointer; }
+  .controls { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 1rem 0 0.65rem; }
+  button { font: inherit; padding: 0.35em 0.65em; color: #f0e2d4; background: #292b40; border: 1px solid #6f6b85; border-radius: 0.25rem; }
+  #play { color: #1d2032; background: #a2e4d7; border-color: #a2e4d7; }
+  button:focus-visible { outline: 2px solid #fac870; outline-offset: 2px; }
+  #mode { color: #a2e4d7; font-weight: 650; }
+  #status { display: block; margin-top: 0.45rem; }
+</style>
+<main>
+  <h1>Sun to moon</h1>
+  <canvas id="output" width="320" height="192" aria-label="Sun and moon animation. Click to switch transition."></canvas>
+  <div class="controls">
+    <button id="play" type="button">Play / resume</button>
+    <button id="pause" type="button">Pause</button>
+    <button id="stop" type="button">Stop</button>
+    <button id="next" type="button">Next transition</button>
+  </div>
+  <output id="mode">Wipe from left</output>
+  <output id="status" role="status">Ready</output>
+</main>
+<script id="scene" type="application/freej+javascript" src="./transition.js"></script>
+<script type="module">
+  import { createFreejPlayer } from '../player.mjs'
+
+  const get = id => document.getElementById(id)
+  const status = get('status'), mode = get('mode'), canvas = get('output')
+  const names = ['Wipe from left', 'Wipe from right', 'Wipe from top', 'Wipe from bottom', 'Luma matte', 'Crossfade']
+  let selected = 0
+  const player = createFreejPlayer(canvas, get('scene'), {
+    renderer: new URLSearchParams(location.search).get('renderer') === 'webgl2' ? 'webgl2' : 'cpu',
+    onFrame() { status.value = 'Playing' },
+    onError: showError
+  })
+  function resetMode() { mode.value = names[selected = 0] }
+  function showError(error) {
+    resetMode()
+    status.value = error.message
+  }
+  function chooseNext(x, y) {
+    if (player.sendPointer({type: 'click', x, y}))
+      mode.value = names[selected = (selected + 1) % names.length]
+  }
+  get('play').onclick = () => {
+    status.value = 'Loading'
+    try { player.play() } catch (error) { showError(error) }
+  }
+  get('pause').onclick = () => { player.pause(); status.value = 'Paused' }
+  get('stop').onclick = () => {
+    player.stop()
+    status.value = 'Stopped'
+    resetMode()
+  }
+  get('next').onclick = () => chooseNext(canvas.width / 2, canvas.height / 2)
+  canvas.addEventListener('click', event => {
+    if (!event.detail) return
+    const bounds = canvas.getBoundingClientRect()
+    if (bounds.width && bounds.height)
+      chooseNext((event.clientX - bounds.left) * canvas.width / bounds.width,
+        (event.clientY - bounds.top) * canvas.height / bounds.height)
+  })
+  window.addEventListener('pagehide', () => player.stop(), {once: true})
+</script>

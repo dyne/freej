@@ -154,7 +154,7 @@ A supplied 2D context may already be bound. The player restores its drawing
 properties after each frame, and the canvas clip needs to cover the full frame.
 Scale the canvas with CSS to change its on-page size while keeping the scene's
 logical resolution. The optional frame counters report uploads, composition
-passes, `color_passes`, total draws, allocated texture bytes, peak texture storage, fallbacks,
+passes, `color_passes`, `transition_passes`, total draws, allocated texture bytes, peak texture storage, fallbacks,
 worker bitmap transfer and logical canvas presentation. Bitmap transfer byte
 counts remain unknown because the browser manages its internal copies.
 
@@ -227,6 +227,7 @@ that frame. The first playback frame has time 0. A layer covers
 | `frame.over(background, foreground, opacity = 1)` | A new layer with source-over alpha compositing. Opacity is in `[0, 1]`. |
 | `frame.blend(mode, source, destination, opacity = 255, clip)` | A new layer using one of the explicit LINEAR byte operations below. Opacity is an integer in `[0, 255]`. |
 | `frame.color(mode, layer, controls = {})` | A new layer using one of the native straight-RGBA8 color operations below. |
+| `frame.transition(mode, first, second, controls = {})` | A new layer transitioning from the first input to the second on the supplied scene timeline. |
 
 `frame.blend` accepts `add` (saturated addition), `subtract` (source minus
 destination, clamped to zero), `difference` (absolute difference), and
@@ -267,6 +268,35 @@ return frame.over(background, graded);
 Try the packaged <a href="./examples/color.html">color and key example</a>, or render
 the same scene from the package directory with
 `node examples/render-node.mjs examples/color.js color.rgba`.
+
+`frame.transition` accepts `native:crossfade`, `native:wipe-left`,
+`native:wipe-right`, `native:wipe-up`, `native:wipe-down` and
+`native:luma-matte`. The wipe names select the corresponding native coordinate
+test. The left and up variants admit pixels from coordinate zero as progress
+increases, and the right and down variants use the reversed coordinate.
+`native:luma-matte` requires a third layer in `controls.matte`. Its straight RGB
+determines when the second source appears. The matte alpha is ignored. Every
+input must be a layer of the current frame at the canvas extent.
+
+Set `controls.start` (default `0`) and `controls.duration` (default `1`) in
+seconds. The WASI host converts the supplied scene time, start and duration
+independently to signed 64-bit nanoseconds. It multiplies each nonnegative
+finite number by a billion and rounds to the nearest integer, with positive
+half ties rounded up. Values outside the signed range and durations that
+round to zero raise a scene error.
+
+Before or at start the result copies the first source. At or after the end
+it copies the second. Both copies preserve all four channels, including
+hidden RGB. Between endpoints, progress is
+`floor((clock - start) × 65536 / duration)` in integer nanoseconds. A
+zero progress value still copies the first source. Holds, repeats and
+backward seeks use their own supplied timestamps. Swapping the input
+layers reverses their roles.
+
+Try <a href="./examples/transition.html">Sun to moon</a> for playback and live
+transition selection. Add `?renderer=webgl2` to run the same scene with
+resident transition and color passes. To sample the indexed sequence from the
+package directory, run `node examples/render-node.mjs examples/transition.js --frames 120 30 > transition.rgba`.
 
 Layer handles are valid for their current frame. The same effect in the same
 call slot retains its state between frames. Controls left out of later frames

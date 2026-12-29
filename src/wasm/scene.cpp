@@ -39,12 +39,18 @@ namespace {
 constexpr uint32_t max_nodes = 16;
 constexpr uint32_t max_source_bytes = 2 * 1024 * 1024;
 // Private little-endian bridge. See website/live/frame-graph.mjs for the reader.
-constexpr uint32_t graph_version = 3, graph_color = 8;
+constexpr uint32_t graph_version = 4, graph_color = 8, graph_transition = 9;
 constexpr uint32_t graph_header_words = 5, graph_node_words = 9;
 const JSClass global_class = {"FreeJScene", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps};
 
 struct Clip {
   uint32_t left = 0, top = 0, right = 0, bottom = 0;
+};
+
+struct Transition {
+  freej_ops::Operation operation;
+  unsigned progress;
+  uint32_t matte;
 };
 
 struct Layer {
@@ -54,6 +60,7 @@ struct Layer {
   freej_ops::LinearBlend blend = freej_ops::LinearBlend::none;
   Clip clip;
   std::optional<std::array<int, 8>> color;
+  std::optional<Transition> transition;
   bool materialized = false;
 };
 
@@ -153,12 +160,29 @@ struct Scene {
   const std::vector<uint32_t> &materialize(uint32_t id) {
     auto &layer = layers[id - 1];
     if (!layer.materialized) {
-      const auto &foreground = materialize(layer.foreground);
       layer.pixels.resize(size);
-      if (layer.color) {
+      if (layer.transition) {
+        const auto [operation, progress, matte] = *layer.transition;
+        if (!progress || progress == freej_ops::transition_end) {
+          const auto &endpoint = materialize(progress ? layer.foreground : layer.background);
+          std::copy(endpoint.begin(), endpoint.end(), layer.pixels.begin());
+        } else {
+          const auto &first = materialize(layer.background);
+          const auto &second = materialize(layer.foreground);
+          const auto *mask = matte ? materialize(matte).data() : nullptr;
+          for (uint32_t y = 0; y < height; ++y)
+            for (uint32_t x = 0; x < width; ++x) {
+              const auto i = y * width + x;
+              layer.pixels[i] = freej_ops::transition_pixel(operation, progress, width, height, x, y,
+                                                           first[i], second[i], mask ? mask[i] : 0);
+            }
+        }
+      } else if (layer.color) {
+        const auto &foreground = materialize(layer.foreground);
         std::transform(foreground.begin(), foreground.end(), layer.pixels.begin(),
                        [&](uint32_t word) { return freej_ops::color_pixel(word, *layer.color); });
       } else {
+        const auto &foreground = materialize(layer.foreground);
         const auto &background = materialize(layer.background);
         std::copy(background.begin(), background.end(), layer.pixels.begin());
         if (layer.blend == freej_ops::LinearBlend::none) {
@@ -189,6 +213,7 @@ struct Scene {
       if ((reachable & (1u << (id - 1))) && !layer.materialized) {
         reachable |= 1u << (layer.foreground - 1);
         if (!layer.color) reachable |= 1u << (layer.background - 1);
+        if (layer.transition && layer.transition->matte) reachable |= 1u << (layer.transition->matte - 1);
       }
     }
 
@@ -199,7 +224,7 @@ struct Scene {
       if (!(reachable & (1u << index))) continue;
       order[count++] = index;
       const auto &layer = layers[index];
-      if (!layer.materialized && !layer.color && layer.blend == freej_ops::LinearBlend::none)
+      if (!layer.materialized && !layer.color && !layer.transition && layer.blend == freej_ops::LinearBlend::none)
         for (uint32_t a = 0; a < 256; ++a)
           alpha[index][a] = freej_ops::opacity_alpha(a << 24, layer.opacity);
     }
@@ -221,7 +246,11 @@ struct Scene {
             continue;
           }
           auto background = value[layer.background - 1];
-          if (layer.blend == freej_ops::LinearBlend::none) {
+          if (layer.transition) {
+            const auto [operation, progress, matte] = *layer.transition;
+            background = freej_ops::transition_pixel(operation, progress, width, height, x, y,
+                                                    background, foreground, matte ? value[matte - 1] : 0);
+          } else if (layer.blend == freej_ops::LinearBlend::none) {
             const auto adjusted = (foreground & 0x00ffffff) | alpha[index][foreground >> 24];
             freej_pixels::straight_over(background, adjusted);
           } else if (x >= layer.clip.left && x < layer.clip.right &&
@@ -255,6 +284,7 @@ struct Scene {
     auto &layer = layers[nodes++];
     layer.background = layer.foreground = 0;
     layer.color.reset();
+    layer.transition.reset();
     layer.materialized = true;
     layer.pixels.resize(size);
     return &layer.pixels;
@@ -270,6 +300,7 @@ struct Scene {
     layer.blend = blend;
     layer.clip = clip;
     layer.color.reset();
+    layer.transition.reset();
     layer.materialized = false;
     if (!recording) materialize(nodes);
     return true;
@@ -281,6 +312,20 @@ struct Scene {
     layer.background = 0;
     layer.foreground = source;
     layer.color = uniform;
+    layer.transition.reset();
+    layer.materialized = false;
+    if (!recording) materialize(nodes);
+    return true;
+  }
+
+  bool transition(freej_ops::Operation operation, unsigned progress,
+                  uint32_t first, uint32_t second, uint32_t matte) {
+    if (nodes == max_nodes) return false;
+    auto &layer = layers[nodes++];
+    layer.background = first;
+    layer.foreground = second;
+    layer.color.reset();
+    layer.transition = Transition{operation, progress, matte};
     layer.materialized = false;
     if (!recording) materialize(nodes);
     return true;
@@ -300,6 +345,14 @@ struct Scene {
         record[0] = graph_color;
         record[1] = layer.foreground;
         std::copy_n(layer.color->begin(), 7, record + 2);
+      } else if (!layer.materialized && layer.transition) {
+        const auto [operation, progress, matte] = *layer.transition;
+        record[0] = graph_transition;
+        record[1] = layer.background;
+        record[2] = layer.foreground;
+        record[3] = matte;
+        record[4] = unsigned(operation) - unsigned(freej_ops::Operation::crossfade);
+        record[5] = progress;
       } else if (!layer.materialized) {
         record[1] = layer.background;
         record[2] = layer.foreground;
@@ -670,6 +723,39 @@ bool color_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   return true;
 }
 
+bool transition_node(JSContext *cx, unsigned argc, JS::Value *vp) {
+  using freej_ops::Operation;
+  const auto args = JS::CallArgsFromVp(argc, vp);
+  if (!scene->active || argc != 6)
+    return scene->fail("transition needs a native operation, input layers and controls");
+  const auto name = string(cx, args[0]);
+  const auto operation = freej_ops::native_operation(name);
+  if (operation < Operation::crossfade || operation > Operation::luma_matte ||
+      name.size() != JS_GetStringLength(args[0].toString()))
+    return scene->fail("unsupported native transition operation");
+  const bool has_matte = !args[3].isUndefined();
+  if (!freej_ops::permits(freej_ops::version, operation, 2 + has_matte))
+    return scene->fail("native transition received the wrong number of input layers");
+  // Every valid frame layer has the same packed extent, including SVGs and
+  // plugin results. Check all bindings, even when a clamped endpoint is used.
+  const auto first = scene->layer_id(args[1]), second = scene->layer_id(args[2]);
+  const auto matte = has_matte ? scene->layer_id(args[3]) : 0;
+  if (!first || !second || (has_matte && !matte))
+    return scene->fail("invalid native transition layer");
+  std::int64_t clock, start, duration;
+  unsigned progress;
+  if (!args[4].isNumber() || !args[5].isNumber() ||
+      !freej_ops::transition_nanoseconds(scene->time, clock) ||
+      !freej_ops::transition_nanoseconds(args[4].toNumber(), start) ||
+      !freej_ops::transition_nanoseconds(args[5].toNumber(), duration) ||
+      !freej_ops::transition_progress(clock, start, duration, progress))
+    return scene->fail("invalid native transition clock");
+  if (!scene->transition(operation, progress, first, second, matte))
+    return scene->fail("too many layers and effects in a frame");
+  args.rval().setInt32(scene->nodes);
+  return true;
+}
+
 void json_string(std::string &out, const char *text) {
   out += '"';
   for (const auto *p = reinterpret_cast<const unsigned char *>(text ? text : ""); *p; ++p) {
@@ -715,6 +801,7 @@ extern "C" int freej_init(uint32_t width, uint32_t height) {
          JS_DefineFunction(cx, scene->global, "__freejOver", over_node, 3, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejBlend", blend_node, 5, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejColor", color_node, 3, 0) &&
+         JS_DefineFunction(cx, scene->global, "__freejTransition", transition_node, 6, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgCreate", svg_create, 1, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgAccess", svg_access, 3, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgNode", svg_node, 1, 0);

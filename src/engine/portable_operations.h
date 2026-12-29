@@ -182,6 +182,19 @@ inline std::uint32_t color_pixel(std::uint32_t word, const std::array<int, 8> &u
   return (std::uint32_t(alpha) << 24) | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
 }
 
+inline constexpr unsigned transition_end = 65536;
+
+// Browser timeline values are binary64 seconds. Round each absolute time or
+// duration to the nearest signed nanosecond, with positive half ties upward.
+// The exclusive upper bound is exactly representable in binary64.
+inline bool transition_nanoseconds(double seconds, std::int64_t &tick) {
+  if (!(seconds >= 0)) return false;
+  const double rounded = std::round(seconds * 1e9);
+  if (!(rounded < 0x1p63)) return false;
+  tick = std::int64_t(rounded);
+  return true;
+}
+
 inline constexpr bool transition_progress(std::int64_t clock, std::int64_t start, std::int64_t duration,
                                           unsigned &progress) {
   if (clock < 0 || start < 0 || duration <= 0) return false;
@@ -190,7 +203,7 @@ inline constexpr bool transition_progress(std::int64_t clock, std::int64_t start
   auto remainder = std::uint64_t(clock - start);
   const auto denominator = std::uint64_t(duration);
   if (remainder >= denominator) {
-    progress = 65536;
+    progress = transition_end;
     return true;
   }
   // Avoid multiplying a signed 64-bit time interval by 65536.
@@ -203,6 +216,33 @@ inline constexpr bool transition_progress(std::int64_t clock, std::int64_t start
     }
   }
   return true;
+}
+
+// Straight native ARGB words. The extents and progress have been validated by
+// the caller, including the presence of the matte for luma_matte.
+inline constexpr std::uint32_t transition_pixel(Operation operation, unsigned progress,
+                                                unsigned width, unsigned height, unsigned x, unsigned y,
+                                                std::uint32_t first, std::uint32_t second, std::uint32_t matte) {
+  if (!progress) return first;
+  if (progress == transition_end) return second;
+  if (operation == Operation::crossfade) {
+    std::uint32_t result = 0;
+    for (unsigned shift : {0, 8, 16, 24}) {
+      const auto a = (first >> shift) & 255, b = (second >> shift) & 255;
+      result |= ((a * (transition_end - progress) + b * progress + transition_end / 2) >> 16) << shift;
+    }
+    return result;
+  }
+  if (operation == Operation::luma_matte) {
+    const auto luma = (77 * ((matte >> 16) & 255) + 150 * ((matte >> 8) & 255) + 29 * (matte & 255) + 128) >> 8;
+    return luma * 256 <= progress ? second : first;
+  }
+  const bool horizontal = operation == Operation::wipe_left || operation == Operation::wipe_right;
+  const auto extent = horizontal ? width : height;
+  auto coordinate = horizontal ? x : y;
+  if (operation == Operation::wipe_right || operation == Operation::wipe_down)
+    coordinate = extent - 1 - coordinate;
+  return coordinate * transition_end < progress * extent ? second : first;
 }
 
 inline constexpr bool spatial_phase(std::int64_t clock, unsigned &phase) {

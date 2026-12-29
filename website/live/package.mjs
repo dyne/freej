@@ -71,7 +71,7 @@ function scene(frame, seconds) {
     return output;
 }
 `)
-for (const name of ['scene.js', 'retained-svg.js', 'liquid-emblem.js', 'color.js']) await stamp('examples/' + name)
+for (const name of ['scene.js', 'retained-svg.js', 'liquid-emblem.js', 'color.js', 'transition.js']) await stamp('examples/' + name)
 
 async function versionExample(name, references) {
   const file = 'examples/' + name
@@ -94,6 +94,10 @@ await versionExample('controls.html', { '../player.mjs': playerURL })
 await versionExample('color.html', {
   '../player.mjs': playerURL,
   './color.js': assetURL('examples/color.js', './color.js')
+})
+await versionExample('transition.html', {
+  '../player.mjs': playerURL,
+  './transition.js': assetURL('examples/transition.js', './transition.js')
 })
 await versionExample('svg.html', {
   '../player.mjs': playerURL,

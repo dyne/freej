@@ -21,7 +21,8 @@ export async function exerciseRecovery(playerURL, install) {
       const keyed = frame.color("native:chroma-key", mark, {
         key: [0.35, 0.85, 0.45], threshold: 0.05, softness: 0.1
       });
-      return frame.over(frame.over(bright, keyed, 0.499999999), keyed, 0.75);
+      const moving = frame.transition("native:crossfade", bright, keyed, {duration: 2});
+      return frame.over(base, frame.over(moving, keyed, 0.75));
     }
   `
   const context = new OffscreenCanvas(8, 8).getContext('2d')

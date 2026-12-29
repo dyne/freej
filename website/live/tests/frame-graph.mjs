@@ -239,6 +239,86 @@ function scene(frame, time) {
   } finally { runtime.close() }
 })
 
+test('native transitions preserve layer reuse and integer progress in recorded and recovered graphs', async () => {
+  const runtime = await open(`
+let calls = 0;
+const clocks = [100e-9, 101e-9, 109e-9, 116e-9, 117e-9, 118e-9, 109e-9, 109e-9];
+function scene(frame, time) {
+  if (time !== clocks[calls++]) throw Error("duplicate or misordered evaluation");
+  const a = frame.vector(g => g.clear(0x224466ff));
+  const b = frame.vector(g => g.clear(0xcc6600ff));
+  const keyed = frame.color("native:chroma-key", a, {threshold: 1});
+  const options = {start: 101e-9, duration: 16e-9, matte: b};
+  const result = frame.transition("native:luma-matte", keyed, b, options);
+  const alias = frame.transition("native:crossfade", result, result, {start: 101e-9, duration: 16e-9});
+  return frame.over(alias, keyed);
+}
+`)
+  try {
+    const next = frameGraph.get(runtime)
+    for (const [ns, progress, pixel] of [[100, 0, [34, 68, 102, 0]], [101, 0, [34, 68, 102, 0]],
+      [109, 32768, [204, 102, 0, 255]], [116, 61440, [204, 102, 0, 255]], [117, 65536, [204, 102, 0, 255]],
+      [118, 65536, [204, 102, 0, 255]], [109, 32768, [204, 102, 0, 255]], [109, 32768, [204, 102, 0, 255]]]) {
+      const recover = next(ns / 1e9, [], (graph, bgra, rgba) => {
+        assert.deepEqual(graph.nodes.slice(3, 5), [
+          { kind: 'transition', first: 3, second: 2, matte: 2, mode: 5, progress },
+          { kind: 'transition', first: 4, second: 4, matte: 0, mode: 0, progress }
+        ])
+        assert.equal(graph.nodes[2].kind, 'color')
+        assert.throws(() => bgra(4), /CPU source/)
+        assert.deepEqual(firstPixel(rgba()), pixel)
+      })
+      assert.deepEqual(firstPixel(recover()), pixel)
+      assert.throws(recover, /no longer current/)
+    }
+  } finally { runtime.close() }
+})
+
+test('transition bridge rejects malformed source and matte bindings before consumption', async t => {
+  const instantiate = WebAssembly.instantiate
+  let malformed
+  t.mock.method(WebAssembly, 'instantiate', async (...args) => {
+    const { exports } = await instantiate(...args)
+    return { exports: { ...exports, freej_frame_graph(...input) {
+      const offset = exports.freej_frame_graph(...input)
+      if (malformed && offset) {
+        const [word, value] = malformed
+        new DataView(exports.memory.buffer).setUint32(offset + word * 4, value, true)
+      }
+      return offset
+    } } }
+  })
+  const runtime = await open(`
+function scene(frame, time) {
+  const a = frame.vector(g => g.clear(0x224466ff));
+  const b = frame.vector(g => g.clear(0xcc8800ff));
+  const m = frame.vector(g => g.clear(0x808080ff));
+  if (time === 3) return frame.transition("native:luma-matte", a, b);
+  if (time === 4) return frame.transition("native:crossfade", a, b);
+  return frame.transition("native:luma-matte", a, b, {matte: m});
+}
+`)
+  const next = frameGraph.get(runtime)
+  let published = 0
+  const publish = () => { published++ }
+  try {
+    // The fourth node begins at word 32. Change the private bytes directly,
+    // including corruption that would otherwise read from a different extent.
+    for (const corruption of [[0, 3], [33, 0], [33, 4], [34, 5], [35, 0], [35, 4],
+      [36, 6], [37, 65537], [38, 1], [39, 1], [40, 1], [25, 4]]) {
+      malformed = corruption
+      assert.throws(() => next(0, [], publish), /Invalid WASI frame graph descriptor/)
+    }
+    malformed = [35, 1]
+    assert.throws(() => next(4, [], publish), /Invalid WASI frame graph descriptor/)
+    malformed = undefined
+    assert.throws(() => next(3, [], publish), /wrong number of input layers/)
+    assert.equal(published, 0)
+    next(0, [], publish)
+    assert.equal(published, 1)
+  } finally { runtime.close() }
+})
+
 test('built-in blends reject unsupported modes and controls synchronously before publication', async () => {
   const runtime = await open(`
 let incorrectlyReturned = false;

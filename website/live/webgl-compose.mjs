@@ -85,6 +85,49 @@ void main() {
   pixel = uvec4(value.bgra);
 }`
 
+const transitionFragment = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D firstTexture;
+uniform usampler2D secondTexture;
+uniform usampler2D matteTexture;
+uniform ivec4 modeProgressExtent;
+layout(location = 0) out uvec4 pixel;
+
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  int mode = modeProgressExtent.x;
+  uint p = uint(modeProgressExtent.y);
+  if (p == 0u) {
+    pixel = texelFetch(firstTexture, at, 0);
+    return;
+  }
+  if (p == 65536u) {
+    pixel = texelFetch(secondTexture, at, 0);
+    return;
+  }
+  if (mode == 0) {
+    uvec4 a = texelFetch(firstTexture, at, 0);
+    uvec4 b = texelFetch(secondTexture, at, 0);
+    pixel = (a * (65536u - p) + b * p + 32768u) >> 16u;
+    return;
+  }
+  bool chooseSecond;
+  if (mode == 5) {
+    uvec3 rgb = texelFetch(matteTexture, at, 0).bgr;
+    uint luma = (77u * rgb.r + 150u * rgb.g + 29u * rgb.b + 128u) >> 8u;
+    chooseSecond = luma * 256u <= p;
+  } else {
+    bool horizontal = mode < 3;
+    int extent = horizontal ? modeProgressExtent.z : modeProgressExtent.w;
+    int coordinate = horizontal ? at.x : at.y;
+    if (mode == 2 || mode == 4) coordinate = extent - 1 - coordinate;
+    chooseSecond = uint(coordinate) * 65536u < p * uint(extent);
+  }
+  pixel = chooseSecond ? texelFetch(secondTexture, at, 0) : texelFetch(firstTexture, at, 0);
+}`
+
 // Logical texture bytes. The browser owns its drawing buffer, bitmap and
 // opaque copies, which are outside this pool.
 export const compositionBudget = 32 * 1024 * 1024
@@ -132,6 +175,8 @@ export function requireUniform(gl, program, name) {
 function inputs(node) {
   if (node.kind === 'source') return []
   if (node.kind === 'color') return [node.source]
+  if (node.kind === 'transition')
+    return node.matte ? [node.first, node.second, node.matte] : [node.first, node.second]
   return [node.background, node.foreground]
 }
 
@@ -143,16 +188,16 @@ export function planComposition(graph) {
     if (uses[id]) for (const input of inputs(nodes[id - 1])) uses[input]++
 
   const remaining = uses.slice()
-  let live = 0, peak = 0, passes = 0, colorPasses = 0
+  let live = 0, peak = 0, passes = 0, effectPasses = 0
   for (let id = 1; id <= output; ++id) {
     if (!uses[id]) continue
     peak = Math.max(peak, ++live)
     const node = nodes[id - 1]
     if (node.kind !== 'source') passes++
-    if (node.kind === 'color') colorPasses++
+    if (node.kind === 'color' || node.kind === 'transition') effectPasses++
     for (const input of inputs(node)) if (--remaining[input] === 0) --live
   }
-  return { uses, peak, passes, colorPasses }
+  return { uses, peak, passes, effectPasses }
 }
 
 export function createWebglCompositor(gl, budget = compositionBudget) {
@@ -161,13 +206,15 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
   let width = 0, height = 0, bytes = 0
   let program, framebuffer, opacity, blendMode, layerOpacity, clipBounds
   let colorProgram, colorControls, colorKey
+  let transitionProgram, transitionControls
 
   function close() {
     for (const texture of slots.splice(0)) gl.deleteTexture(texture)
     if (framebuffer) gl.deleteFramebuffer(framebuffer)
     if (program) gl.deleteProgram(program)
     if (colorProgram) gl.deleteProgram(colorProgram)
-    framebuffer = program = colorProgram = null
+    if (transitionProgram) gl.deleteProgram(transitionProgram)
+    framebuffer = program = colorProgram = transitionProgram = null
   }
 
   function makeTexture() {
@@ -277,6 +324,30 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     gl.uniform3i(colorKey, red, green, blue)
   }
 
+  function setTransition(node, first, second, matte) {
+    requireWebgl(first && second && (node.mode === 5 ? matte : !node.matte), 'webgl2-bindings',
+      'Invalid WebGL 2 transition input textures.')
+    if (!transitionProgram) {
+      const prepared = createWebglProgram(gl, transitionFragment, 'transition')
+      try {
+        gl.useProgram(prepared)
+        gl.uniform1i(requireUniform(gl, prepared, 'firstTexture'), 0)
+        gl.uniform1i(requireUniform(gl, prepared, 'secondTexture'), 1)
+        gl.uniform1i(requireUniform(gl, prepared, 'matteTexture'), 2)
+        transitionControls = requireUniform(gl, prepared, 'modeProgressExtent')
+        transitionProgram = prepared
+      } catch (error) {
+        gl.deleteProgram(prepared)
+        throw error
+      }
+    }
+    gl.useProgram(transitionProgram)
+    bindInput(gl.TEXTURE0, first)
+    bindInput(gl.TEXTURE1, second)
+    bindInput(gl.TEXTURE2, matte ?? first)
+    gl.uniform4i(transitionControls, node.mode, node.progress, width, height)
+  }
+
   function setComposition(node, background, foreground) {
     gl.useProgram(program)
     bindInput(gl.TEXTURE0, background)
@@ -318,13 +389,16 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
 
         bindTarget(target)
         if (node.kind === 'color') setColor(textures[node.source], node.controls)
+        else if (node.kind === 'transition')
+          setTransition(node, textures[node.first], textures[node.second], textures[node.matte])
         else setComposition(node, textures[node.background], textures[node.foreground])
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
         if (node.kind === 'color') counts.color_passes++
+        else if (node.kind === 'transition') counts.transition_passes++
         else counts.composition_passes++
         counts.draw_passes++
-        checkWebgl(gl, 'webgl2-draw', node.kind === 'color'
-          ? 'The WebGL 2 color draw failed.' : 'The WebGL 2 composition draw failed.')
+        const pass = node.kind === 'blend' || node.kind === 'over' ? 'composition' : node.kind
+        checkWebgl(gl, 'webgl2-draw', `The WebGL 2 ${pass} draw failed.`)
         // Commands in this context execute in order. A slot only comes back
         // into the pool after its last sampling draw has been submitted.
         for (const input of inputs(node)) if (--uses[input] === 0) {

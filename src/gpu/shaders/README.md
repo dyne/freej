@@ -123,6 +123,14 @@ texelFetch. The third sampler binds A when no matte is needed, so every declared
 binding is valid. Its straight RGBA integer formulas and endpoint overrides
 match the independent scalar implementation described in ../README.md.
 
+The browser compositor uses an integer RGBA8UI target carrying straight BGRA
+bytes at the same logical coordinates. Its transition program binds the
+first and second inputs to units 0 and 1, and the matte (or first input for
+two-layer modes) to unit 2. The `modeProgressExtent` uniform carries the same
+mode, Q16 progress and extent. It reads luma in RGB order and hands straight
+BGRA bytes to the next pass. It shares the portable CPU pixel rule and native
+odd-size fixture vectors.
+
 Presentation uses the procedural placement vertex shader and a 32-byte pair of
 ivec4 uniforms. Its first two values are floor(source extent × 65536 / acquired
 drawable extent). It samples with texelFetch at (step/2 + pixel × step) >> 16,

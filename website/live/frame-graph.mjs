@@ -1,14 +1,15 @@
-// Private WASI frame descriptor, version 3. Words are little-endian u32
+// Private WASI frame descriptor, version 4. Words are little-endian u32
 // except over opacity (f64) and color amount (i32).
 // Header: version, node count, width, height, output ID (IDs start at 1).
 // Source: 0, offset, length, then zeros (top-down straight BGRA8).
 // Over:   1, background ID, foreground ID, little-endian float64 opacity, then zeros.
 // Blend:  3/4/6/7, destination ID, source ID, byte opacity, 0, left, top, right, bottom.
 // Color:  8, source ID, mode, amount, threshold, softness, key R, key G, key B.
+// Transition: 9, first ID, second ID, matte ID (or 0), mode, Q16 progress, then zeros.
 // Sources are immutable until the next evaluation. Input IDs precede uses.
 export const frameGraph = new WeakMap()
 
-const version = 3
+const version = 4
 const headerBytes = 20
 const nodeBytes = 36
 const maxNodes = 16
@@ -56,7 +57,15 @@ export function readFrameGraph(buffer, offset, width, height) {
     } else {
       if (first < 1 || first >= id || second < 1 || second >= id)
         throw invalid()
-      if (kind === 1) {
+      if (kind === 9) {
+        const matte = word(node, 3)
+        const mode = word(node, 4)
+        const [progress, ...reserved] = tail
+        if (mode > 5 || (mode === 5 ? matte < 1 || matte >= id : matte !== 0) ||
+            progress > 65536 || reserved.some(Boolean))
+          throw invalid()
+        nodes.push(Object.freeze({ kind: 'transition', first, second, matte, mode, progress }))
+      } else if (kind === 1) {
         const opacity = node.getFloat64(12, true)
         if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1 || tail.some(Boolean))
           throw invalid()

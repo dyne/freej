@@ -189,11 +189,11 @@ destination directory.
 ## Live stacks and software editor
 
 `transition-scalar` is available with GPU OFF and with BUNDLE/strict profiles;
-`gpu-transition` adds Vulkan comparisons. Each executes 288 cases across three
+`gpu-transition` adds Vulkan comparisons. Each executes 432 cases across three
 widths (1,17,31), asymmetric RGBA/alpha ramps, both input orders, all six native
-kernels and eight supplied clock positions, including progress0,0.5,1 and
-before/after interval handling. Python independently reconstructs all output
-bytes. Coloured matte vectors discriminate swapped red/blue coefficients,
+kernels and twelve clock samples, including both endpoints, the midpoint,
+before and after the interval, backward seeks and repeats. Python independently
+reconstructs all output bytes. Coloured matte vectors discriminate swapped red/blue coefficients,
 green-only and unweighted luma; grayscale127/128/129 discriminates inclusive
 midpoint thresholds. Four GPU mutations change clock, input order, direction
 or matte binding and must fail comparisons. Fifteen invalid requests select
