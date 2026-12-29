@@ -1,5 +1,6 @@
 // WASI scene reactor. The host supplies source text, time, and pointer input.
 #include "frei0r_pixels.h"
+#include "engine/linear_blend.h"
 #include "engine/portable_operations.h"
 #include "rgba_pixels.h"
 #include "scene_svg.h"
@@ -8,9 +9,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,12 +31,29 @@
 #include <js/Initialization.h>
 #include <js/Realm.h>
 #include <js/SourceText.h>
+#include <js/String.h>
 
 namespace {
 
 constexpr uint32_t max_nodes = 16;
 constexpr uint32_t max_source_bytes = 2 * 1024 * 1024;
+// Private little-endian bridge. See website/live/frame-graph.mjs for the reader.
+constexpr uint32_t graph_version = 2;
+constexpr uint32_t graph_header_words = 5, graph_node_words = 9;
 const JSClass global_class = {"FreeJScene", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps};
+
+struct Clip {
+  uint32_t left = 0, top = 0, right = 0, bottom = 0;
+};
+
+struct Layer {
+  std::vector<uint32_t> pixels;
+  uint32_t background = 0, foreground = 0;
+  double opacity = 1;
+  freej_ops::LinearBlend blend = freej_ops::LinearBlend::none;
+  Clip clip;
+  bool materialized = false;
+};
 
 bool list(JSContext *cx, JS::HandleValue value, JS::MutableHandleObject object, uint32_t &size) {
   bool array;
@@ -55,6 +75,16 @@ bool unit(JS::HandleValue value, double &out) {
   return freej_ops::unit(out);
 }
 
+bool integer(JS::HandleValue value, int32_t &out) {
+  if (!value.isNumber()) return false;
+  const double number = value.toNumber();
+  using Range = std::numeric_limits<int32_t>;
+  if (!freej_ops::in_range(number, Range::min(), Range::max()) || std::trunc(number) != number)
+    return false;
+  out = int32_t(number);
+  return true;
+}
+
 struct Effect {
   const f0r_plugin_descriptor_t *plugin = nullptr;
   f0r_instance_t instance = nullptr;
@@ -69,24 +99,27 @@ struct Scene {
   const uint32_t width, height, size;
   JSContext *cx;
   JS::PersistentRootedObject global;
+  JS::PersistentRootedValue render;
   freej::SceneSvgAssets svg;
-  std::array<std::vector<uint32_t>, max_nodes> surfaces;
+  std::array<Layer, max_nodes> layers;
   std::array<std::vector<uint32_t>, 3> filter_inputs;
   std::array<Effect, max_nodes> instances;
   std::vector<const f0r_plugin_descriptor_t *> initialized;
   std::vector<uint8_t> rgba;
+  std::array<uint32_t, graph_header_words + max_nodes * graph_node_words> descriptor;
   std::string source, error;
-  uint32_t nodes = 0, effects = 0;
-  bool active = false, failed = false;
+  uint32_t nodes = 0, effects = 0, rendered = 0;
+  bool active = false, failed = false, recording = false, packed = false;
   double time = 0;
 
   Scene(JSContext *context, uint32_t w, uint32_t h)
-      : width(w), height(h), size(w * h), cx(context), global(context),
+      : width(w), height(h), size(w * h), cx(context), global(context), render(context),
         svg({int(w), int(h), freej::SvgDocument::Fit::Contain}), rgba(size * 4) {}
 
   ~Scene() {
     for (auto &effect : instances) effect.reset();
     for (const auto *plugin : initialized) plugin->deinit();
+    render.reset();
     global.reset();
     JS_DestroyContext(cx);
   }
@@ -109,17 +142,158 @@ struct Scene {
     JS_ClearPendingException(cx);
   }
 
-  std::vector<uint32_t> *surface(JS::HandleValue handle) {
-    if (!handle.isInt32()) return nullptr;
-    auto id = handle.toInt32();
-    return id > 0 && uint32_t(id) <= nodes ? &surfaces[id - 1] : nullptr;
+  uint32_t layer_id(JS::HandleValue handle) const {
+    if (!handle.isInt32()) return 0;
+    const auto id = handle.toInt32();
+    return id > 0 && uint32_t(id) <= nodes ? uint32_t(id) : 0;
+  }
+
+  const std::vector<uint32_t> &materialize(uint32_t id) {
+    auto &layer = layers[id - 1];
+    if (!layer.materialized) {
+      const auto &background = materialize(layer.background);
+      const auto &foreground = materialize(layer.foreground);
+      layer.pixels.resize(size);
+      std::copy(background.begin(), background.end(), layer.pixels.begin());
+      if (layer.blend == freej_ops::LinearBlend::none) {
+        for (uint32_t i = 0; i < size; ++i)
+          freej_pixels::straight_over(layer.pixels[i], freej_ops::opacity_alpha(foreground[i], layer.opacity));
+      } else {
+        for (uint32_t y = layer.clip.top; y < layer.clip.bottom; ++y)
+          for (uint32_t x = layer.clip.left; x < layer.clip.right; ++x) {
+            const auto i = y * width + x;
+            layer.pixels[i] = freej_ops::linear_blend(layer.blend, foreground[i], background[i],
+                                                      uint8_t(layer.opacity));
+          }
+      }
+      layer.materialized = true;
+    }
+    return layer.pixels;
+  }
+
+  // Replay the reachable pure nodes one pixel at a time into the output
+  // allocated at scene creation. Sources (including plugin outputs) are
+  // already pinned in their frame slots. This uses only fixed WASI stack
+  // scratch even when every graph node is needed after a device failure.
+  void pack_recorded() {
+    uint32_t reachable = 1u << (rendered - 1);
+    for (uint32_t id = rendered; id > 0; --id) {
+      const auto &layer = layers[id - 1];
+      if ((reachable & (1u << (id - 1))) && !layer.materialized)
+        reachable |= (1u << (layer.background - 1)) | (1u << (layer.foreground - 1));
+    }
+
+    std::array<uint32_t, max_nodes> order;
+    std::array<std::array<uint32_t, 256>, max_nodes> alpha;
+    unsigned count = 0;
+    for (unsigned index = 0; index < rendered; ++index) {
+      if (!(reachable & (1u << index))) continue;
+      order[count++] = index;
+      const auto &layer = layers[index];
+      if (!layer.materialized && layer.blend == freej_ops::LinearBlend::none)
+        for (uint32_t a = 0; a < 256; ++a)
+          alpha[index][a] = freej_ops::opacity_alpha(a << 24, layer.opacity);
+    }
+
+    std::array<uint32_t, max_nodes> value;
+    for (uint32_t y = 0; y < height; ++y) {
+      for (uint32_t x = 0; x < width; ++x) {
+        const auto pixel = y * width + x;
+        for (unsigned step = 0; step < count; ++step) {
+          const auto index = order[step];
+          const auto &layer = layers[index];
+          if (layer.materialized) {
+            value[index] = layer.pixels[pixel];
+            continue;
+          }
+          auto background = value[layer.background - 1];
+          const auto foreground = value[layer.foreground - 1];
+          if (layer.blend == freej_ops::LinearBlend::none) {
+            const auto adjusted = (foreground & 0x00ffffff) | alpha[index][foreground >> 24];
+            freej_pixels::straight_over(background, adjusted);
+          } else if (x >= layer.clip.left && x < layer.clip.right &&
+                     y >= layer.clip.top && y < layer.clip.bottom) {
+            background = freej_ops::linear_blend(layer.blend, foreground, background, uint8_t(layer.opacity));
+          }
+          value[index] = background;
+        }
+        freej_pixels::pack_rgba(rgba.data() + pixel * 4, value[rendered - 1]);
+      }
+    }
+  }
+
+  const uint8_t *frame_pixels() {
+    if (!rendered) return nullptr;
+    if (!packed) {
+      const auto &layer = layers[rendered - 1];
+      if (layer.materialized) {
+        for (uint32_t i = 0; i < size; ++i)
+          freej_pixels::pack_rgba(rgba.data() + i * 4, layer.pixels[i]);
+      } else {
+        pack_recorded();
+      }
+      packed = true;
+    }
+    return rgba.data();
   }
 
   std::vector<uint32_t> *output() {
     if (nodes == max_nodes) return nullptr;
-    auto &pixels = surfaces[nodes++];
-    pixels.resize(size);
-    return &pixels;
+    auto &layer = layers[nodes++];
+    layer.background = layer.foreground = 0;
+    layer.materialized = true;
+    layer.pixels.resize(size);
+    return &layer.pixels;
+  }
+
+  bool compose(uint32_t background, uint32_t foreground, double opacity,
+               freej_ops::LinearBlend blend = freej_ops::LinearBlend::none, Clip clip = {}) {
+    if (nodes == max_nodes) return false;
+    auto &layer = layers[nodes++];
+    layer.background = background;
+    layer.foreground = foreground;
+    layer.opacity = opacity;
+    layer.blend = blend;
+    layer.clip = clip;
+    layer.materialized = false;
+    if (!recording) materialize(nodes);
+    return true;
+  }
+
+  const uint32_t *graph() {
+    descriptor[0] = graph_version;
+    descriptor[1] = nodes;
+    descriptor[2] = width;
+    descriptor[3] = height;
+    descriptor[4] = rendered;
+    for (uint32_t i = 0; i < nodes; ++i) {
+      const auto &layer = layers[i];
+      auto *record = descriptor.data() + graph_header_words + i * graph_node_words;
+      std::fill_n(record, graph_node_words, 0u);
+      if (!layer.materialized) {
+        record[1] = layer.background;
+        record[2] = layer.foreground;
+        if (layer.blend == freej_ops::LinearBlend::none) {
+          const auto opacity = std::bit_cast<uint64_t>(layer.opacity);
+          record[0] = 1;
+          record[3] = uint32_t(opacity);
+          record[4] = uint32_t(opacity >> 32);
+        } else {
+          record[0] = uint32_t(layer.blend);
+          record[3] = uint32_t(layer.opacity);
+          record[5] = layer.clip.left;
+          record[6] = layer.clip.top;
+          record[7] = layer.clip.right;
+          record[8] = layer.clip.bottom;
+        }
+      } else {
+        // A CPU output owns its revision until the next evaluation. A pure
+        // node materialized for a filter is also available as a CPU source.
+        record[1] = uint32_t(reinterpret_cast<uintptr_t>(layer.pixels.data()));
+        record[2] = size * sizeof(uint32_t);
+      }
+    }
+    return descriptor.data();
   }
 
   Effect *effect(const f0r_plugin_descriptor_t *plugin) {
@@ -140,6 +314,16 @@ struct Scene {
 
 std::unique_ptr<Scene> scene;
 std::string startup_error;
+
+bool install_render(JSContext *cx, unsigned argc, JS::Value *vp) {
+  const auto args = JS::CallArgsFromVp(argc, vp);
+  if (argc != 1 || !args[0].isObject() || !JS::IsCallable(&args[0].toObject()) ||
+      !scene->render.isUndefined())
+    return scene->fail("could not install the frame callback");
+  scene->render = args[0];
+  args.rval().setUndefined();
+  return true;
+}
 
 bool svg_create(JSContext *cx, unsigned argc, JS::Value *vp) {
   return scene->svg.create(cx, argc, vp);
@@ -285,7 +469,8 @@ bool parameters(JSContext *cx, Effect &effect, JS::HandleValue input, int parame
 
 bool effect_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   const auto args = JS::CallArgsFromVp(argc, vp);
-  if (!scene->active || argc != 3) return scene->fail("effect needs a plugin, input layers, and controls");
+  if (!scene->active || (argc != 3 && argc != 4))
+    return scene->fail("effect needs a plugin, input layers, and controls");
   const auto id = string(cx, args[0]);
   const auto *plugin = f0r_bundle_plugin_by_id(id.c_str());
   if (!plugin) return scene->fail("unknown frei0r effect");
@@ -303,15 +488,24 @@ bool effect_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   for (uint32_t i = 0; i < count; ++i) {
     JS::RootedValue handle(cx);
     if (!JS_GetElement(cx, layer_ids, i, &handle)) return false;
-    const auto *input = scene->surface(handle);
-    if (!input) return scene->fail("unknown input layer");
+    if (argc == 4) {
+      // The public scene shell checks opaque handles in its per-frame map.
+      // A custom input array map cannot inject a numeric WASI layer ID.
+      JS::RootedValue resolved(cx);
+      if (!JS::Call(cx, JS::UndefinedHandleValue, args[3], JS::HandleValueArray(handle), &resolved))
+        return scene->fail("unknown input layer");
+      handle = resolved;
+    }
+    const auto id = scene->layer_id(handle);
+    if (!id) return scene->fail("unknown input layer");
+    const auto &input = scene->materialize(id);
     if (rgba) {
       auto &temp = scene->filter_inputs[i];
       temp.resize(scene->size);
-      std::transform(input->begin(), input->end(), temp.begin(), freej_pixels::swap_red_blue);
+      std::transform(input.begin(), input.end(), temp.begin(), freej_pixels::swap_red_blue);
       inputs[i] = temp.data();
     } else {
-      inputs[i] = input->data();
+      inputs[i] = input.data();
     }
   }
   auto *effect = scene->effect(plugin);
@@ -335,17 +529,56 @@ bool over_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   if (!scene->active || argc == 0 ||
       !freej_ops::permits(freej_ops::version, freej_ops::Operation::straight_over, argc - 1))
     return scene->fail("over needs two input layers and opacity");
-  const auto *background = scene->surface(args[0]);
-  const auto *foreground = scene->surface(args[1]);
+  const auto background = scene->layer_id(args[0]);
+  const auto foreground = scene->layer_id(args[1]);
   double opacity;
   if (!background || !foreground || !unit(args[2], opacity))
     return scene->fail("invalid layer or opacity");
-  auto *out = scene->output();
-  if (!out) return scene->fail("too many layers and effects in a frame");
-  std::copy(background->begin(), background->end(), out->begin());
-  for (uint32_t i = 0; i < scene->size; ++i) {
-    freej_pixels::straight_over((*out)[i], freej_ops::opacity_alpha((*foreground)[i], opacity));
+  if (!scene->compose(background, foreground, opacity))
+    return scene->fail("too many layers and effects in a frame");
+  args.rval().setInt32(scene->nodes);
+  return true;
+}
+
+bool blend_clip(JSContext *cx, JS::HandleValue value, Clip &clip) {
+  clip = {0, 0, scene->width, scene->height};
+  if (value.isUndefined()) return true;
+  JS::RootedObject array(cx);
+  uint32_t count;
+  if (!list(cx, value, &array, count) || count != 4) return false;
+  std::array<int32_t, 4> box;
+  for (uint32_t i = 0; i < box.size(); ++i) {
+    JS::RootedValue coordinate(cx);
+    if (!JS_GetElement(cx, array, i, &coordinate) || !integer(coordinate, box[i])) return false;
   }
+  const auto [x, y, w, h] = box;
+  if (w < 0 || h < 0) return false;
+  const auto clamp = [](int64_t value, uint32_t extent) {
+    return uint32_t(std::clamp<int64_t>(value, 0, extent));
+  };
+  clip = {clamp(x, scene->width), clamp(y, scene->height),
+          clamp(int64_t(x) + w, scene->width), clamp(int64_t(y) + h, scene->height)};
+  return true;
+}
+
+bool blend_node(JSContext *cx, unsigned argc, JS::Value *vp) {
+  const auto args = JS::CallArgsFromVp(argc, vp);
+  if (!scene->active || argc != 5)
+    return scene->fail("blend needs a mode, source and destination layers, opacity, and optional clip");
+  const auto name = string(cx, args[0]);
+  const auto mode = freej_ops::linear_blend_mode(name);
+  if (mode == freej_ops::LinearBlend::none || name.size() != JS_GetStringLength(args[0].toString()))
+    return scene->fail("unsupported layer blend mode");
+  const auto source = scene->layer_id(args[1]);
+  const auto destination = scene->layer_id(args[2]);
+  if (!source || !destination) return scene->fail("invalid blend layer");
+  int32_t opacity;
+  if (!integer(args[3], opacity) || opacity < 0 || opacity > 255)
+    return scene->fail("blend opacity must be an integer byte");
+  Clip clip;
+  if (!blend_clip(cx, args[4], clip)) return scene->fail("invalid blend clip");
+  if (!scene->compose(destination, source, opacity, mode, clip))
+    return scene->fail("too many layers and effects in a frame");
   args.rval().setInt32(scene->nodes);
   return true;
 }
@@ -388,10 +621,12 @@ extern "C" int freej_init(uint32_t width, uint32_t height) {
   if (!scene->global) return 0;
   JSAutoRealm realm(cx, scene->global);
   return JS::InitRealmStandardClasses(cx) &&
+         JS_DefineFunction(cx, scene->global, "__freejInstallRender", install_render, 1, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejVectorApi", vector_api, 0, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejVector", vector_node, 1, 0) &&
-         JS_DefineFunction(cx, scene->global, "__freejEffect", effect_node, 3, 0) &&
+         JS_DefineFunction(cx, scene->global, "__freejEffect", effect_node, 4, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejOver", over_node, 3, 0) &&
+         JS_DefineFunction(cx, scene->global, "__freejBlend", blend_node, 5, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgCreate", svg_create, 1, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgAccess", svg_access, 3, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgNode", svg_node, 1, 0);
@@ -425,8 +660,10 @@ extern "C" int freej_load() {
   return 1;
 }
 
-static const uint8_t *render_frame(double time, bool with_input) {
-  if (!scene || !scene->global) return nullptr;
+static bool evaluate_frame(double time, bool with_input, bool recording) {
+  if (!scene || !scene->global) return false;
+  scene->rendered = 0;
+  scene->packed = false;
   auto *cx = scene->cx;
   JSAutoRealm realm(cx, scene->global);
   JS::RootedValue render(cx), result(cx);
@@ -441,38 +678,45 @@ static const uint8_t *render_frame(double time, bool with_input) {
     if (!input) {
       scene->error = "could not read frame input";
       scene->read_error();
-      return nullptr;
+      return false;
     }
     args[3].setString(input);
   }
   scene->error = "scene must return a layer";
   scene->nodes = scene->effects = 0;
   scene->time = time;
+  scene->recording = recording;
   scene->active = true;
   scene->failed = false;
-  const bool ok = JS_GetProperty(cx, scene->global, "__freejRender", &render) &&
+  render = scene->render.get();
+  const bool ok = (!render.isUndefined() || JS_GetProperty(cx, scene->global, "__freejRender", &render)) &&
                   JS::Call(cx, JS::UndefinedHandleValue, render, args, &result);
   scene->active = false;
   for (uint32_t i = scene->effects; i < scene->instances.size(); ++i)
     scene->instances[i].reset();
   if (!ok || scene->failed) {
     scene->read_error();
-    return nullptr;
+    return false;
   }
-  const auto *rendered = scene->surface(result);
-  if (!rendered) return nullptr;
-  for (uint32_t i = 0; i < scene->size; ++i)
-    freej_pixels::pack_rgba(scene->rgba.data() + i * 4, (*rendered)[i]);
-  return scene->rgba.data();
+  scene->rendered = scene->layer_id(result);
+  return scene->rendered != 0;
+}
+
+extern "C" const uint8_t *freej_frame_pixels() {
+  return scene ? scene->frame_pixels() : nullptr;
 }
 
 extern "C" const uint8_t *freej_frame(double time) {
-  return render_frame(time, false);
+  return evaluate_frame(time, false, false) ? freej_frame_pixels() : nullptr;
 }
 
 // The host writes UTF-8 input to the freej_source buffer before drawing.
 extern "C" const uint8_t *freej_frame_input(double time) {
-  return render_frame(time, true);
+  return evaluate_frame(time, true, false) ? freej_frame_pixels() : nullptr;
+}
+
+extern "C" const uint32_t *freej_frame_graph(double time, int with_input) {
+  return evaluate_frame(time, with_input != 0, true) ? scene->graph() : nullptr;
 }
 
 extern "C" const char *freej_error() {

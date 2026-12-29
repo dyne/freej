@@ -25,20 +25,39 @@ export async function exerciseAutomaticSelection(url) {
   } finally { clearTimeout(timer); player.stop() }
 }
 
-export async function exerciseWorkerDisplay(url) {
+export async function exerciseWorkerDisplay(url, demoURL) {
   const { createFreejPlayer } = await import(url)
   const RealWorker = globalThis.Worker
   const workerURL = new URL('./worker.mjs', new URL(url, location.href))
   const blobURLs = []
+  let corruptGraph = false
   const workerBootstrap = `
     const instantiate = WebAssembly.instantiate;
     let memory;
     WebAssembly.instantiate = async (...args) => {
       const instance = await instantiate(...args);
-      memory = instance.exports.memory;
-      return instance;
+      const exports = instance.exports;
+      memory = exports.memory;
+      return { exports: { ...exports,
+        freej_frame_graph(...input) {
+          const offset = exports.freej_frame_graph(...input);
+          if (offset) {
+            const header = new DataView(memory.buffer, offset);
+            sample.graphFrames++;
+            sample.graph = { version: header.getUint32(0, true), nodes: header.getUint32(4, true) };
+            if (corruptGraph) header.setUint32(0, 0, true);
+          }
+          return offset;
+        },
+        freej_frame_pixels() {
+          sample.materializations++;
+          return exports.freej_frame_pixels();
+        }
+      } };
     };
-    const sample = { upload: null, uploads: 0, draws: 0, allocations: 0, readbacks: 0, shaderCompiles: 0, links: 0 };
+    const sample = { upload: null, uploads: 0, draws: 0, compositionDraws: 0, allocations: 0, readbacks: 0,
+      shaderCompiles: 0, links: 0, graph: null, graphFrames: 0, materializations: 0, feedback: 0, integerTargets: true,
+      fences: 0, releasedFences: 0 };
     const gl = WebGL2RenderingContext.prototype;
     const compileShader = gl.compileShader;
     gl.compileShader = function (shader) {
@@ -58,14 +77,36 @@ export async function exerciseWorkerDisplay(url) {
         bytes: pixels.byteLength, firstPixel: Array.from(pixels.subarray(0, 4)) };
       return texSubImage2D.apply(this, args);
     };
-    const texImage2D = gl.texImage2D;
-    gl.texImage2D = function (...args) { sample.allocations++; return texImage2D.apply(this, args); };
+    const texStorage2D = gl.texStorage2D;
+    gl.texStorage2D = function (...args) {
+      sample.allocations++;
+      sample.integerTargets &&= args[2] === this.RGBA8UI;
+      return texStorage2D.apply(this, args);
+    };
     const drawArrays = gl.drawArrays;
-    gl.drawArrays = function (...args) { sample.draws++; return drawArrays.apply(this, args); };
+    const fenceSync = gl.fenceSync;
+    gl.fenceSync = function (...args) { sample.fences++; return fenceSync.apply(this, args); };
+    const deleteSync = gl.deleteSync;
+    gl.deleteSync = function (...args) { sample.releasedFences++; return deleteSync.apply(this, args); };
+    gl.drawArrays = function (...args) {
+      sample.draws++;
+      if (this.getParameter(this.DRAW_FRAMEBUFFER_BINDING)) {
+        sample.compositionDraws++;
+        const target = this.getFramebufferAttachmentParameter(this.DRAW_FRAMEBUFFER,
+          this.COLOR_ATTACHMENT0, this.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+        const previous = this.getParameter(this.ACTIVE_TEXTURE);
+        for (const binding of [this.TEXTURE0, this.TEXTURE1]) {
+          this.activeTexture(binding);
+          if (target === this.getParameter(this.TEXTURE_BINDING_2D)) sample.feedback++;
+        }
+        this.activeTexture(previous);
+      }
+      return drawArrays.apply(this, args);
+    };
     gl.readPixels = function () { sample.readbacks++; throw Error('Unexpected explicit worker readback'); };
     const send = self.postMessage.bind(self);
     self.postMessage = (data, ...args) => {
-      if (data.type === 'frame') data.testGl = sample;
+      if (data.type === 'frame' || data.type === 'error') data.testGl = sample;
       send(data, ...args);
     };
   `
@@ -73,18 +114,29 @@ export async function exerciseWorkerDisplay(url) {
   const clients = [], bitmaps = [], snapshots = []
   let gate, release
   globalThis.Worker = class extends RealWorker {
+    shutdown = Promise.withResolvers()
     constructor(url, options) {
       if (url.pathname !== workerURL.pathname || url.origin !== workerURL.origin) throw Error('Unexpected worker URL')
       const testWorker = URL.createObjectURL(new Blob([
-        'import ' + JSON.stringify(url.href) + ';\n', workerBootstrap
+        'import ' + JSON.stringify(url.href) + ';\nconst corruptGraph = ' + corruptGraph + ';\n', workerBootstrap
       ], { type: 'text/javascript' }))
       blobURLs.push(testWorker)
       super(testWorker, options)
       clients.push(this)
     }
+    postMessage(data, ...args) {
+      if (data.type === 'close') this.shutdownRequested = true
+      return super.postMessage(data, ...args)
+    }
     set onmessage(handler) {
       super.onmessage = event => {
         const { data } = event
+        if (data.type === 'closed') {
+          handler(event)
+          this.shutdown.resolve(data.resources)
+          return
+        }
+        if (data.type === 'error') this.lastError = data.testGl
         if (data.type !== 'frame') return handler(event)
         this.lastFrame = data.testGl
         if (data.bitmap) bitmaps.push(data.bitmap)
@@ -113,17 +165,18 @@ export async function exerciseWorkerDisplay(url) {
         const color = frame.vector(g => g.clear(0x1870aaff));
         return frame.filter(color, 'transparency', { p1: 0 });
       }
-      return frame.vector(g => {
+      const markers = frame.vector(g => {
         g.color(0xff0000ff); g.fillRect(0, 0, 2, 2);
         g.color(0x00ff00ff); g.fillRect(frame.width - 2, 0, 2, 2);
         g.color(0x0000ffff); g.fillRect(0, frame.height - 2, 2, 2);
         g.color(0xffff00ff); g.fillRect(frame.width - 2, frame.height - 2, 2, 2);
         g.color(0x1271cb7f); g.fillRect(3, 3, 2, 2);
       });
+      return frame.over(markers, markers, 0);
     }`
   const canvases = [], players = []
   const deadline = Promise.withResolvers()
-  const timer = setTimeout(() => deadline.reject(Error('Browser display fixture timed out')), 15000)
+  const timer = setTimeout(() => deadline.reject(Error('Browser display fixture timed out')), 18000)
   const wait = promise => Promise.race([promise, deadline.promise])
   const create = (size, background) => {
     const canvas = Object.assign(document.createElement('canvas'), { width: size, height: size })
@@ -153,7 +206,7 @@ export async function exerciseWorkerDisplay(url) {
       return Array.from(bytes.subarray(offset, offset + 4))
     })
   }
-  async function drawFixture(size, renderer) {
+  async function drawFixture(size, renderer, script = source, ticks = 3) {
     const canvas = create(size, renderer === 'cpu' ? 'transparent' : '#f2c469')
     const context = canvas.getContext('2d')
     context.translate(1, 3)
@@ -166,13 +219,13 @@ export async function exerciseWorkerDisplay(url) {
     const before = callerState(context)
     const errors = Promise.withResolvers()
     let receipt
-    const player = createFreejPlayer(canvas, { text: source }, { renderer, frameStatsLimit: 3,
+    const player = createFreejPlayer(canvas, { text: script }, { renderer, frameStatsLimit: ticks,
       onFrame() { player.pause(); receipt.resolve() },
       onError: errors.reject })
     players.push(player)
     const pixelFrames = []
     try {
-      for (let frame = 0; frame < 3; frame++) {
+      for (let frame = 0; frame < ticks; frame++) {
         receipt = Promise.withResolvers()
         player.play()
         await wait(Promise.race([receipt.promise, errors.promise]))
@@ -187,6 +240,88 @@ export async function exerciseWorkerDisplay(url) {
         logical: [canvas.width, canvas.height], css: [canvas.offsetWidth, canvas.offsetHeight],
         status: player.rendererStatus(), stats: player.frameStats() }
     } finally { player.stop(); canvas.remove() }
+  }
+
+  async function compare(size, script) {
+    const cpu = await drawFixture(size, 'cpu', script)
+    const gpu = await drawFixture(size, 'webgl2', script)
+    const frames = []
+    for (const [index, frame] of cpu.pixelFrames.entries()) {
+      const observed = gpu.pixelFrames[index]
+      frames.push({ difference: mismatch(frame.pixels, observed.pixels, size),
+        opaqueDifference: mismatch(frame.opaque, observed.opaque, size), presentedSha256: await digest(frame.pixels),
+        opaqueSha256: await digest(frame.opaque), markers: markerPixels(observed.pixels, size), gl: observed.gl })
+    }
+    delete cpu.pixelFrames
+    delete gpu.pixelFrames
+    return { size, cpu, gpu, frames }
+  }
+
+  async function demo() {
+    const scene = await (await fetch(demoURL)).text()
+    const expression = 'return frame.over(background, filtered)'
+    if (scene.split(expression).length !== 2) throw Error('Could not locate the packaged demo composition')
+    const controlled = script => script.replace('function scene(', 'function show(') + `
+      let demoTick = 0;
+      function scene(frame) { return show(frame, [0.25, 1.25, 1.75][demoTick++]); }
+    `
+    const original = controlled(scene)
+    const chain = controlled(scene.replace(expression,
+      'return frame.over(frame.over(background, filtered, 0.499999999), filtered, 0.625)'))
+    return { original: await compare(160, original), chain: await compare(160, chain) }
+  }
+
+  async function mixedSources() {
+    return compare(8, `
+      const svg = new SvgAsset('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect id="paper" width="8" height="8" fill="#24ab60"/></svg>');
+      let tick = 0;
+      function scene(frame) {
+        svg.byId("paper").setFill(tick++ % 2 ? "#1282a2" : "#24ab60");
+        const art = frame.svg(svg);
+        const ink = frame.vector(g => {
+          g.color(0xff00217f); g.fillRect(0, 0, 4, 4);
+          g.color(0x5782ff8f); g.fillRect(4, 4, 4, 4);
+        });
+        const filtered = frame.filter(ink, "invert0r");
+        const shared = frame.over(art, filtered, 0.72);
+        const branch = frame.over(shared, ink, 0.5);
+        return frame.over(branch, shared, 0.31);
+      }
+    `)
+  }
+
+  async function linearModes() {
+    return compare(8, `
+      let tick = 0;
+      function scene(frame) {
+        const background = frame.vector(g => g.clear(0x24ab60ff));
+        const paint = frame.vector(g => {
+          g.color(0xff0021ff); g.fillRect(0, 0, 4, 4);
+          g.color(0x5782ff8f); g.fillRect(4, 4, 4, 4);
+        });
+        const hidden = frame.filter(paint, "transparency", { p1: 0 });
+        const added = frame.blend("add", hidden, background, 128, [tick++, -2, 6, 8]);
+        const subtracted = frame.blend("subtract", added, background, 128);
+        const difference = frame.blend("difference", subtracted, paint);
+        const multiplied = frame.blend("multiply", paint, difference, 128);
+        return frame.over(multiplied, paint, 0.25);
+      }
+    `)
+  }
+
+  async function budgetFallback() {
+    const { pixelFrames: [frame], stats } = await drawFixture(1024, 'webgl2', `
+      let evaluations = 0;
+      function scene(frame) {
+        if (++evaluations !== 1) throw Error("The CPU fallback evaluated the scene twice");
+        const inputs = [];
+        for (let i = 0; i < 8; ++i) inputs.push(frame.vector(g => g.clear(0x123400ff + (i << 8))));
+        const modes = ["add", "subtract", "difference", "multiply", "add", "subtract", "difference"];
+        const blended = inputs.reduce((a, b, i) => frame.blend(modes[i - 1], b, a));
+        return frame.over(blended, inputs[7], 0);
+      }
+    `, 1)
+    return { pixel: Array.from(frame.pixels.subarray(0, 4)), gl: frame.gl, counts: stats.latest.counts }
   }
 
   async function lifecycle() {
@@ -233,6 +368,7 @@ export async function exerciseWorkerDisplay(url) {
     replacement.play()
     await settle(waiting.promise)
     release()
+    if (clients.at(-2).shutdownRequested) await settle(clients.at(-2).shutdown.promise)
     const afterStop = { oldClosed: old.width === 0, oldWorkerTerminated: clients.at(-2).terminated === true,
       frames: times.length, pixel: Array.from(capture(context, 8).subarray(0, 4)),
       latest: player.frameStats().latest }
@@ -267,37 +403,53 @@ export async function exerciseWorkerDisplay(url) {
     players.push(player)
     player.play()
     const error = await wait(returned.promise)
+    if (clients.at(-1).shutdownRequested) await wait(clients.at(-1).shutdown.promise)
     const failed = { code: error.code, cause: error.cause.message, frames, stats: player.frameStats(),
       closed: bitmaps.at(-1).width === 0, workerTerminated: clients.at(-1).terminated === true }
     canvas.remove()
     return failed
   }
 
+  async function rejectedGraph() {
+    const canvas = create(8, 'transparent')
+    const returned = Promise.withResolvers()
+    let frames = 0
+    const player = createFreejPlayer(canvas, { text: source }, { renderer: 'webgl2', frameStatsLimit: 1,
+      onFrame() { frames++; returned.resolve(Error('A malformed frame graph was presented')) },
+      onError: returned.resolve })
+    players.push(player)
+    corruptGraph = true
+    try {
+      player.play()
+      const error = await wait(returned.promise)
+      const fixture = document.createElement('div')
+      fixture.id = 'invalid-frame-graph'
+      const status = document.createElement('output')
+      status.textContent = error.message
+      fixture.append(canvas, status)
+      document.body.append(fixture)
+      return { message: error.message, frames, stats: player.frameStats(), gl: clients.at(-1).lastError,
+        pixel: Array.from(canvas.getContext('2d').getImageData(0, 0, 1, 1).data) }
+    } finally { corruptGraph = false }
+  }
+
   try {
-    for (const size of [8, 1024]) {
-      const cpu = await drawFixture(size, 'cpu')
-      const gpu = await drawFixture(size, 'webgl2')
-      const frames = []
-      for (const [index, frame] of cpu.pixelFrames.entries()) {
-        const gl = gpu.pixelFrames[index]
-        frames.push({ difference: mismatch(frame.pixels, gl.pixels, size),
-          opaqueDifference: mismatch(frame.opaque, gl.opaque, size), presentedSha256: await digest(frame.pixels),
-          opaqueSha256: await digest(frame.opaque), markers: markerPixels(gl.pixels, size), gl: gl.gl })
-      }
-      delete cpu.pixelFrames
-      delete gpu.pixelFrames
-      snapshots.push({ size, cpu, gpu, frames })
-    }
+    for (const size of [8, 1024]) snapshots.push(await compare(size))
+    const demos = await demo()
+    const mixed = await mixedSources()
+    const linear = await linearModes()
+    const fallback = await budgetFallback()
     const playback = await lifecycle()
     const failed = await failedPresentation()
-    return { snapshots, playback, failed, bitmaps: { total: bitmaps.length,
+    const rejected = await rejectedGraph()
+    return { snapshots, demos, mixed, linear, fallback, playback, failed, rejected, bitmaps: { total: bitmaps.length,
       unclosed: bitmaps.filter(bitmap => bitmap.width !== 0).length } }
   } finally {
     clearTimeout(timer)
     for (const player of players) player.stop()
     release?.()
     for (const bitmap of bitmaps) if (bitmap.width !== 0) bitmap.close()
-    for (const canvas of canvases) canvas.remove()
+    for (const canvas of canvases) if (!canvas.closest('#invalid-frame-graph')) canvas.remove()
     globalThis.Worker = RealWorker
     for (const url of blobURLs) URL.revokeObjectURL(url)
   }

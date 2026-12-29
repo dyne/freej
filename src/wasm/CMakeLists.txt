@@ -32,6 +32,6 @@ target_link_libraries(freej-web PRIVATE
 target_link_options(freej-web PRIVATE
     -mexec-model=reactor -Wl,--strip-debug,-z,stack-size=2097152)
 foreach(symbol IN ITEMS freej_init freej_source freej_load freej_frame freej_frame_input
-        freej_error freej_inventory freej_close)
+        freej_frame_graph freej_frame_pixels freej_error freej_inventory freej_close)
     target_link_options(freej-web PRIVATE "-Wl,--export=${symbol}")
 endforeach()

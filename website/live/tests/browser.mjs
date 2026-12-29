@@ -9,6 +9,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { cpuReferences, deliveryScene, sha256, verifyDeliveryFrame, verifyReferenceFrame } from './cpu-reference.mjs'
 import { expectTraffic } from './frame-traffic.mjs'
 import { drawCheckerFixtures } from './browser-shader.mjs'
+import { exerciseIntegerComposition } from './browser-compose.mjs'
+import { exerciseLinearBlends } from './browser-blend.mjs'
+import { exerciseRecovery, installRecoveryWorker, showRecoveredPlayer, verifyPlayerResize } from './browser-recovery.mjs'
 import { exerciseAutomaticSelection, exerciseWorkerDisplay } from './browser-display.mjs'
 
 const root = resolve(process.argv[2])
@@ -31,10 +34,16 @@ const requests = []
 let brokenWorker
 if (breakShader) {
   const worker = await readFile(join(root, 'freej-live', 'worker.mjs'), 'utf8')
-  const valid = 'pixel = texture(frameTexture, uv);'
+  const valid = 'pixel = vec4(sourceIsBgra ? bytes.bgra : bytes) / 255.0;'
   assert.equal(worker.split(valid).length, 2, 'The broken-program control must mutate exactly one presentation shader')
-  brokenWorker = worker.replace(valid, 'pixel = freej_broken_shader(frameTexture, uv);')
+  brokenWorker = worker.replace(valid, 'pixel = freej_broken_shader(frameTexture);')
 }
+const composeFixture = base + '__test/webgl-compose.mjs'
+const quantizedFixture = base + '__test/webgl-compose-float.mjs'
+const reversedBlendFixture = base + '__test/webgl-blend-reversed.mjs'
+const composeSource = webglRequired ? await readFile(new URL('../webgl-compose.mjs', import.meta.url), 'utf8') : ''
+const alphaMath = 'Math.round(a * node.opacity)'
+const subtraction = 'after = max(over, under) - under;'
 const references = await cpuReferences(name => readFile(join(root, 'freej-live', 'examples', name), 'utf8'))
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm',
                 '.html': 'text/html', '.css': 'text/css', '.svg': 'image/svg+xml' }
@@ -42,6 +51,19 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost')
   const path = url.pathname
   requests.push(path + url.search)
+  if (webglRequired && path === reversedBlendFixture) {
+    assert.equal(composeSource.split(subtraction).length, 2, 'the linear negative control must reverse one subtraction')
+    res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' })
+    res.end(composeSource.replace(subtraction, 'after = max(over, under) - over;'))
+    return
+  }
+  if (webglRequired && (path === composeFixture || path === quantizedFixture)) {
+    assert.equal(composeSource.split(alphaMath).length, 2, 'the float32 negative control must mutate one opacity table')
+    res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' })
+    res.end(path === composeFixture ? composeSource : composeSource.replace(alphaMath,
+      'Math.round(a * Math.fround(node.opacity))'))
+    return
+  }
   if (path === base + 'freej-live/examples/redirect.js') {
     res.writeHead(302, { Location: './scene.js' }).end()
     return
@@ -282,7 +304,7 @@ try {
   await visit('freej-live/examples/', 'button[data-play]')
   const displayURL = assetPath('player.mjs')
   const displayEvidence = webglRequired ?
-    await evaluate(`(${exerciseWorkerDisplay})(${JSON.stringify(displayURL)})`) : null
+    await evaluate(`(${exerciseWorkerDisplay})(${JSON.stringify(displayURL)},${JSON.stringify(assetPath('examples/scene.js'))})`) : null
   if (displayEvidence) {
     const evidence = displayEvidence
     if (screenshots) await writeFile(join(screenshots, 'renderer-display.json'), JSON.stringify(evidence, null, 2) + '\n')
@@ -297,7 +319,9 @@ try {
       assert.equal(gpu.stats.route, 'webgl2-presentation-worker')
       assert.equal(cpu.stats.route, 'canvas2d-cpu-worker')
       const bytes = size * size * 4
-      assert.equal(gpu.stats.totals.texture_bytes, bytes, 'logical scene texture storage is charged once per allocation')
+      assert.equal(frames[1].gl.compositionDraws, 1, 'the worker must draw the over pass into a texture')
+      assert.equal(gpu.stats.totals.texture_bytes, 2 * bytes, 'logical scene texture storage is charged once per allocation')
+      assert.equal(gpu.stats.totals.texture_peak_bytes, 2 * bytes)
       assert.equal(gpu.stats.totals.upload_bytes, bytes * 3)
       assert.equal(frames.length, 3)
       for (const [index, frame] of frames.entries()) {
@@ -306,14 +330,23 @@ try {
         assert.deepEqual(frame.opaqueDifference, null, 'pixels over opaque background at ' + size + ', frame ' + index)
         assert.equal(frame.gl.upload.bytes, bytes)
         assert.equal(frame.gl.uploads, index + 2)
-        assert.equal(frame.gl.draws, index + 2)
-        assert.equal(frame.gl.shaderCompiles, 2)
-        assert.equal(frame.gl.links, 1)
-        assert.equal(frame.gl.allocations, 2)
+        assert.equal(frame.gl.draws, index + 2 + Number(index >= 1))
+        assert.equal(frame.gl.compositionDraws, Number(index >= 1))
+        assert.equal(frame.gl.shaderCompiles, 4)
+        assert.equal(frame.gl.links, 2)
+        assert.equal(frame.gl.allocations, 2 + Number(index >= 1))
         assert.equal(frame.gl.readbacks, 0)
+        assert.equal(frame.gl.fences, index + 1, 'the worker fences the complete draw before acquiring the bitmap')
+        assert.equal(frame.gl.releasedFences, index + 1, 'the worker retires the fence before transferring ownership')
+        assert.equal(frame.gl.feedback, 0)
+        assert.equal(frame.gl.integerTargets, true)
+        assert.equal(frame.gl.graphFrames, index + 1)
+        assert.equal(frame.gl.materializations, 0)
+        assert.deepEqual(frame.gl.graph, { version: 2, nodes: index === 0 ? 1 : 2 })
         expectTraffic(gpu.stats.frames[index].counts, {
-          scene_calls: 1, upload_calls: 1, upload_bytes: bytes, draw_passes: 1,
-          texture_bytes: index === 0 ? bytes : 0,
+          scene_calls: 1, upload_calls: 1, upload_bytes: bytes, draw_passes: index === 1 ? 2 : 1,
+          composition_passes: Number(index === 1), texture_bytes: index <= 1 ? bytes : 0,
+          texture_peak_bytes: (index === 0 ? 1 : 2) * bytes,
           worker_transfer_calls: 1, present_calls: 1, present_bytes: bytes
         })
         expectTraffic(cpu.stats.frames[index].counts, {
@@ -326,13 +359,58 @@ try {
       ])
       assert.equal(frames[1].markers[4][3], 127)
       assert.deepEqual(frames[1].markers[5], [0, 0, 0, 0])
-      assert.deepEqual(frames[2].gl.upload.firstPixel, [24, 112, 170, 0])
+      assert.deepEqual(frames[2].gl.upload.firstPixel, [170, 112, 24, 0])
       assert.deepEqual(frames[2].markers, Array(6).fill([0, 0, 0, 0]))
     }
-    console.log('PASS browser worker scoped WASM upload, one draw per tick, exact RGBA8 and opaque composite at 8 and 1024')
+    console.log('PASS browser worker integer frame graph, no CPU materialization, exact display pixels at 8 and 1024')
+    const fixtures = [
+      [evidence.demos.original, [3, 4, 4], 1, 2, 3],
+      [evidence.demos.chain, [4, 5, 5], 2, 2, 3],
+      [evidence.mixed, [6, 6, 6], 3, 3, 4],
+      [evidence.linear, [8, 8, 8], 5, 3, 4]
+    ]
+    for (const [fixture, expectedNodes, passes, uploads, peak] of fixtures) {
+      const bytes = fixture.size ** 2 * 4
+      assert.equal(fixture.gpu.stats.totals.composition_passes, passes * 3)
+      assert.equal(fixture.gpu.stats.totals.texture_bytes, peak * bytes)
+      assert.equal(fixture.gpu.stats.totals.texture_peak_bytes, peak * bytes)
+      for (const [index, frame] of fixture.frames.entries()) {
+        assert.deepEqual(frame.difference, null)
+        assert.deepEqual(frame.opaqueDifference, null)
+        assert.deepEqual(frame.gl.graph, { version: 2, nodes: expectedNodes[index] })
+        assert.equal(frame.gl.graphFrames, index + 1)
+        assert.equal(frame.gl.materializations, 0)
+        assert.equal(frame.gl.readbacks, 0)
+        assert.equal(frame.gl.feedback, 0)
+        assert.equal(frame.gl.compositionDraws, passes * (index + 1))
+        assert.equal(frame.gl.uploads, 1 + uploads * (index + 1))
+        expectTraffic(fixture.gpu.stats.frames[index].counts, {
+          scene_calls: 1, upload_calls: uploads, upload_bytes: uploads * bytes,
+          composition_passes: passes, draw_passes: passes + 1,
+          texture_bytes: index === 0 ? peak * bytes : 0, texture_peak_bytes: peak * bytes,
+          worker_transfer_calls: 1, present_calls: 1, present_bytes: bytes
+        })
+      }
+    }
+    console.log('PASS packaged demo, CPU-filtered two-upload chain, and a mixed SVG/vector/filter branch'
+      + ' match CPU display with no intermediate or final downloads')
+    console.log('PASS worker executes four explicit LINEAR operations followed by frame.over with exact CPU display')
+    const { pixel, gl: fallbackGL, counts } = evidence.fallback
+    assert.deepEqual(pixel, [18, 52, 7, 255])
+    assert.equal(fallbackGL.graphFrames, 1)
+    assert.equal(fallbackGL.materializations, 1)
+    assert.equal(fallbackGL.compositionDraws, 0)
+    assert.equal(fallbackGL.uploads, 2, 'probing and CPU fallback upload once each')
+    assert.equal(fallbackGL.allocations, 2, 'budget rejection does not grow the graph pool')
+    assert.equal(fallbackGL.readbacks, 0)
+    const bytes = 1024 ** 2 * 4
+    expectTraffic(counts, { scene_calls: 1, upload_calls: 1, upload_bytes: bytes, draw_passes: 1,
+      texture_bytes: bytes, texture_peak_bytes: bytes, fallbacks: 1,
+      worker_transfer_calls: 1, present_calls: 1, present_bytes: bytes })
+    console.log('PASS composition budget fallback materializes once before any graph work')
   }
   if (displayEvidence) {
-    const { playback, failed, bitmaps } = displayEvidence
+    const { playback, failed, rejected, bitmaps } = displayEvidence
     assert.equal(playback.firstHeld, 1)
     assert.equal(playback.secondHeld, 1)
     assert.equal(playback.afterPause.frames, 0)
@@ -349,7 +427,7 @@ try {
     assert.equal(playback.afterStop.oldClosed, true)
     assert.equal(playback.afterStop.oldWorkerTerminated, true)
     assert.deepEqual(playback.replay,
-      { pixel: [255, 0, 255, 255], seconds: 0, textureBytes: 256, totalTextureBytes: 512 })
+      { pixel: [255, 0, 255, 255], seconds: 0, textureBytes: 256, totalTextureBytes: 768 })
     assert.equal(playback.loop.length, 12)
     assert.ok(playback.loop.every(seconds => 0 <= seconds && seconds < 0.11))
     assert.ok(playback.loop.some((seconds, index, times) => index > 0 && seconds < times[index - 1]))
@@ -361,6 +439,20 @@ try {
     assert.equal(failed.stats.latest.counts.scene_calls, 1)
     assert.equal(failed.stats.latest.counts.present_calls, 0)
     console.log('PASS browser worker bitmap cleanup after pause, stop, replacement, replay, loop and presentation failure')
+    assert.match(rejected.message, /Invalid WASI frame graph descriptor/)
+    assert.equal(rejected.frames, 0)
+    assert.deepEqual(rejected.pixel, [0, 0, 0, 0])
+    assert.equal(rejected.gl.graphFrames, 1)
+    assert.equal(rejected.gl.materializations, 0)
+    assert.equal(rejected.gl.uploads, 1, 'only the renderer selection probe uploads')
+    assert.equal(rejected.gl.draws, 1, 'only the renderer selection probe draws')
+    assert.equal(rejected.stats.latest.outcome, 'failed')
+    assert.equal(rejected.stats.latest.counts.scene_calls, 1)
+    assert.equal(rejected.stats.latest.counts.present_calls, 0)
+    await evaluate(`document.querySelector('#invalid-frame-graph').scrollIntoView()`)
+    await screenshot('invalid-frame-graph')
+    await evaluate(`document.querySelector('#invalid-frame-graph').remove()`)
+    console.log('PASS browser rejected a malformed frame graph before frame upload, draw or pixel publication')
   }
   if (shaderContract) {
     const bytes = await readFile(new URL('../../../tests/gpu/shader-checker.json', import.meta.url))
@@ -387,6 +479,158 @@ try {
     if (process.env.FREEJ_BROWSER_SHADER_EVIDENCE)
       await writeFile(process.env.FREEJ_BROWSER_SHADER_EVIDENCE, JSON.stringify(evidence, null, 2) + '\n')
     console.log('PASS WebGL 2 shader contract: two exact offscreen fixtures and five detecting mutations')
+  }
+  if (webglRequired) {
+    const raw = Boolean(screenshots && !viewport)
+    const evidence = await evaluate(`(${exerciseIntegerComposition})(${JSON.stringify(composeFixture)},${JSON.stringify(quantizedFixture)},${raw})`)
+    assert.match(evidence.renderer, /SwiftShader/i)
+    assert.deepEqual(evidence.uploaded, [1, 2])
+    assert.deepEqual(evidence.captures.map(({ name }) => name), ['zero', 'one', 'below-half', 'half',
+      'above-half', 'branched-chain'])
+    for (const [index, capture] of evidence.captures.entries()) {
+      assert.deepEqual(capture.mismatch, null, capture.name + ' must match the independent CPU oracle')
+      assert.equal(capture.bytes, 256 ** 2 * 4)
+      assert.equal(capture.counts.upload_calls, 2)
+      assert.equal(capture.counts.upload_bytes, 2 * capture.bytes)
+      assert.equal(capture.counts.composition_passes, index === 5 ? 3 : 1)
+      assert.equal(capture.counts.draw_passes, capture.counts.composition_passes)
+      assert.equal(capture.counts.texture_peak_bytes, 3 * capture.bytes)
+      assert.equal(capture.counts.texture_bytes, index === 0 ? 2 * capture.bytes : 0)
+      if (raw) {
+        const bytes = Buffer.from(capture.raw, 'base64')
+        assert.equal(sha256(bytes), capture.sha256)
+        await writeFile(join(screenshots, 'compose-' + capture.name + '.bgra'), bytes)
+        delete capture.raw
+      }
+    }
+    assert.ok(evidence.control.firstMismatch, 'float32 opacity mutation must alter pixels')
+    assert.deepEqual([evidence.control.expected, evidence.control.actual], [127, 128])
+    if (screenshots) await writeFile(join(screenshots, 'composition-fixtures.json'), JSON.stringify(evidence, null, 2) + '\n')
+    console.log('PASS integer texture composition: 5 × 65,536 alpha pairs, hidden RGB, branched chain and float32 detecting control')
+    const linear = await evaluate(`(${exerciseLinearBlends})(${JSON.stringify(composeFixture)},${JSON.stringify(reversedBlendFixture)},${raw})`)
+    const modes = ['add', 'subtract', 'difference', 'multiply']
+    const variants = ['full', 'half', 'zero', 'swapped', 'aliased']
+    assert.deepEqual(linear.captures.map(capture => [capture.mode, capture.fixture]),
+      modes.flatMap(mode => variants.map(fixture => [mode, fixture])))
+    for (const capture of linear.captures) {
+      assert.deepEqual(capture.mismatch, null, capture.mode + '/' + capture.fixture)
+      const uploads = capture.fixture === 'aliased' ? 1 : 2
+      assert.equal(capture.counts.upload_calls, uploads)
+      assert.equal(capture.counts.upload_bytes, uploads * capture.bytes)
+      assert.equal(capture.counts.composition_passes, 1)
+      assert.equal(capture.counts.texture_peak_bytes, (uploads + 1) * capture.bytes)
+      if (raw) {
+        const bytes = Buffer.from(capture.raw, 'base64')
+        assert.equal(sha256(bytes), capture.sha256)
+        await writeFile(join(screenshots, 'blend-' + capture.mode + '-' + capture.fixture + '.rgba'), bytes)
+        delete capture.raw
+      }
+    }
+    assert.ok(linear.reversedControl, 'reversing source and destination must alter subtract pixels')
+    if (screenshots) await writeFile(join(screenshots, 'linear-blend-fixtures.json'), JSON.stringify(linear, null, 2) + '\n')
+    console.log('PASS four integer blend modes: 20 RGBA fixtures and reversed-subtraction detecting control')
+    const recovery = await evaluate(`(${exerciseRecovery})(${JSON.stringify(displayURL)},(${installRecoveryWorker}))`)
+    assert.equal(recovery.supported, true, 'the software WebGL lane must exercise real WEBGL_lose_context')
+    assert.deepEqual(recovery.selections.map(({ selected, code }) => [selected, code ?? null]), [
+      ['webgl2', null], ['webgl2', null], [null, 'webgl2-limits'], ['cpu', 'webgl2-limits']
+    ])
+    assert.deepEqual(recovery.frames.map(({ fault }) => fault), [
+      'before-upload', 'between-passes', 'before-publication', 'draw-error', 'fence-timeout'
+    ])
+    for (const [index, { fault, recovered, restored, heldDrain }] of recovery.frames.entries()) {
+      assert.equal(recovered.counts.scene_calls, 1)
+      assert.equal(recovered.counts.wasm_output_copy_calls, 1)
+      assert.equal(recovered.counts.download_calls, 0)
+      assert.equal(recovered.counts.fallbacks, 1)
+      const retires = fault === 'draw-error' || fault === 'fence-timeout'
+      assert.equal(recovered.resources.textureBytes, retires ? 3 * 8 * 8 * 4 : 0)
+      assert.equal(recovered.resources.pendingFence, false)
+      assert.equal(recovered.resources.retiredFence, retires)
+      assert.equal(recovered.test.evaluations, 2 * (index + 1))
+      assert.equal(recovered.test.materializations, index + 1)
+      assert.equal(recovered.test.transferReservations, index + 1)
+      assert.equal(recovered.test.fences, Number(retires))
+      assert.equal(restored.counts.scene_calls, 1)
+      assert.equal(restored.counts.wasm_output_copy_calls, 0)
+      assert.equal(restored.counts.download_calls, 0)
+      assert.equal(restored.counts.composition_passes, 2)
+      assert.equal(restored.resources.epoch, recovered.resources.epoch)
+      assert.equal(restored.resources.textureBytes, 3 * 8 * 8 * 4)
+      assert.equal(restored.resources.pendingFence, false)
+      assert.equal(restored.resources.retiredFence, false)
+      assert.equal(restored.test.materializations, index + 1 + heldDrain.length)
+      assert.equal(restored.test.transferReservations, index + 2 + heldDrain.length)
+      if (fault === 'before-upload') assert.equal(recovered.counts.draw_passes, 0)
+      if (fault === 'between-passes') assert.equal(recovered.counts.composition_passes, 1)
+      if (fault === 'before-publication') {
+        assert.equal(recovered.counts.draw_passes, 3)
+        assert.equal(recovered.test.closedBitmaps, 2, 'the rejected bitmap is closed in its producing worker')
+      }
+      if (fault === 'fence-timeout') {
+        assert.ok(recovered.test.waits > 1)
+        assert.equal(heldDrain.length, 4)
+        for (const point of heldDrain) {
+          assert.equal(point.counts.scene_calls, 1)
+          assert.equal(point.counts.draw_passes, 0)
+          assert.equal(point.counts.upload_calls, 0)
+          assert.equal(point.counts.fallbacks, 1)
+          assert.equal(point.test.allocations, recovered.test.allocations)
+          assert.deepEqual(point.resources, recovered.resources)
+        }
+      }
+    }
+    const isolated = recovery.frames[0].isolated
+    assert.equal(isolated.recovery, undefined)
+    assert.equal(isolated.evaluations, 1)
+    assert.equal(isolated.resources.epoch, 1)
+    assert.deepEqual(recovery.initial, recovery.stillHeld)
+    assert.equal(recovery.steady.length, 80)
+    for (const point of recovery.steady) {
+      assert.deepEqual(point, recovery.steady[0])
+      assert.equal(point.pending, false)
+      assert.equal(point.fences, 0)
+      assert.equal(point.textures, 3)
+    }
+    for (const [index, receipt] of recovery.receipts.entries()) {
+      assert.equal(receipt.type, 'closed')
+      assert.equal(receipt.resources.textureBytes, 0)
+      assert.equal(receipt.resources.pendingFence, false)
+      for (const key of ['textures', 'programs', 'framebuffers', 'fences']) assert.equal(receipt.test[key], 0)
+      assert.equal(receipt.test.evaluations, index === 0 ? recovery.pendingId : 1)
+    }
+    console.log('PASS worker recovery keeps one evaluation through real context loss at three stages, draw failure and fence timeout')
+    console.log('PASS recovery resources plateau across 80 frames, isolate two workers, retain held pixels and drain on cancellation')
+    const recovered = await evaluate(`(${showRecoveredPlayer})(${JSON.stringify(displayURL)},(${installRecoveryWorker}))`)
+    assert.equal(recovered.frames, 1)
+    assert.deepEqual(recovered.pixel, [17, 34, 51, 255])
+    assert.equal(recovered.status.recovery.code, 'webgl2-context-lost')
+    assert.deepEqual(recovered.peer.pixel, [116, 50, 162, 255])
+    assert.equal(recovered.peer.status.selected, 'webgl2')
+    assert.equal(recovered.peer.status.contextEpoch, 1)
+    assert.equal(recovered.peer.status.recovery, undefined)
+    await screenshot('renderer-cpu-recovery')
+    const restored = await evaluate('window.freejFinishRecovery()')
+    assert.equal(restored.frames, 2)
+    assert.deepEqual(restored.pixel, [42, 136, 98, 255])
+    assert.equal(restored.status.recovery, undefined)
+    assert.equal(restored.status.selected, 'webgl2')
+    assert.equal(restored.status.contextEpoch, recovered.status.contextEpoch)
+    await screenshot('renderer-context-restored')
+    const closed = await evaluate('window.freejCloseRecovery()')
+    for (const resources of Object.values(closed)) {
+      assert.equal(resources.textureBytes, 0)
+      assert.equal(resources.pendingFence, false)
+      assert.equal(resources.retiredFence, false)
+    }
+    const resize = await evaluate(`(${verifyPlayerResize})(${JSON.stringify(displayURL)})`)
+    assert.deepEqual(resize, {
+      original: { frames: 1, size: [8, 8], pixel: [33, 51, 69, 255] },
+      resized: { error: 'canvas-resized', frames: 1 },
+      restarted: { frames: 2, size: [16, 8], pixel: [135, 169, 203, 255] }
+    })
+    if (screenshots) await writeFile(join(screenshots, 'renderer-recovery.json'),
+      JSON.stringify({ ...recovery, player: { recovered, restored, closed }, resize }, null, 2) + '\n')
+    console.log('PASS two players isolate epochs and a resized player rejects old pixels before restarting at the new extent')
   }
   await evaluate(`document.querySelector('[data-play="inline"]').click();
     document.querySelector('[data-play="external"]').click()`)
@@ -557,8 +801,8 @@ try {
           const { type } = await request({ type: 'load', source: input.source, width: input.width, height: input.height });
           if (type !== 'ready') throw Error('Expected a ready worker');
           const captures = [];
-          for (const [seconds, pointerEvents] of input.ticks) {
-            const frame = await request({ type: 'frame', seconds, pointerEvents });
+          for (const [index, [seconds, pointerEvents]] of input.ticks.entries()) {
+            const frame = await request({ type: 'frame', frameId: index + 1, seconds, pointerEvents });
             if (frame.type !== 'frame' || !(frame.pixels instanceof Uint8ClampedArray))
               throw Error('Expected transferred CPU RGBA8 bytes');
             const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', frame.pixels));

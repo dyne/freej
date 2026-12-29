@@ -1,42 +1,26 @@
-// The presentation program is local to the worker. Portable scene operation
-// shaders use the separate versioned operation contract.
-const vertex = `#version 300 es
-precision highp float;
-precision highp int;
-out vec2 uv;
-void main() {
-  vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
-  gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
-  uv = vec2(corner.x, 1.0 - corner.y);
-}`
+import { checkWebgl, createWebglCompositor, createWebglProgram, requireUniform, requireWebgl } from './webgl-compose.mjs'
 
+const fenceTimeoutMs = 1000
+
+// Offscreen composition addresses the first logical row as texture row zero.
+// Only this program flips rows for the canvas and converts bytes to display
+// values. The default framebuffer uses straight alpha.
 const fragment = `#version 300 es
 precision highp float;
-uniform sampler2D frameTexture;
-in vec2 uv;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D frameTexture;
+uniform bool sourceIsBgra;
 layout(location = 0) out vec4 pixel;
 void main() {
-  pixel = texture(frameTexture, uv);
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  at.y = textureSize(frameTexture, 0).y - 1 - at.y;
+  uvec4 bytes = texelFetch(frameTexture, at, 0);
+  pixel = vec4(sourceIsBgra ? bytes.bgra : bytes) / 255.0;
 }`
 
-function requireWebgl(condition, code, message) {
-  if (!condition) throw Object.assign(new Error(message), { code })
-}
-
-function attach(gl, program, type, source) {
-  const shader = gl.createShader(type)
-  requireWebgl(shader, 'webgl2-allocation', 'Could not allocate the WebGL 2 presentation shader.')
-  try {
-    gl.shaderSource(shader, source)
-    gl.compileShader(shader)
-    requireWebgl(gl.getShaderParameter(shader, gl.COMPILE_STATUS), 'webgl2-shader',
-      'Could not compile the WebGL 2 presentation shader.')
-    gl.attachShader(program, shader)
-  } finally { gl.deleteShader(shader) }
-}
-
-// Probe a private canvas on the worker. A successful probe owns its context,
-// texture and program for the lifetime of the selected worker session.
+// A successful probe owns its canvas, texture pool and programs for the
+// lifetime of the selected worker session.
 export function probeWebglPresenter(width, height) {
   requireWebgl(typeof OffscreenCanvas === 'function', 'offscreen-unavailable',
     'WebGL 2 presentation requires worker OffscreenCanvas.')
@@ -47,92 +31,204 @@ export function probeWebglPresenter(width, height) {
     antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false })
   requireWebgl(gl, 'webgl2-unavailable', 'WebGL 2 is unavailable in the FreeJ worker.')
 
-  let program, texture
-  function close() {
-    if (texture) gl.deleteTexture(texture)
+  let program, compositor, sourceIsBgra, flight, retired
+  let epoch = 1, closed = false, lost = false
+  let sceneWidth = width, sceneHeight = height
+
+  function releaseFlight(ticket) {
+    if (flight !== ticket || !ticket) return
+    gl.deleteSync(ticket.fence)
+    flight = null
+  }
+  function releaseGraphics() {
+    compositor?.close()
     if (program) gl.deleteProgram(program)
-    gl.getExtension('WEBGL_lose_context')?.loseContext()
+    compositor = program = sourceIsBgra = null
   }
-  function check(code, message) {
-    requireWebgl(!gl.isContextLost() && gl.getError() === gl.NO_ERROR, code, message)
+  function invalidate() {
+    epoch++
+    releaseFlight(flight)
+    if (retired?.fence) gl.deleteSync(retired.fence)
+    retired = null
+    releaseGraphics()
   }
-  function resize(w, h) {
+  function markLost() {
+    if (!closed && !lost) {
+      lost = true
+      invalidate()
+    }
+  }
+  function onLost(event) {
+    event.preventDefault()
+    markLost()
+  }
+  function onRestored() {
+    lost = false
+  }
+  canvas.addEventListener?.('webglcontextlost', onLost)
+  canvas.addEventListener?.('webglcontextrestored', onRestored)
+
+  function close() {
+    if (closed) return
+    closed = true
+    canvas.removeEventListener?.('webglcontextlost', onLost)
+    canvas.removeEventListener?.('webglcontextrestored', onRestored)
+    invalidate()
+    if (!gl.isContextLost()) gl.getExtension('WEBGL_lose_context')?.loseContext()
+  }
+  function requireContext() {
+    requireWebgl(!closed, 'webgl2-closed', 'The WebGL 2 presenter is closed.')
+    if (gl.isContextLost()) markLost()
+    requireWebgl(!lost, 'webgl2-context-lost', 'The WebGL 2 scene context is lost.')
+  }
+  function resetAfterFailure() {
+    if (gl.isContextLost()) markLost()
+    else if (!closed && !lost) {
+      // Prior commands may still reference the texture pool. Keep one
+      // retiring epoch and use CPU pixels until its fence completes. A broken
+      // fence leaves that epoch quarantined until context loss or shutdown.
+      retired = { fence: flight?.fence ?? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) }
+      flight = null
+      epoch++
+      gl.flush()
+    }
+  }
+  function collectRetired() {
+    if (!retired) return
+    const status = retired.fence ? gl.clientWaitSync(retired.fence, 0, 0) : gl.WAIT_FAILED
+    requireContext()
+    requireWebgl(status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED,
+      'webgl2-draining', 'The previous WebGL 2 epoch is still retiring.')
+    gl.deleteSync(retired.fence)
+    retired = null
+    releaseGraphics()
+  }
+  function resizeTarget(w, h) {
+    const textureBytes = compositor.resize(w, h)
     canvas.width = w
     canvas.height = h
     requireWebgl(gl.drawingBufferWidth === w && gl.drawingBufferHeight === h,
       'webgl2-limits', 'The WebGL 2 drawing buffer cannot fit the scene.')
-    gl.viewport(0, 0, w, h)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
-    check('webgl2-format', 'Could not allocate the WebGL 2 RGBA8 scene texture.')
-    return w * h * 4
+    return textureBytes
   }
-  function upload(pixels) {
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, canvas.width, canvas.height,
-      gl.RGBA, gl.UNSIGNED_BYTE, pixels)
-    check('webgl2-upload', 'The WebGL 2 scene upload failed.')
+  function resize(w, h) {
+    requireContext()
+    requireWebgl(!flight && !retired, 'webgl2-busy', 'The WebGL 2 drawable has outstanding work.')
+    sceneWidth = w
+    sceneHeight = h
+    return resizeTarget(w, h)
   }
-  function draw() {
+  function draw(texture, bgra, counts) {
+    gl.viewport(0, 0, canvas.width, canvas.height)
+    gl.useProgram(program)
+    gl.uniform1i(sourceIsBgra, bgra ? 1 : 0)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, texture)
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
-    check('webgl2-draw', 'The WebGL 2 presentation draw failed.')
+    counts.draw_passes++
+    checkWebgl(gl, 'webgl2-draw', 'The WebGL 2 presentation draw failed.')
   }
-  const takeBitmap = () => canvas.transferToImageBitmap()
+  function buildPrograms() {
+    program = createWebglProgram(gl, fragment, 'presentation')
+    gl.useProgram(program)
+    gl.uniform1i(requireUniform(gl, program, 'frameTexture'), 0)
+    sourceIsBgra = requireUniform(gl, program, 'sourceIsBgra')
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
+    if ('drawingBufferColorSpace' in gl) gl.drawingBufferColorSpace = 'srgb'
+    if ('unpackColorSpace' in gl) gl.unpackColorSpace = 'srgb'
+    compositor = createWebglCompositor(gl)
+  }
+
+  function submit(graph, bgra, pixels, counts) {
+    requireContext()
+    requireWebgl(!flight, 'webgl2-busy', 'The WebGL 2 drawable has an outstanding frame.')
+    collectRetired()
+    try {
+      if (!compositor) {
+        buildPrograms()
+        counts.texture_bytes += resizeTarget(sceneWidth, sceneHeight)
+      }
+      const texture = compositor.render(graph, bgra, counts)
+      if (texture) draw(texture, true, counts)
+      else {
+        counts.fallbacks++
+        draw(compositor.uploadRgba(pixels(), counts), false, counts)
+      }
+      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+      requireWebgl(fence, 'webgl2-fence', 'Could not fence the WebGL 2 frame.')
+      flight = { fence, epoch, width: canvas.width, height: canvas.height }
+      gl.flush()
+      return flight
+    } catch (error) {
+      resetAfterFailure()
+      throw error
+    }
+  }
+
+  async function publish(ticket, signal) {
+    const deadline = performance.now() + fenceTimeoutMs
+    function verify() {
+      signal.throwIfAborted()
+      requireContext()
+      requireWebgl(flight === ticket && ticket.epoch === epoch &&
+        ticket.width === canvas.width && ticket.height === canvas.height,
+      'webgl2-stale-frame', 'The WebGL 2 frame no longer owns its drawable.')
+    }
+    try {
+      for (;;) {
+        verify()
+        const status = gl.clientWaitSync(ticket.fence, 0, 0)
+        requireContext()
+        if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) break
+        requireWebgl(status === gl.TIMEOUT_EXPIRED, 'webgl2-fence', 'Waiting for the WebGL 2 frame failed.')
+        requireWebgl(performance.now() < deadline, 'webgl2-timeout', 'The WebGL 2 frame fence timed out.')
+        await new Promise(resolve => setTimeout(resolve, 2))
+      }
+      const bitmap = canvas.transferToImageBitmap()
+      try {
+        verify()
+        checkWebgl(gl, 'webgl2-bitmap', 'Could not acquire the WebGL 2 output bitmap.')
+        requireWebgl(bitmap.width === ticket.width && bitmap.height === ticket.height,
+          'webgl2-bitmap', 'The WebGL 2 output bitmap has an invalid extent.')
+        return bitmap
+      } catch (error) {
+        bitmap.close()
+        throw error
+      }
+    } catch (error) {
+      if (!signal.aborted) resetAfterFailure()
+      throw error
+    } finally { releaseFlight(ticket) }
+  }
+
+  function resources() {
+    return { epoch, textureBytes: compositor?.textureBytes() ?? 0,
+      pendingFence: Boolean(flight), retiredFence: Boolean(retired) }
+  }
 
   try {
     const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE)
     const [maxWidth, maxHeight] = gl.getParameter(gl.MAX_VIEWPORT_DIMS)
     requireWebgl(width <= Math.min(maxTexture, maxWidth) && height <= Math.min(maxTexture, maxHeight),
       'webgl2-limits', 'The WebGL 2 limits cannot fit the scene.')
-    program = gl.createProgram()
-    texture = gl.createTexture()
-    requireWebgl(program && texture, 'webgl2-allocation', 'Could not allocate WebGL 2 presentation resources.')
-    attach(gl, program, gl.VERTEX_SHADER, vertex)
-    attach(gl, program, gl.FRAGMENT_SHADER, fragment)
-    gl.linkProgram(program)
-    requireWebgl(gl.getProgramParameter(program, gl.LINK_STATUS), 'webgl2-shader',
-      'Could not link the WebGL 2 presentation program.')
-    const sampler = gl.getUniformLocation(program, 'frameTexture')
-    requireWebgl(sampler !== null, 'webgl2-shader', 'The WebGL 2 presentation sampler is unavailable.')
-    gl.useProgram(program)
-    gl.uniform1i(sampler, 0)
-    gl.activeTexture(gl.TEXTURE0)
-    gl.bindTexture(gl.TEXTURE_2D, texture)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
-    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
-    if ('drawingBufferColorSpace' in gl) gl.drawingBufferColorSpace = 'srgb'
-    if ('unpackColorSpace' in gl) gl.unpackColorSpace = 'srgb'
-    gl.disable(gl.BLEND)
-    gl.disable(gl.DITHER)
-    resize(2, 2)
-    const framebuffer = gl.createFramebuffer()
-    requireWebgl(framebuffer, 'webgl2-allocation', 'Could not allocate the WebGL 2 probe framebuffer.')
-    try {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer)
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0)
-      requireWebgl(gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,
-        'webgl2-format', 'The WebGL 2 RGBA8 framebuffer is incomplete.')
-    } finally {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-      gl.deleteFramebuffer(framebuffer)
-    }
+    buildPrograms()
+    resizeTarget(2, 2)
 
-    // Exercise the same upload, program, default target and bitmap creation
-    // used for playback. The probe never requests a synchronous readback.
-    upload(new Uint8Array([
+    // Verify integer attachment admission, upload, the display program and a
+    // bitmap using the same operations as playback, with no synchronous read.
+    const counts = { upload_calls: 0, upload_bytes: 0, draw_passes: 0 }
+    const texture = compositor.uploadRgba(new Uint8Array([
       255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255
-    ]))
-    draw()
-    const bitmap = takeBitmap()
+    ]), counts)
+    draw(texture, false, counts)
+    const bitmap = canvas.transferToImageBitmap()
     try {
       requireWebgl(bitmap.width === 2 && bitmap.height === 2, 'bitmap-unavailable',
         'WebGL 2 could not produce a presentation ImageBitmap.')
     } finally { bitmap.close() }
-    return { resize, upload, draw, takeBitmap, close }
+    return { resize, submit, publish, resources, close }
   } catch (error) {
     close()
     throw error

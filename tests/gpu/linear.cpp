@@ -38,11 +38,12 @@ int main(int argc,char **argv) {
         {"device",SDL_GetStringProperty(props,SDL_PROP_GPU_DEVICE_NAME_STRING,"unknown")}};
       PlacementRenderer renderer(device);
       for(const char *mode:{"ADD","SUB","MEAN","ABSDIFF","MULT","REDMASK"})
-      for(unsigned threshold:{0,1,127,128,254,255})for(unsigned opacity:{0,1,127,254,255})
+      for(unsigned threshold:{0,1,127,128,254,255})for(unsigned opacity:{0,1,127,128,254,255})
       for(bool exhaustive:{true,false}) {
         if(std::string(mode)!="REDMASK" && threshold!=0)continue;
         if(exhaustive && opacity!=255)continue;
         const int w=exhaustive?256:17,h=exhaustive?256:7,sw=exhaustive?w:19,sh=exhaustive?h:9;
+        const int x=exhaustive?0:opacity==128?-4:-2, y=exhaustive?0:opacity==128?1:-1;
         SdlScreen screen(true);require(screen.init(w,h,32),"CPU screen");
         Tile tile(1,sw,sh,false);require(screen.add_layer(&tile),"attach linear layer");
         for(int y=0;y<h;++y)for(int x=0;x<w;++x) {
@@ -62,7 +63,7 @@ int main(int argc,char **argv) {
         tile.geo.bytewidth=freej_engine::FrameAccess::layer(tile)->layout.stride_bytes;
         require(tile.set_blit(mode),"select production linear mode");
         if(std::string(mode)=="REDMASK") {float live=threshold;std::memcpy(tile.current_blit->parameters.begin()->value,&live,sizeof(live));}
-        tile.blitter->set_placement(SDL_Rect{exhaustive?0:-2,exhaustive?0:-1,sw,sh},LayoutFit::stretch,opacity);tile.need_crop=true;
+        tile.blitter->set_placement(SDL_Rect{x,y,sw,sh},LayoutFit::stretch,opacity);tile.need_crop=true;
         auto frozen=freeze_layers(screen,observed.generation,true);require(frozen.size()==1,"frozen input count");
         auto plan=plan_placement(frozen[0],w,h);require(plan.supported(),plan.reason);
         if(frames==0) {
@@ -134,7 +135,8 @@ int main(int argc,char **argv) {
         for(unsigned i=0;i<cpu.size();++i)if(cpu[i]!=gpu[i]) {if(!mismatch)first=i;++mismatch;maximum=std::max(maximum,unsigned(std::abs(int(cpu[i])-gpu[i])));}
         auto offset=cpuFile.tellp();cpuFile.write(reinterpret_cast<char*>(cpu.data()),cpu.size());gpuFile.write(reinterpret_cast<char*>(gpu.data()),gpu.size());
         cases.emplace_back(Json::Object{{"mode",mode},{"threshold",int(threshold)},{"opacity",int(opacity)},{"exhaustive",exhaustive},
-          {"width",w},{"height",h},{"offset",int(offset)},{"bytes",int(cpu.size())},{"mismatches",int(mismatch)},
+          {"width",w},{"height",h},{"originX",x},{"originY",y},{"sourceWidth",sw},{"sourceHeight",sh},
+          {"offset",int(offset)},{"bytes",int(cpu.size())},{"mismatches",int(mismatch)},
           {"maximum",int(maximum)},{"firstX",int(first/4%w)},{"firstY",int(first/4/w)},{"firstChannel",int(first%4)}});
         ++frames;if(mismatch)++failed;
         const auto reject=[&](FrozenDraw draw,const char *label,const char *reason) {

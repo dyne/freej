@@ -17,6 +17,32 @@ forced=env.get('FREEJ_GPU_TEST_ICD')
 if forced:
     if not Path(forced).is_file():raise RuntimeError('explicit ICD missing')
     env.update(VK_DRIVER_FILES=forced,VK_ICD_FILENAMES=forced)
+
+def oracle(case):
+    """Derive bytes from the input pattern and placement, independent of both native implementations."""
+    operations = {
+        'ADD': lambda s, d: min(255, s + d),
+        'SUB': lambda s, d: max(0, s - d),
+        'ABSDIFF': lambda s, d: abs(s - d),
+        'MULT': lambda s, d: min(255, s * d),
+    }
+    operation = operations[case['mode']]
+    pixels = bytearray()
+    opacity = case['opacity']
+    for y in range(case['height']):
+        for x in range(case['width']):
+            sx, sy = x - case['originX'], y - case['originY']
+            covered = 0 <= sx < case['sourceWidth'] and 0 <= sy < case['sourceHeight']
+            for c in range(4):
+                d = (y + c * 61) % 256
+                if not covered:
+                    pixels.append(d)
+                else:
+                    s = (sx + c * 37 + (0 if case['exhaustive'] else sy * 71)) % 256
+                    # Interpolate relative to the unchanged destination.
+                    pixels.append(d + ((operation(s, d) - d) * opacity + 127) // 255)
+    return pixels
+
 for control in ('normal','mean','sub','mult','mask','alpha'):
     target=output/control;target.mkdir()
     command=[str(Path(driver).resolve()),str(target),control]
@@ -28,25 +54,38 @@ for control in ('normal','mean','sub','mult','mask','alpha'):
     if result.returncode==77 and not forced:sys.exit(77)
     if result.returncode:raise RuntimeError(f'exit {result.returncode}: {target}/driver.log')
     summary=json.loads((target/'results.json').read_text())
-    if summary['frames']!=66 or len(summary['rejections'])!=335:raise RuntimeError('coverage')
+    if summary['frames']!=77 or len(summary['rejections'])!=387:raise RuntimeError('coverage')
     if [x['copyBytes'] for x in summary['copyControls']]!=[0,952,1428]:raise RuntimeError('copy counter coverage')
     cpu=(target/'frames.cpu').read_bytes();gpu=(target/'frames.rgba').read_bytes()
-    failures=[];total=0;hashes=[]
+    failures=[];total=0;hashes=[];independent=0
     for i,case in enumerate(summary['cases']):
         offset=case['offset'];size=case['bytes'];a=cpu[offset:offset+size];b=gpu[offset:offset+size]
         mismatch=sum(x!=y for x,y in zip(a,b))
         if len(a)!=size or len(b)!=size or mismatch!=case['mismatches']:raise RuntimeError('capture metadata')
         if mismatch:failures.append(i)
-        hashes.append(dict(case=i,cpuSHA256=hashlib.sha256(a).hexdigest(),gpuSHA256=hashlib.sha256(b).hexdigest()))
+        receipt = dict(case=i,cpuSHA256=hashlib.sha256(a).hexdigest(),gpuSHA256=hashlib.sha256(b).hexdigest())
+        if control == 'normal' and case['mode'] in ('ADD', 'SUB', 'ABSDIFF', 'MULT'):
+            expected = oracle(case)
+            if a != expected or b != expected:
+                backend = 'cpu' if a != expected else 'vulkan'
+                observed = a if backend == 'cpu' else b
+                first = next(j for j, (want, got) in enumerate(zip(expected, observed)) if want != got)
+                raise RuntimeError(f'{backend} independent oracle mismatch {case["mode"]} opacity={case["opacity"]} byte={first}: '
+                                   f'{observed[first]} != {expected[first]}')
+            receipt['oracleSHA256'] = hashlib.sha256(expected).hexdigest()
+            independent += 1
+        hashes.append(receipt)
         if mismatch and len(failures)==1:
             (target/'first.cpu').write_bytes(a);(target/'first.rgba').write_bytes(b)
         total+=size
     if total!=len(cpu) or len(cpu)!=len(gpu):raise RuntimeError('packed size')
-    (target/'verified.json').write_text(json.dumps(dict(failures=failures,cases=hashes,bytes=total,cpuSHA256=hashlib.sha256(cpu).hexdigest(),
+    if control == 'normal' and independent != 28:raise RuntimeError('independent blend coverage')
+    (target/'verified.json').write_text(json.dumps(dict(failures=failures,cases=hashes,bytes=total,independent=independent,cpuSHA256=hashlib.sha256(cpu).hexdigest(),
         gpuSHA256=hashlib.sha256(gpu).hexdigest(),physicalGPU=False),indent=2)+'\n')
     if (control=='normal')==bool(failures):raise RuntimeError(f'{control}: {len(failures)} mismatched frames; {target}')
     if control!='normal':
         # Every hash/mismatch remains recorded; retain the first full differing
         # frame and discard redundant large mutation streams after comparison.
         (target/'frames.cpu').unlink();(target/'frames.rgba').unlink()
-print(f'PASS gpu-linear: 66 production CPU/GPU frames, 11 exhaustive RGBA pair planes, 335 exact rejection controls and five semantic mutations; {output}')
+print(f'PASS gpu-linear: 77 production CPU/GPU frames, 28 independent byte oracles, 11 exhaustive RGBA pair planes, '
+      f'387 exact rejection controls and five semantic mutations; {output}')

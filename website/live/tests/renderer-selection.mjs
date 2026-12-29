@@ -179,10 +179,10 @@ function mockOffscreen(t, failure) {
   for (const name of ('MAX_TEXTURE_SIZE MAX_VIEWPORT_DIMS VERTEX_SHADER FRAGMENT_SHADER COMPILE_STATUS LINK_STATUS ' +
       'TEXTURE0 TEXTURE_2D TEXTURE_MIN_FILTER TEXTURE_MAG_FILTER NEAREST TEXTURE_WRAP_S TEXTURE_WRAP_T CLAMP_TO_EDGE ' +
       'UNPACK_ALIGNMENT UNPACK_FLIP_Y_WEBGL UNPACK_PREMULTIPLY_ALPHA_WEBGL UNPACK_COLORSPACE_CONVERSION_WEBGL NONE ' +
-      'BLEND DITHER RGBA8 RGBA UNSIGNED_BYTE FRAMEBUFFER FRAMEBUFFER_COMPLETE COLOR_ATTACHMENT0 TRIANGLE_STRIP NO_ERROR').split(' '))
+      'BLEND DITHER RGBA8UI RGBA_INTEGER UNSIGNED_BYTE FRAMEBUFFER FRAMEBUFFER_COMPLETE COLOR_ATTACHMENT0 TRIANGLE_STRIP NO_ERROR').split(' '))
     gl[name] = Symbol(name)
   for (const name of ('deleteTexture deleteProgram shaderSource compileShader attachShader deleteShader linkProgram ' +
-      'useProgram uniform1i activeTexture bindTexture texParameteri pixelStorei disable viewport texImage2D ' +
+      'useProgram uniform1i activeTexture bindTexture texParameteri pixelStorei disable viewport texStorage2D ' +
       'bindFramebuffer framebufferTexture2D deleteFramebuffer texSubImage2D').split(' ')) gl[name] = () => {}
   install(t, 'OffscreenCanvas', class {
     constructor(width, height) { Object.assign(this, { width, height }); canvas = this; calls.canvases++ }
@@ -226,8 +226,125 @@ test('CPU worker load and render never request WebGL', async t => {
   const { send, messages } = await workerMessages(t)
   const source = 'function scene(frame) { return frame.vector(g => g.clear(0x123401ff)); }'
   await send({ type: 'load', source, width: 8, height: 8 })
-  await send({ type: 'frame', seconds: 0, pointerEvents: [] })
+  await send({ type: 'frame', frameId: 1, seconds: 0, pointerEvents: [] })
   assert.deepEqual(messages.map(({ type }) => type), ['ready', 'frame'])
   assert.deepEqual(Array.from(messages[1].pixels.slice(0, 4)), [18, 52, 1, 255])
   assert.equal(calls.canvases, 0)
+})
+
+function playerHarness(t, { renderer = 'cpu', lostContext = false } = {}) {
+  const workers = [], drawn = [], callbacks = [], errors = [], frames = []
+  let player
+  t.after(() => player?.stop())
+  install(t, 'Worker', class {
+    messages = []
+    constructor() { workers.push(this) }
+    postMessage(data) { this.messages.push(data) }
+    terminate() { this.closed = true }
+    reply(data) { this.onmessage({ data }) }
+  })
+  install(t, 'requestAnimationFrame', callback => callbacks.push(callback))
+  install(t, 'cancelAnimationFrame', () => { callbacks.length = 0 })
+  install(t, 'ImageData', class { constructor(bytes) { this.bytes = bytes } })
+  const canvas = { width: 8, height: 8, getContext: () => ({
+    isContextLost: () => lostContext,
+    putImageData: image => { if (!lostContext) drawn.push(image.bytes[0]) }
+  }) }
+  player = createFreejPlayer(canvas, { text: '' }, { renderer, frameStatsLimit: 4,
+    onError: error => errors.push(error), onFrame: seconds => frames.push(seconds) })
+  return { player, canvas, workers, drawn, errors, frames, tick: time => callbacks.shift()(time) }
+}
+
+test('a late duplicate cannot consume another pending frame or report its error', async t => {
+  const { player, workers, drawn, errors, tick } = playerHarness(t)
+  player.play()
+  await Promise.resolve()
+  const [worker] = workers
+  worker.reply({ type: 'ready' })
+  tick(0)
+  const one = worker.messages.at(-1).frameId
+  worker.reply({ type: 'frame', frameId: one, pixels: new Uint8ClampedArray([1]), counts: {} })
+  tick(100)
+  const two = worker.messages.at(-1).frameId
+  assert.notEqual(one, two)
+  let closed = 0
+  worker.reply({ type: 'frame', frameId: one, bitmap: { close() { closed++ } } })
+  worker.reply({ type: 'error', frameId: one, message: 'A delayed old error' })
+  assert.equal(closed, 1)
+  assert.equal(player.frameStats().pending.length, 1)
+  worker.reply({ type: 'frame', frameId: two, pixels: new Uint8ClampedArray([2]), counts: {} })
+  assert.deepEqual(errors, [])
+  assert.deepEqual(drawn, [1, 2])
+  assert.deepEqual(player.frameStats().frames.map(sample => sample.outcome), ['completed', 'completed'])
+})
+
+test('a backing-size change rejects a pending frame and restart uses the new extent', async t => {
+  const { player, canvas, workers, drawn, errors, tick } = playerHarness(t)
+  player.play()
+  await Promise.resolve()
+  const [worker] = workers
+  worker.reply({ type: 'ready' })
+  tick(0)
+  const one = worker.messages.at(-1).frameId
+  canvas.width = 16
+  let closed = 0
+  worker.reply({ type: 'frame', frameId: one, bitmap: { close() { closed++ } }, counts: {} })
+  assert.deepEqual(errors.map(error => error.code), ['canvas-resized'])
+  assert.equal(closed, 1)
+  assert.equal(worker.closed, true)
+  assert.equal(player.frameStats().latest.outcome, 'failed')
+  assert.deepEqual(drawn, [])
+  player.play()
+  await Promise.resolve()
+  assert.deepEqual(workers[1].messages.map(({ type, width, height }) => [type, width, height]), [['load', 16, 8]])
+  workers[1].reply({ type: 'ready' })
+  tick(100)
+  const next = workers[1].messages.at(-1).frameId
+  workers[1].reply({ type: 'frame', frameId: next, pixels: new Uint8ClampedArray([2]), counts: {} })
+  assert.deepEqual(drawn, [2])
+})
+
+test('a missing worker reply times out once and a later frame is released', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { player, workers, drawn, errors, tick } = playerHarness(t)
+  player.play()
+  await Promise.resolve()
+  const [worker] = workers
+  worker.reply({ type: 'ready' })
+  tick(0)
+  const one = worker.messages.at(-1).frameId
+  t.mock.timers.tick(10000)
+  let closed = 0
+  worker.reply({ type: 'frame', frameId: one, bitmap: { close() { closed++ } } })
+  assert.equal(closed, 1)
+  assert.equal(worker.closed, true)
+  assert.deepEqual(errors.map(error => error.code), ['frame-timeout'])
+  assert.deepEqual(drawn, [])
+  assert.equal(player.frameStats().latest.outcome, 'failed')
+})
+
+test('a lost receiving 2D context reports one canvas-present error for either frame route', async t => {
+  for (const route of ['cpu-recovery', 'bitmap']) await t.test(route, async inner => {
+    const { player, workers, drawn, errors, frames, tick } = playerHarness(inner,
+      { renderer: 'webgl2', lostContext: true })
+    player.play()
+    const [worker] = workers
+    worker.reply({ type: 'renderer', selected: 'webgl2' })
+    await Promise.resolve()
+    worker.reply({ type: 'ready' })
+    tick(0)
+    const frameId = worker.messages.at(-1).frameId
+    let released = 0
+    const output = route === 'bitmap' ? { bitmap: { close() { released++ } } }
+      : { pixels: new Uint8ClampedArray(256), recovery: { code: 'webgl2-context-lost' } }
+    worker.reply({ type: 'frame', frameId, ...output, counts: {}, resources: { epoch: 2 } })
+    worker.reply({ type: 'error', frameId, message: 'A late worker error' })
+    assert.deepEqual(errors.map(error => error.code), ['canvas-present'])
+    assert.deepEqual(frames, [])
+    assert.deepEqual(drawn, [])
+    assert.equal(released, Number(route === 'bitmap'))
+    assert.equal(player.frameStats().latest.outcome, 'failed')
+    assert.equal(player.frameStats().latest.counts.present_calls, 0)
+    worker.reply({ type: 'closed' })
+  })
 })

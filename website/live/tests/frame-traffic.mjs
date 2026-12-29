@@ -10,7 +10,8 @@ export function expectTraffic(actual, expected) {
     writer_calls: 0, writer_bytes: 0,
     present_calls: 0, present_bytes: 0,
     upload_calls: 0, upload_bytes: 0, download_calls: 0, download_bytes: 0,
-    scene_calls: 0, dropped_presentations: 0, draw_passes: 0, texture_bytes: 0, fallbacks: 0
+    scene_calls: 0, dropped_presentations: 0, draw_passes: 0, composition_passes: 0,
+    texture_bytes: 0, texture_peak_bytes: 0, fallbacks: 0
   }
   assert.deepEqual(actual, { ...zero, ...expected })
 }

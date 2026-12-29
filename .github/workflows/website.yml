@@ -142,7 +142,7 @@ jobs:
           node --disable-warning=ExperimentalWarning live/tests/runtime.mjs "$RUNNER_TEMP/freej-wasi-web"
           node live/tests/shader-operations.mjs "$RUNNER_TEMP/freej-wasi-web"
           FREEJ_TEST_WASM="$RUNNER_TEMP/freej-wasi-web/freej-web.wasm" \
-            node --test live/tests/renderer-selection.mjs live/tests/frame-view.mjs
+            node --test live/tests/renderer-selection.mjs live/tests/frame-view.mjs live/tests/frame-graph.mjs
           node live/tests/deployment.mjs .vitepress/dist/freej-live
           FREEJ_BROWSER_RENDERER_SELECTION=1 node live/tests/browser.mjs .vitepress/dist "$BASE_PATH"
       - name: Require actual WebGL 2 presentation in Chrome

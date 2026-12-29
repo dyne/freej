@@ -213,8 +213,10 @@ retain every case hash/mismatch and their first differing frame.
 `gpu-linear` compares six production linear modes through the live CPU blitter
 with the Vulkan placement shader. Eleven 256x256 RGBA planes exhaust all byte
 pairs per channel, including six REDMASK thresholds (0,1,127,128,254,255).
-Asymmetric odd-width, negatively clipped tiles exercise final opacity
-0,1,127,254,255. Normal captures retain every independent CPU/GPU byte, mismatch count, maximum
+Asymmetric odd-width tiles exercise final opacity 0,1,127,128,254,255.
+The opacity-128 case leaves part of the destination outside coverage. A
+separate byte oracle checks add, subtract, absolute difference and multiply
+against both native captures. Normal captures retain every CPU/GPU byte, mismatch count, maximum
 error and first coordinate. Exact rejection controls cover every remaining
 linear name, PAST/history, custom callbacks and undefined mask parameters with
 unchanged allocation/submission counters. Five deliberately wrong operations

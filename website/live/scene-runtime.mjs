@@ -1,12 +1,23 @@
 import { ConsoleStdout, File, OpenFile, WASI } from '@bjorn3/browser_wasi_shim'
 import { createFrameStats } from './frame-stats.mjs'
+import { frameGraph, readFrameGraph } from './frame-graph.mjs'
 import { frameView } from './frame-view.mjs'
 
 // The same scene contract runs in a browser worker and in Node's WASI host.
 const shell = String.raw`
 (() => {
   const ops = Object.freeze(globalThis.__freejVectorApi());
+  const installRender = globalThis.__freejInstallRender;
+  const renderVector = globalThis.__freejVector;
+  const renderEffect = globalThis.__freejEffect;
+  const renderOver = globalThis.__freejOver;
+  const renderBlend = globalThis.__freejBlend;
   delete globalThis.__freejVectorApi;
+  delete globalThis.__freejInstallRender;
+  delete globalThis.__freejVector;
+  delete globalThis.__freejEffect;
+  delete globalThis.__freejOver;
+  delete globalThis.__freejBlend;
   const createSvg = globalThis.__freejSvgCreate;
   const accessSvg = globalThis.__freejSvgAccess;
   const renderSvg = globalThis.__freejSvgNode;
@@ -101,25 +112,38 @@ const shell = String.raw`
     stats() { return readAsset(this, "stats"); }
   };
 
-globalThis.__freejRender = function(time, width, height, input) {
-  const layers = new WeakMap();
+const LayerMap = WeakMap;
+const layerGet = Function.call.bind(LayerMap.prototype.get);
+const layerSet = Function.call.bind(LayerMap.prototype.set);
+const freeze = Object.freeze;
+installRender(function(time, width, height, input) {
+  const layers = new LayerMap();
+  let live = true;
+  const requireFrame = () => {
+    if (!live) throw Error("Expected a layer from the current frame");
+  };
   const layer = id => {
-    const handle = Object.freeze({});
-    layers.set(handle, id);
+    const handle = freeze({});
+    layerSet(layers, handle, id);
     return handle;
   };
+  const resolveLayer = handle => live ? layerGet(layers, handle) : undefined;
   const layerId = handle => {
-    const id = layers.get(handle);
+    requireFrame();
+    const id = resolveLayer(handle);
     if (id === undefined) throw Error("Expected a layer from the current frame");
     return id;
   };
-  const effect = (id, inputs, controls) =>
-    layer(__freejEffect(id.startsWith("builtin:") ? id.slice(8) : id,
-                        inputs.map(layerId), Object.entries(controls)));
-  const frame = Object.freeze({
+  const effect = (id, inputs, controls) => {
+    requireFrame();
+    return layer(renderEffect(id.startsWith("builtin:") ? id.slice(8) : id,
+      inputs.map(handle => { layerId(handle); return handle; }), Object.entries(controls), resolveLayer));
+  };
+  const frame = freeze({
     width, height,
     pointerEvents: input === undefined ? [] : JSON.parse(input),
     vector(draw) {
+      requireFrame();
       const commands = [];
       let active = true;
       const g = Object.fromEntries(ops.map(name => [name, (...args) => {
@@ -130,18 +154,24 @@ globalThis.__freejRender = function(time, width, height, input) {
       let result;
       try { result = draw(g); } finally { active = false; }
       if (result && typeof result.then === "function") throw Error("vector callbacks must be synchronous");
-      return layer(__freejVector(commands));
+      return layer(renderVector(commands));
     },
-    svg(asset) { return layer(renderSvg(assetRecord(asset).id)); },
+    svg(asset) {
+      requireFrame();
+      return layer(renderSvg(assetRecord(asset).id));
+    },
     generator(id, controls = {}) { return effect(id, [], controls); },
     filter(input, id, controls = {}) { return effect(id, [input], controls); },
     mix(id, layers, controls = {}) { return effect(id, layers, controls); },
     over(background, foreground, opacity = 1) {
-      return layer(__freejOver(layerId(background), layerId(foreground), opacity));
+      return layer(renderOver(layerId(background), layerId(foreground), opacity));
+    },
+    blend(mode, source, destination, opacity = 255, clip) {
+      return layer(renderBlend(mode, layerId(source), layerId(destination), opacity, clip));
     }
   });
-  return layerId(globalThis.scene(frame, time));
-};
+  try { return layerId(globalThis.scene(frame, time)); } finally { live = false; }
+});
 })();
 `
 
@@ -161,39 +191,46 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
   wasi.initialize(instance)
   const wasm = instance.exports
   let size = 0
+  let extent
   let running = false
   let borrowed = false
+  let graphRevision
 
   function requireUnborrowed() {
     if (borrowed) throw new Error('The current frame is still borrowed.')
   }
 
-  function drawFrame(seconds, pointerEvents = [], sample) {
-    let offset
-    if (pointerEvents.length) {
+  function evaluateFrame(seconds, pointerEvents = [], sample, record = false) {
+    graphRevision = record ? {} : null
+    const withInput = pointerEvents.length > 0
+    if (withInput) {
       const input = encoder.encode(JSON.stringify(pointerEvents))
       const address = wasm.freej_source(input.length)
       if (!address) throw new RangeError('Pointer input exceeds the 2 MiB limit.')
       new Uint8Array(wasm.memory.buffer, address, input.length).set(input)
       stats?.payload(sample, 'wasm_input_copy', input.length)
-      stats?.add(sample, 'scene_calls')
-      offset = wasm.freej_frame_input(seconds)
-    } else {
-      stats?.add(sample, 'scene_calls')
-      offset = wasm.freej_frame(seconds)
     }
+    stats?.add(sample, 'scene_calls')
+    const offset = record ? wasm.freej_frame_graph(seconds, withInput ? 1 : 0)
+      : withInput ? wasm.freej_frame_input(seconds) : wasm.freej_frame(seconds)
     if (!offset) throw new Error(text(wasm.freej_error()))
-    // Both scene evaluation and packing may grow linear memory.
+    return offset
+  }
+
+  function drawFrame(seconds, pointerEvents, sample) {
+    const offset = evaluateFrame(seconds, pointerEvents, sample)
+    // Scene evaluation may grow linear memory.
     return new Uint8ClampedArray(wasm.memory.buffer, offset, size)
   }
 
-  function copyFrame(view, sample) {
-    const pixels = view.slice()
-    stats?.payload(sample, 'wasm_output_copy', pixels.byteLength)
-    return pixels
+  function copyFrame(view, sample, destination) {
+    if (destination === undefined) destination = view.slice()
+    else destination.set(view)
+    stats?.payload(sample, 'wasm_output_copy', destination.byteLength)
+    return destination
   }
 
-  function singleFrame(seconds, pointerEvents, consume) {
+  function singleFrame(seconds, pointerEvents, consume, record = false) {
     requireUnborrowed()
     if (running) throw new Error('A frame sequence is already running.')
     if (!size) throw new Error('Load a scene before drawing.')
@@ -201,9 +238,10 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
     const sample = stats?.begin(null, seconds)
     let outcome = 'failed'
     try {
-      const view = drawFrame(seconds, pointerEvents, sample)
+      const frame = record ? evaluateFrame(seconds, pointerEvents, sample, true)
+        : drawFrame(seconds, pointerEvents, sample)
       borrowed = true
-      const result = consume(view, sample)
+      const result = consume(frame, sample)
       outcome = 'completed'
       return result
     } finally {
@@ -242,6 +280,7 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
         wasm.freej_close()
         throw error
       }
+      extent = { width, height }
       size = width * height * 4
     },
     frame(seconds, pointerEvents = []) {
@@ -299,6 +338,7 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
       if (running) throw new Error('Abort the frame sequence before closing.')
       wasm.freej_close()
       size = 0
+      graphRevision = null
     }
   }
   frameView.set(runtime, (seconds, pointerEvents, upload) => {
@@ -306,6 +346,45 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
       if (upload(pixels) !== undefined)
         throw new TypeError('The frame upload must complete synchronously without returning a value.')
     })
+  })
+  frameGraph.set(runtime, (seconds, pointerEvents, consume) => {
+    return singleFrame(seconds, pointerEvents, (offset, sample) => {
+      const graph = readFrameGraph(wasm.memory.buffer, offset, extent.width, extent.height)
+      const revision = graphRevision
+      let active = true
+      function requireGraph() {
+        if (!active) throw new Error('The frame graph is outside its callback.')
+      }
+      const bgra = id => {
+        requireGraph()
+        const node = graph.nodes[id - 1]
+        if (node?.kind !== 'source') throw new RangeError('Expected a CPU source from the frame graph.')
+        return new Uint8Array(wasm.memory.buffer, node.offset, node.length)
+      }
+      function materialized() {
+        const address = wasm.freej_frame_pixels()
+        if (!address) throw new Error(text(wasm.freej_error()))
+        return new Uint8ClampedArray(wasm.memory.buffer, address, size)
+      }
+      const pixels = () => {
+        requireGraph()
+        return materialized()
+      }
+      try {
+        if (consume(graph, bgra, pixels) !== undefined)
+          throw new TypeError('The frame graph consumer must complete synchronously without returning a value.')
+      } finally { active = false }
+      // The worker may finish the device submission asynchronously. Recovery
+      // borrows no memory and can only materialize the still-current tick.
+      return destination => {
+        requireUnborrowed()
+        if (graphRevision !== revision) throw new Error('The retained frame revision is no longer current.')
+        if (destination !== undefined && (!(destination instanceof Uint8ClampedArray) || destination.byteLength !== size))
+          throw new RangeError('CPU recovery needs an output buffer of the frame extent.')
+        graphRevision = null
+        return copyFrame(materialized(), sample, destination)
+      }
+    }, true)
   })
   return runtime
 }
