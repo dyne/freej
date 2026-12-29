@@ -1,11 +1,9 @@
 #include "artwork.h"
 #include "../engine/frame_diagnostics.h"
-#include "../engine/vector_diagnostics.h"
+#include "../vector_binding_js.h"
+#include "../drawing_callback_js.h"
 #include "show_host.h"
-#include "geo_path_js.h"
 #include "rgba_pixels.h"
-#include <js/experimental/TypedData.h>
-#include <js/Promise.h>
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -51,8 +49,11 @@ struct DrawScope {
   std::size_t operations = 0;
   bool failed = false;
 
+  explicit DrawScope(Drawing &drawing) : drawing(drawing) { drawing.active = true; }
+  ~DrawScope() { drawing.active = false; }
+
   bool prepare(bool clear_first) {
-    if (++operations > 65536) return false;
+    if (++operations > freej_vector_js::operation_limit) return false;
     if (!painter) {
       scratch = drawing.prepare(clear_first);
       painter.emplace(scratch.get(), drawing.paint().context());
@@ -95,71 +96,13 @@ struct Target {
   }
 };
 
-bool read_value(JSContext *cx, JS::HandleValue value, VectorOp op, double &out) {
-  if (!value.isString()) return js_get_double(cx, value, out);
-  std::string name;
-  if (!js_get_string(cx, value, name)) return false;
-  const auto style = vector_style_value(op, name);
-  if (!style) JS_ERROR("unknown vector style");
-  out = *style;
-  return true;
-}
-
-bool read_dash(JSContext *cx, JS::HandleValue value, std::vector<double> &out) {
-  uint32_t count;
-  if (!freej_path_js::array_length(cx, value, count)) return false;
-  if (count > 32) JS_ERROR("dash pattern exceeds 32 entries");
-  JS::RootedObject array(cx, &value.toObject());
-  JS::RootedValue item(cx);
-  out.resize(count);
-  for (uint32_t i = 0; i < count; ++i) {
-    if (!freej_path_js::dense_element(cx, array, i, &item) || !js_get_double(cx, item, out[i])) return false;
-  }
-  return true;
-}
-
 template<VectorOp Op, bool LegacyColor = false>
 bool vector_operation(JSContext *cx, unsigned argc, JS::Value *vp) {
   auto args = JS::CallArgsFromVp(argc, vp);
   return script_call(cx, [&] {
     Target target;
     if (!target.read(cx, args.thisv())) return false;
-    const auto apply = [&] {
-      if constexpr (Op == VectorOp::stroke) {
-        if (argc && args[0].isObject()) {
-          freej_path_js::Stroke stroke;
-          return argc <= 2 && freej_path_js::read_stroke(cx, argc, args, stroke) &&
-            target.apply([&](auto &painter) {
-              return painter.stroke_path(*stroke.path, stroke.end, stroke.offset, stroke.ink);
-            });
-        }
-      }
-      VectorCommand command{Op};
-      if (argc > command.args.size()) return false;
-      command.count = argc;
-      for (unsigned i = 0; i < argc; ++i) {
-        if constexpr (Op == VectorOp::line_dash) {
-          if (i == 0) {
-            if (!read_dash(cx, args[i], command.dashes)) return false;
-            continue;
-          }
-        }
-        if (!read_value(cx, args[i], Op, command.args[i])) return false;
-      }
-      if constexpr (LegacyColor) {
-        if (argc == 1 || argc == 2) {
-          const auto grey = command.args[0];
-          command.args = {grey, grey, grey, argc == 1 ? 255.0 : command.args[1]};
-          command.count = 4;
-        }
-      }
-      // Vector clear resets clipping and uses SOURCE/CLEAR for the whole target,
-      // even with translucent ink. All other first operations retain the copy.
-      return target.apply([&](auto &painter) {
-        return freej_engine::observation::apply_vector_command(painter, command);
-      }, Op == VectorOp::clear);
-    };
-    if (!apply()) {
+    if (!freej_vector_js::execute(cx, Op, args, target, LegacyColor)) {
       if (target.scope) target.scope->failed = true;
       if (JS_IsExceptionPending(cx)) return false;
       JS_ReportErrorUTF8(cx, "invalid drawing operation: %s", vector_spec(Op).name.data());
@@ -257,18 +200,10 @@ bool geometry_operation(JSContext *cx, unsigned argc, JS::Value *vp) {
   });
 }
 
-template<std::size_t... N>
-constexpr auto vector_methods(std::index_sequence<N...>) {
-  return std::array<JSNative, sizeof...(N)>{vector_operation<static_cast<VectorOp>(N)>...};
-}
-
 bool add_drawing_methods(JSContext *cx, JS::HandleObject object) {
-  static constexpr auto callbacks = vector_methods(
-    std::make_index_sequence<static_cast<unsigned>(VectorOp::blur_mask) + 1>{});
-  for (const auto &spec : vector_ops()) {
-    if (!JS_DefineFunction(cx, object, spec.name.data(), callbacks[static_cast<unsigned>(spec.op)], spec.min_args, 0))
-      return false;
-  }
+  if (!freej_vector_js::define_operations(cx, object, []<VectorOp op>() -> JSNative {
+        return vector_operation<op>;
+      })) return false;
   static const JSFunctionSpec aliases[] = {
     JS_FN("set_color", (vector_operation<VectorOp::color, true>), 3, 0),
     JS_FN("path", js_method<freej_path_js::create>, 0, 0),
@@ -308,18 +243,8 @@ bool draw(JSContext *cx, unsigned argc, JS::Value *vp) {
     if (!receiver || !add_drawing_methods(cx, receiver)) return false;
     if (JS::GetClass(&args.thisv().toObject()) == &geometry_class &&
         !JS_DefineFunction(cx, receiver, "clear", geometry_clear, 0, 0)) return false;
-    JS::SetReservedSlot(receiver, 0, JS::PrivateValue(&scope));
-    drawing.active = true;
-    JS::RootedValue result(cx);
-    JS::RootedValue receiver_value(cx, JS::ObjectValue(*receiver));
-    const bool success = JS::Call(cx, JS::UndefinedHandleValue, args[0],
-                                  JS::HandleValueArray(receiver_value), &result);
-    drawing.active = false;
-    JS::SetReservedSlot(receiver, 0, JS::UndefinedValue());
-    if (!success) return false;
-    JS::RootedObject returned(cx, result.isObject() ? &result.toObject() : nullptr);
-    if (scope.failed || (scope.painter && !scope.painter->complete()) || (returned && JS::IsPromiseObject(returned)))
-      JS_ERROR("drawing callback failed, returned a promise, or left drawing state unbalanced");
+    if (!freej_drawing_js::call(cx, receiver, args[0], scope)) return false;
+    if (scope.painter && !scope.painter->complete()) JS_ERROR("drawing state is unbalanced");
     drawing.publish(std::move(scope.scratch));
     args.rval().setBoolean(true);
     return true;
@@ -335,28 +260,13 @@ bool rgba(JSContext *cx, unsigned argc, JS::Value *vp) {
     if (argc && !js_get_string(cx, args[0], format)) return false;
     if (format != "straight" && format != "premultiplied") JS_ERROR("unknown RGBA format");
     auto frame = target.layer->frame();
-    JS::RootedObject pixels(cx, JS_NewUint8Array(cx, std::size_t(frame.width) * frame.height * 4));
-    JS::RootedObject result(cx, JS_NewPlainObject(cx));
-    if (!pixels || !result) return false;
-    {
-      JS::AutoCheckCannotGC no_gc;
-      bool shared;
-      auto *out = JS_GetUint8ArrayData(pixels, &shared, no_gc);
-      const auto *in = static_cast<const std::uint32_t *>(frame.pixels);
-      const auto count = std::size_t(frame.width) * frame.height;
-      for (std::size_t i = 0; i < count; ++i)
-        freej_pixels::pack_rgba(out + i * 4, format == "straight" ? in[i] : freej_pixels::associate(in[i]));
-    }
-    JS::RootedString alpha(cx, JS_NewStringCopyN(cx, format.data(), format.size()));
-    if (!alpha) return false;
-    JS::RootedValue mode(cx, JS::StringValue(alpha)), data(cx, JS::ObjectValue(*pixels));
-    if (!JS_DefineProperty(cx, result, "alpha", mode, JSPROP_ENUMERATE) ||
-        !JS_DefineProperty(cx, result, "pixels", data, JSPROP_ENUMERATE) ||
-        !JS_DefineProperty(cx, result, "width", frame.width, JSPROP_ENUMERATE) ||
-        !JS_DefineProperty(cx, result, "height", frame.height, JSPROP_ENUMERATE) ||
-        !JS_DefineProperty(cx, result, "stride", frame.width * 4, JSPROP_ENUMERATE)) return false;
-    args.rval().setObject(*result);
-    return true;
+    return freej_vector_js::snapshot(cx, args.rval(), frame.width, frame.height, format,
+        freej_vector_js::SnapshotOrder::pixels_first, [&](std::uint8_t *out, bool premultiplied) {
+          const auto *in = static_cast<const std::uint32_t *>(frame.pixels);
+          const auto count = std::size_t(frame.width) * frame.height;
+          for (std::size_t i = 0; i < count; ++i)
+            freej_pixels::pack_rgba(out + i * 4, premultiplied ? freej_pixels::associate(in[i]) : in[i]);
+        });
   });
 }
 

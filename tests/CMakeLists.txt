@@ -1434,6 +1434,10 @@ if(FREEJ_WITH_CAIRO)
             "${CMAKE_CURRENT_SOURCE_DIR}/windows/drawing.py" "$<TARGET_FILE:windows-drawing-driver>"
             "${CMAKE_CURRENT_BINARY_DIR}/windows-drawing-atomic")
         set_tests_properties(windows-drawing-atomic PROPERTIES TIMEOUT 90)
+        add_test(NAME vector-drawing-host-parity COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/windows/drawing-parity.py"
+            "$<TARGET_FILE:freej>" "$<TARGET_FILE:windows-drawing-driver>")
+        set_tests_properties(vector-drawing-host-parity PROPERTIES TIMEOUT 60)
         add_test(NAME windows-drawing-work COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/windows/drawing-work.py" "$<TARGET_FILE:windows-drawing-driver>"
             "${CMAKE_CURRENT_BINARY_DIR}/windows-drawing-work")

@@ -23,10 +23,10 @@
 #include <jsparser_data.h>
 #include <config.h>
 #include <geo_layer.h>
+#include "drawing_callback_js.h"
 #include "editor/geometry_cue.h"
 #include <algorithm>
 #include <cmath>
-#include <js/Promise.h>
 #include <limits>
 #include <new>
 
@@ -52,20 +52,16 @@ thread_local DrawingScope *active_drawing = nullptr;
 
 struct DrawingScope {
   GeoLayer &layer;
-  JS::HandleObject target;
   GeoDrawing drawing;
   const uint32_t ink;
   bool failed = false;
   DrawingScope *previous;
 
-  DrawingScope(GeoLayer &layer, JS::HandleObject target)
-    : layer(layer), target(target), ink(layer.get_color()), previous(active_drawing) {
-    JS::SetReservedSlot(target, 0, JS::PrivateValue(this));
+  explicit DrawingScope(GeoLayer &layer)
+    : layer(layer), ink(layer.get_color()), previous(active_drawing) {
     active_drawing = this;
   }
-  void expire() { JS::SetReservedSlot(target, 0, JS::UndefinedValue()); }
   ~DrawingScope() {
-    expire();
     active_drawing = previous;
   }
 };
@@ -726,23 +722,8 @@ JS(geometry_layer_draw) {
   JS::RootedObject target(cx, JS_NewObject(cx, &target_class));
   if (!target || !JS_DefineFunctions(cx, target, target_methods))
     return false;
-  DrawingScope scope(*lay, target);
-  JS::RootedValue argument(cx, JS::ObjectValue(*target)), result(cx);
-  if (!JS::Call(cx, JS::UndefinedHandleValue, argv[0], JS::HandleValueArray(argument), &result))
-    return false;
-  scope.expire(); // A returned object's then getter may itself run script.
-  if (result.isObject()) {
-    JS::RootedObject object(cx, &result.toObject());
-    if (JS::IsPromiseObject(object))
-      JS_ERROR("draw callbacks must finish synchronously");
-    JS::RootedValue then(cx);
-    if (!JS_GetProperty(cx, object, "then", &then))
-      return false;
-    if (then.isObject() && JS::IsCallable(&then.toObject()))
-      JS_ERROR("draw callbacks must finish synchronously");
-  }
-  if (scope.failed)
-    JS_ERROR("drawing contains a rejected operation");
+  DrawingScope scope(*lay);
+  if (!freej_drawing_js::call(cx, target, argv[0], scope)) return false;
   if (!lay->publish(scope.drawing))
     JS_ERROR("could not publish drawing");
   return true;
