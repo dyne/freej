@@ -1,3 +1,5 @@
+import { createFrameStats } from './frame-stats.mjs'
+
 async function sceneSource(scene, signal) {
   if (typeof scene?.textContent === 'string') {
     const url = scene.getAttribute('src')
@@ -17,10 +19,11 @@ const maxPointerEvents = 256
 
 /** Create a stopped player for a scene element, {text}, or same-origin {url}. */
 export function createFreejPlayer(canvas, scene, {
-  fps = 25, duration, loop = false, pointer = false,
+  fps = 25, duration, loop = false, pointer = false, frameStatsLimit = 0,
   onFrame = () => {}, onEnded = () => {}, onError = console.error
 } = {}) {
   const { width, height } = canvas
+  const stats = createFrameStats(frameStatsLimit, 'canvas2d-cpu-worker')
   const context = canvas.getContext('2d')
   if (!context) throw new Error('A 2D canvas is required.')
   if (!Number.isFinite(fps) || fps < 1 || fps > 60) throw new RangeError('FPS must be between 1 and 60.')
@@ -91,7 +94,8 @@ export function createFreejPlayer(canvas, scene, {
     nextFrame ??= now
     if (!session.pending && (atEnd || now + 1 >= nextFrame)) {
       nextFrame += interval * (Math.floor((now + 1 - nextFrame) / interval) + 1)
-      session.pending = { atEnd, seconds: position, version: frameVersion }
+      session.pending = { atEnd, seconds: position, version: frameVersion,
+        sample: stats?.begin(null, position) }
       session.worker.postMessage({
         type: 'frame', seconds: position, pointerEvents: pointerEvents.splice(0)
       })
@@ -112,6 +116,7 @@ export function createFreejPlayer(canvas, scene, {
   function stop() {
     pause()
     if (session) {
+      if (session.pending) stats?.finish(session.pending.sample, 'cancelled')
       session.abort.abort()
       session.worker.terminate()
       session = undefined
@@ -125,8 +130,14 @@ export function createFreejPlayer(canvas, scene, {
     const abort = new AbortController()
     const active = { worker, abort, ready: false, pending: null }
     session = active
-    function fail(error) {
+    function fail(error, counts) {
       if (abort.signal.aborted) return
+      if (active.pending) {
+        const { sample } = active.pending
+        if (counts) stats?.merge(sample, counts)
+        stats?.finish(sample, 'failed')
+        active.pending = null
+      }
       stop()
       onError(error)
     }
@@ -138,14 +149,29 @@ export function createFreejPlayer(canvas, scene, {
       } else if (data.type === 'frame') {
         const frame = active.pending
         active.pending = null
-        if (frame.version !== frameVersion) return
-        context.putImageData(new ImageData(data.pixels, width, height), 0, 0)
+        if (stats) {
+          stats.merge(frame.sample, data.counts)
+          stats.payload(frame.sample, 'worker_transfer', data.pixels.byteLength)
+        }
+        if (frame.version !== frameVersion) {
+          stats?.add(frame.sample, 'dropped_presentations')
+          stats?.finish(frame.sample, 'dropped')
+          return
+        }
+        // Count logical bytes submitted to Canvas, not browser-internal copies.
+        // The worker has already transferred ownership of the RGBA buffer.
+        let outcome = 'failed'
+        try {
+          context.putImageData(new ImageData(data.pixels, width, height), 0, 0)
+          stats?.payload(frame.sample, 'present', data.pixels.byteLength)
+          outcome = 'completed'
+        } finally { stats?.finish(frame.sample, outcome) }
         const ended = frame.atEnd && !loop
         if (ended) stop()
         onFrame(frame.seconds)
         if (ended) onEnded()
       } else if (data.type === 'error') {
-        fail(new Error(data.message))
+        fail(new Error(data.message), data.counts)
       }
     }
     worker.onerror = event => fail(new Error(event.message || 'FreeJ worker could not start.'))
@@ -154,7 +180,11 @@ export function createFreejPlayer(canvas, scene, {
         canvas.addEventListener(action, capturePointer, { signal: abort.signal })
     }
     sceneSource(scene, abort.signal).then(source => {
-      if (!abort.signal.aborted) worker.postMessage({ type: 'load', source, width, height })
+      if (!abort.signal.aborted) {
+        const message = { type: 'load', source, width, height }
+        if (stats) message.frameStats = true
+        worker.postMessage(message)
+      }
     }, fail)
   }
 
@@ -165,7 +195,7 @@ export function createFreejPlayer(canvas, scene, {
     schedule()
   }
 
-  return { play, pause, stop, setLoop, sendPointer }
+  return { play, pause, stop, setLoop, sendPointer, frameStats: () => stats?.snapshot() ?? null }
 }
 
 /** Start immediately and return the playback controls. */

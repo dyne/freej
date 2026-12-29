@@ -1,15 +1,19 @@
 import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { WASI } from 'node:wasi'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
+import { cpuReferences, deliveryScene, sha256, verifyDeliveryFrame, verifyReferenceFrame } from './cpu-reference.mjs'
+import { expectTraffic } from './frame-traffic.mjs'
+import { createFrameStats } from '../frame-stats.mjs'
 
 const root = resolve(process.argv[2])
 const { createSceneRuntime } = await import(pathToFileURL(join(root, 'scene-runtime.mjs')))
 const module = await WebAssembly.compile(await readFile(join(root, 'freej-web.wasm')))
-const makeRuntime = async () => createSceneRuntime(module, new WASI({ version: 'preview1', args: [], env: {} }))
+const makeRuntime = async options =>
+  createSceneRuntime(module, new WASI({ version: 'preview1', args: [], env: {} }), options)
 
 const runtime = await makeRuntime()
 const effects = runtime.effects()
@@ -18,17 +22,8 @@ assert.equal(effects.length, 172)
 for (const kind of ['generator', 'filter', 'mixer2', 'mixer3'])
   assert(effects.some(effect => effect.kind === kind), kind)
 
-runtime.load(`
-function scene(frame, time) {
-  const bg = frame.generator('onecol0r', { p1: [1, 0, 0] });
-  const ink = frame.vector(g => {
-    g.color(0x20b0a080);
-    g.fillRect(0, 0, 8, 8);
-  });
-  const moving = time >= 1 ? frame.filter(bg, 'builtin:invert0r') : bg;
-  return time >= 2 ? frame.mix('xfade0r', [bg, moving], {p1: 1}) : frame.over(moving, ink);
-}
-`, 16, 16)
+const references = await cpuReferences(name => readFile(join(root, 'examples', name), 'utf8'))
+runtime.load(references.find(fixture => fixture.name === 'mixed').source, 16, 16)
 const first = runtime.frame(0)
 assert.deepEqual([...first.slice(0, 4)], [143, 88, 80, 255])
 const pixel = (frame, x, y) => [...frame.slice((y * 16 + x) * 4, (y * 16 + x) * 4 + 4)]
@@ -79,6 +74,53 @@ const opening = emblem.frame(1.7)
 assert.notDeepEqual(emblem.frame(4.5), opening)
 assert.deepEqual(emblem.frame(10.7), opening)
 console.log('PASS WASI scene API, 172 effects, parameters, compositing, filter changes, pointer input and emblem loop')
+
+for (const fixture of references) {
+  test(`CPU reference: ${fixture.name}`, async () => {
+    for (let repeat = 0; repeat < 2; ++repeat) {
+      const host = await makeRuntime()
+      try {
+        host.load(fixture.source, fixture.width, fixture.height)
+        for (const [index, [seconds, pointerEvents]] of fixture.ticks.entries()) {
+          const bytes = host.frame(seconds, pointerEvents)
+          verifyReferenceFrame(fixture, index, bytes.length, sha256(bytes))
+        }
+      } finally {
+        host.close()
+      }
+    }
+  })
+}
+
+test('CPU reference detects isolated channel, alpha, row order and timestamp corruption', async () => {
+  const fixture = references.find(fixture => fixture.name === 'mixed')
+  const host = await makeRuntime()
+  host.load(fixture.source, fixture.width, fixture.height)
+  let bytes
+  try { bytes = host.frame(0) } finally { host.close() }
+  const checkFrame = candidate => verifyReferenceFrame(fixture, 0, candidate.length, sha256(candidate))
+  checkFrame(bytes)
+  const red = bytes.slice()
+  red[0] ^= 1
+  assert.throws(() => checkFrame(red), /SHA-256/, 'one red bit must fail')
+  const alpha = bytes.slice()
+  alpha[3] ^= 1
+  assert.throws(() => checkFrame(alpha), /SHA-256/, 'one alpha bit must fail')
+  const upsideDown = new Uint8ClampedArray(bytes.length)
+  const stride = fixture.width * 4
+  for (let y = 0; y < fixture.height; ++y)
+    upsideDown.set(bytes.subarray(y * stride, (y + 1) * stride), (fixture.height - 1 - y) * stride)
+  assert.throws(() => checkFrame(upsideDown), /SHA-256/, 'reversed rows must fail')
+
+  host.load(deliveryScene, 8, 8)
+  try {
+    await host.renderFrames({ frames: 2, fps: 60, write(pixels, index, seconds) {
+      verifyDeliveryFrame(pixels, index, seconds, index)
+      assert.throws(() => verifyDeliveryFrame(pixels, index, seconds + 1 / 60, index),
+        /delivery timestamp/, 'one shifted timestamp must fail')
+    } })
+  } finally { host.close() }
+})
 
 const svgFixture = await readFile(new URL('../../../tests/svg/renderer-contract.svg', import.meta.url), 'utf8')
 const sample = (image, width, x, y) => [...image.slice((y * width + x) * 4, (y * width + x) * 4 + 4)]
@@ -251,18 +293,18 @@ function scene(frame, t) {
 
 test('render and live sequences publish every index once with independent display and recording', async () => {
   const host = await makeRuntime()
-  host.load('function scene(frame,t){return frame.vector(g => g.clear((1 + Math.round(t*60))*256+255))}', 8, 8)
+  host.load(deliveryScene, 8, 8)
   for (const mode of ['render', 'live']) {
     const indices = [], displayed = []
     const count = await host.renderFrames({ mode, frames: 4, fps: 60,
-      present(pixels, i) {
+      present(pixels, i, t) {
         assert.throws(() => host.frame(0), /already running/)
+        verifyDeliveryFrame(pixels, i, t, displayed.length)
         displayed.push(pixels[2])
         pixels.fill(0)
       },
       async write(pixels, i, t) {
-        assert.equal(t, i / 60)
-        assert.equal(pixels[2], i + 1)
+        verifyDeliveryFrame(pixels, i, t, indices.length)
         if (!i) await new Promise(resolve => setTimeout(resolve, 40))
         indices.push(i)
       }
@@ -293,4 +335,115 @@ test('the Node sequence example streams only the requested RGBA pictures', async
     assert.deepEqual(bytes, expected)
   }
   host.close()
+})
+
+test('frame counters separate held delivery, indexed writer and monitor-off copies', async () => {
+  const host = await makeRuntime({ frameStatsLimit: 2 })
+  const plain = await makeRuntime()
+  host.load(deliveryScene, 8, 8)
+  plain.load(deliveryScene, 8, 8)
+  const started = host.frameStats()
+  expectTraffic(started.totals, {})
+  assert.deepEqual(started.frames, [])
+  assert.equal(plain.frameStats(), null)
+  assert.throws(() => host.frame(NaN), /finite scene time/)
+  assert.equal(host.frameStats().observed_frames, 0)
+  const frameCopy = { scene_calls: 1, wasm_output_copy_calls: 1, wasm_output_copy_bytes: 256 }
+  const displayCopy = { display_copy_calls: 1, display_copy_bytes: 256,
+    display_delivery_calls: 1, display_delivery_bytes: 256 }
+  const writer = { writer_calls: 1, writer_bytes: 256 }
+  const gate = Promise.withResolvers()
+  const reached = Promise.withResolvers()
+  const writes = []
+  const sequence = host.renderFrames({ frames: 3, fps: 60,
+    present(pixels, index, seconds) {
+      verifyDeliveryFrame(pixels, index, seconds, writes.length)
+      pixels.fill(0)
+      if (index === 0) {
+        reached.resolve()
+        return gate.promise
+      }
+    },
+    write(pixels, index, seconds) {
+      verifyDeliveryFrame(pixels, index, seconds, writes.length)
+      writes.push(pixels)
+    } })
+  let deadline
+  let held
+  try {
+    await Promise.race([
+      reached.promise,
+      sequence.then(() => assert.fail('sequence finished without reaching the gate')),
+      new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(Error('display never reached its hold gate')), 5000)
+      })
+    ])
+    held = host.frameStats()
+    assert.equal(held.observed_frames, 1)
+    assert.deepEqual(held.frames, [])
+    assert.deepEqual(writes, [])
+    assert.deepEqual(held.pending.map(({ id, index, seconds }) => [id, index, seconds]), [[0, 0, 0]])
+    expectTraffic(held.pending[0].counts, { ...frameCopy, ...displayCopy })
+    expectTraffic(held.totals, { ...frameCopy, ...displayCopy })
+    const snapshot = host.frameStats()
+    snapshot.totals.scene_calls = 100
+    assert.equal(host.frameStats().totals.scene_calls, 1)
+  } finally {
+    clearTimeout(deadline)
+    gate.resolve()
+    await sequence
+  }
+  const measured = host.frameStats()
+  assert.deepEqual(measured.pending, [])
+  assert.equal(measured.observed_frames, 3)
+  assert.equal(measured.omitted_frames, 1)
+  assert.equal(measured.overflow, false)
+  assert.deepEqual(measured.frames.map(({ id, index, seconds, outcome }) => [id, index, seconds, outcome]),
+    [[0, 0, 0, 'completed'], [1, 1, 1 / 60, 'completed']])
+  assert.equal(measured.latest.id, 2)
+  const perFrame = { ...frameCopy, ...displayCopy, ...writer }
+  expectTraffic(measured.latest.counts, perFrame)
+  expectTraffic(measured.totals, Object.fromEntries(Object.entries(perFrame).map(([key, count]) => [key, count * 3])))
+  const plainWrites = []
+  await plain.renderFrames({ frames: 3, fps: 60, write(pixels) { plainWrites.push(pixels) } })
+  assert.deepEqual(writes, plainWrites)
+
+  const observedOff = []
+  await host.renderFrames({ frames: 3, fps: 60, write(pixels) { observedOff.push(pixels) } })
+  assert.deepEqual(observedOff, plainWrites)
+  assert.equal(host.frameStats().latest.id, 5)
+  expectTraffic(host.frameStats().latest.counts, { ...frameCopy, ...writer })
+  assert.equal(host.frameStats().totals.display_copy_calls, 3)
+  assert.equal(host.frameStats().totals.wasm_output_copy_bytes, 6 * 256)
+  assert.equal(host.frameStats().totals.writer_bytes, 6 * 256)
+  const writerOnly = host.frameStats()
+  const pointer = [{ type: 'click', x: 2, y: 1 }]
+  assert.deepEqual(host.frame(0, pointer), plain.frame(0, pointer))
+  expectTraffic(host.frameStats().latest.counts, { ...frameCopy, wasm_input_copy_calls: 1,
+    wasm_input_copy_bytes: new TextEncoder().encode(JSON.stringify(pointer)).length })
+  if (process.env.FREEJ_WASI_FRAME_STATS) {
+    await writeFile(process.env.FREEJ_WASI_FRAME_STATS, JSON.stringify({
+      started, held, dualOutput: measured, writerOnly, withPointer: host.frameStats()
+    }, null, 2) + '\n')
+  }
+  host.close()
+  plain.close()
+})
+
+test('frame counter arithmetic saturates without wrapping or confusing zero work', () => {
+  const stats = createFrameStats(1, 'test')
+  const first = stats.begin(null, 0)
+  stats.payload(first, 'wasm_output_copy', Number.MAX_SAFE_INTEGER)
+  stats.payload(first, 'wasm_output_copy', 1)
+  stats.finish(first, 'completed')
+  const second = stats.begin(null, 1)
+  stats.finish(second, 'completed')
+  const observed = stats.snapshot()
+  assert.equal(observed.totals.wasm_output_copy_bytes, Number.MAX_SAFE_INTEGER)
+  assert.equal(observed.totals.wasm_output_copy_calls, 2)
+  assert.equal(observed.frames[0].overflow, true)
+  assert.equal(observed.overflow, true)
+  assert.equal(observed.latest.overflow, false)
+  assert.equal(observed.omitted_frames, 1)
+  expectTraffic(observed.latest.counts, {})
 })

@@ -53,9 +53,9 @@ RAII scopes to clean up without mutating sealed observations or reading clocks.
 Uninstrumented first-sample time is `setup`; subsequent residual time is
 `js_residual`. These are inclusive residual categories, not a pure JS engine
 measurement. Explicit `unobserved` scopes can identify known coverage gaps.
-Allocations, bytes and misses count only explicitly observed operations. An
-observed zero differs from unknown. Saturation is flagged. These counters do
-not claim process-wide allocation, transfer or deadline coverage.
+Allocations, calls, bytes and misses count explicitly observed operations.
+An observed zero differs from unknown. Saturation is flagged. The scope of
+each counter follows the span stage and the specific instrumented call.
 
 The category vocabulary separates native callbacks, queue wait/work, raster,
 gradients, conversion, packing, filters, scale, blend, writer, present and
@@ -127,19 +127,25 @@ The parser checks required classifications, retained/dropped frame bounds,
 parent and event ordering, counters and inclusive extents. For complete samples
 it independently derives the exclusive stage partition from causal spans.
 
-CPU fallback is labeled for compiled-out and Windows CPU profiles. Builds with
-a GPU backend retain `unverified`; no CPU span establishes which GPU work ran.
-GPU submission, execution, completion, synchronization, transfers and memory
-remain null until an actual provider supplies them. The category vocabulary
-keeps these costs separate without adding waits or validation readbacks.
+For compiled-out and Windows CPU profiles, the summary's `backend_work`
+counts zero FreeJ GPU draw passes, uploads, downloads, texture bytes and
+renderer fallbacks. The GPU-enabled CLI remains `unverified` and those values
+remain null. GPU timing, measured transfer and memory fields are independently
+null on these CLI observation routes.
 
-Linux export encoding runs asynchronously. Writer spans belong to their
-observation interval; association with a source image index remains explicitly
-null. Overlap and crossing coverage stays visible rather than assigning it to
-JS. Byte counters describe observed payloads (not memory bus traffic), selected
-allocation counters describe capacity growth (not global allocations), and
-deadline misses remain unknown because this observer does not own scheduling.
-No JS snapshot API is needed to consume this version's CLI records.
+The `pack` spans include logical bytes copied into owned frame storage and
+the indexed encoder input preparation. The CPU window `transfer` spans count
+the destination blit payload; a `present` call is the successful window
+surface update. Indexed video `writer` spans count submission and the
+unpadded video input payload. These are software operations, separate from
+FreeJ GPU backend work.
+
+Linux export encoding runs asynchronously. Spans belong to their observed
+return interval. When the call site knows its indexed input, the span provides
+`source_frame` as a separate identity. Timed live recording and other sites
+without an index leave that field null. Overlap and crossing coverage remains
+visible. Selected allocation counters describe capacity growth, and deadline
+misses remain unknown.
 
 Local correctness checks use injected clocks, including a BUILD_TESTING-only
 `FREEJ_TEST_STATS_CLOCK=step` hook for the real CLI. It changes diagnostic

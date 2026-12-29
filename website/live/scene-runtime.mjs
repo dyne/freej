@@ -1,4 +1,5 @@
 import { ConsoleStdout, File, OpenFile, WASI } from '@bjorn3/browser_wasi_shim'
+import { createFrameStats } from './frame-stats.mjs'
 
 // The same scene contract runs in a browser worker and in Node's WASI host.
 const shell = String.raw`
@@ -146,7 +147,8 @@ globalThis.__freejRender = function(time, width, height, input) {
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
 
-export async function createSceneRuntime(module, host) {
+export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } = {}) {
+  const stats = createFrameStats(frameStatsLimit, 'wasi-cpu')
   const wasi = host ?? new WASI([], [], [
     new OpenFile(new File(new Uint8Array())),
     ConsoleStdout.lineBuffered(console.log),
@@ -160,21 +162,24 @@ export async function createSceneRuntime(module, host) {
   let size = 0
   let running = false
 
-  function drawFrame(seconds, pointerEvents = []) {
-    if (!size) throw new Error('Load a scene before drawing.')
-    if (!Number.isFinite(seconds)) throw new TypeError('Expected a finite scene time.')
+  function drawFrame(seconds, pointerEvents = [], sample) {
     let offset
     if (pointerEvents.length) {
       const input = encoder.encode(JSON.stringify(pointerEvents))
       const address = wasm.freej_source(input.length)
       if (!address) throw new RangeError('Pointer input exceeds the 2 MiB limit.')
       new Uint8Array(wasm.memory.buffer, address, input.length).set(input)
+      stats?.payload(sample, 'wasm_input_copy', input.length)
+      stats?.add(sample, 'scene_calls')
       offset = wasm.freej_frame_input(seconds)
     } else {
+      stats?.add(sample, 'scene_calls')
       offset = wasm.freej_frame(seconds)
     }
     if (!offset) throw new Error(text(wasm.freej_error()))
-    return new Uint8ClampedArray(wasm.memory.buffer, offset, size).slice()
+    const pixels = new Uint8ClampedArray(wasm.memory.buffer, offset, size).slice()
+    stats?.payload(sample, 'wasm_output_copy', pixels.byteLength)
+    return pixels
   }
 
   function text(offset) {
@@ -207,8 +212,17 @@ export async function createSceneRuntime(module, host) {
     },
     frame(seconds, pointerEvents = []) {
       if (running) throw new Error('A frame sequence is already running.')
-      return drawFrame(seconds, pointerEvents)
+      if (!size) throw new Error('Load a scene before drawing.')
+      if (!Number.isFinite(seconds)) throw new TypeError('Expected a finite scene time.')
+      const sample = stats?.begin(null, seconds)
+      let outcome = 'failed'
+      try {
+        const pixels = drawFrame(seconds, pointerEvents, sample)
+        outcome = 'completed'
+        return pixels
+      } finally { stats?.finish(sample, outcome) }
     },
+    frameStats() { return stats?.snapshot() ?? null },
     async renderFrames({ frames, fps, mode = 'render', write, present, signal }) {
       if (!size) throw new Error('Load a scene before drawing.')
       if (running) throw new Error('A frame sequence is already running.')
@@ -231,10 +245,23 @@ export async function createSceneRuntime(module, host) {
           }
           // Await both consumers before advancing. A display can modify or
           // transfer its pixels without changing the recording.
-          const pixels = drawFrame(seconds)
-          if (present) await present(write ? pixels.slice() : pixels, index, seconds)
-          signal?.throwIfAborted()
-          if (write) await write(pixels, index, seconds)
+          const sample = stats?.begin(index, seconds)
+          let outcome = 'failed'
+          try {
+            const pixels = drawFrame(seconds, undefined, sample)
+            if (present) {
+              const display = write ? pixels.slice() : pixels
+              if (write) stats?.payload(sample, 'display_copy', display.byteLength)
+              stats?.payload(sample, 'display_delivery', display.byteLength)
+              await present(display, index, seconds)
+            }
+            signal?.throwIfAborted()
+            if (write) {
+              stats?.payload(sample, 'writer', pixels.byteLength)
+              await write(pixels, index, seconds)
+            }
+            outcome = 'completed'
+          } finally { stats?.finish(sample, outcome) }
         }
         return frames
       } finally {

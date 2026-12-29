@@ -2,15 +2,20 @@ import { strict as assert } from 'node:assert'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { cpuReferences, deliveryScene, sha256, verifyDeliveryFrame, verifyReferenceFrame } from './cpu-reference.mjs'
+import { expectTraffic } from './frame-traffic.mjs'
 
 const root = resolve(process.argv[2])
 const base = process.argv[3] ?? '/freej/'
+const screenshots = process.env.FREEJ_BROWSER_SCREENSHOTS
+const viewport = process.env.FREEJ_BROWSER_VIEWPORT
+const references = await cpuReferences(name => readFile(join(root, 'freej-live', 'examples', name), 'utf8'))
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm',
-                '.html': 'text/html', '.css': 'text/css' }
+                '.html': 'text/html', '.css': 'text/css', '.svg': 'image/svg+xml' }
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname
   if (path === base + 'freej-live/examples/redirect.js') {
@@ -97,7 +102,29 @@ try {
     await until(() => evaluate(`document.readyState === 'complete' &&
        location.pathname === ${JSON.stringify(base + path)} &&
        !!document.querySelector(${JSON.stringify(selector)})`).catch(() => false))
+    if (viewport) {
+      const observed = await evaluate(`(() => {
+        const root = document.documentElement;
+        const baseSize = parseFloat(getComputedStyle(root).fontSize);
+        root.style.setProperty('font-size', (baseSize * ${font} / 100) + 'px', 'important');
+        return { width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
+          fontPercent: 100 * parseFloat(getComputedStyle(root).fontSize) / baseSize };
+      })()`)
+      assert.deepEqual(observed, { width, height, dpr, fontPercent: font })
+    }
   }
+  async function screenshot(name) {
+    if (!screenshots) return
+    const { data } = await call('Page.captureScreenshot', { format: 'png' })
+    await writeFile(join(screenshots, name + '.png'), Buffer.from(data, 'base64'))
+  }
+  if (viewport && !/^\d+x\d+@(1|2)\/(100|150)$/.test(viewport))
+    throw Error('Expected FREEJ_BROWSER_VIEWPORT=WIDTHxHEIGHT@DPR/FONT_PERCENT')
+  const [width, height, dpr, font] = (viewport ?? '').split(/[x@/]/).map(Number)
+  if (viewport) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile: false })
+  }
+  if (screenshots) await mkdir(screenshots, { recursive: true })
 
   await visit('freej-live/examples/', 'button[data-play]')
   await evaluate(`document.querySelector('[data-play="inline"]').click();
@@ -135,6 +162,7 @@ try {
   await evaluate(`document.querySelector('.live-demo button').click()`)
   await until(() => evaluate(`document.querySelector('.live-demo [role=status]').textContent === 'Playing'`))
   assert.equal(await evaluate(`document.querySelector('.live-demo canvas').getContext('2d').getImageData(0,0,1,1).data[3]`), 255)
+  await screenshot('player')
   console.log('PASS browser canvas, inline script, same-origin script file, cross-origin rejection and VitePress demo')
 
   await visit('freej-live/examples/controls.html', '#play')
@@ -155,6 +183,7 @@ try {
   await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...mouse, button: 'left', clickCount: 1 })
   await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...mouse, button: 'left', clickCount: 1 })
   await until(async () => await colorAt(80, 48) === '242,157,84,255')
+  await screenshot('controls-pointer')
   const touch = await point(240, 144)
   await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [touch] })
   await until(async () => await colorAt(240, 144) === '242,157,84,255')
@@ -166,12 +195,15 @@ try {
   const paused = await evaluate(`document.querySelector('#pause').click();
     document.querySelector('#output').toDataURL()`)
   assert.equal(await evaluate(`document.querySelector('#status').value`), 'Paused')
+  await screenshot('controls-paused')
   await delay(150)
   assert.equal(await evaluate(`document.querySelector('#output').toDataURL()`), paused)
   await evaluate(`document.querySelector('#play').click()`)
   await until(() => evaluate(`document.querySelector('#output').toDataURL() !== ${JSON.stringify(paused)}`))
+  await screenshot('controls-resumed')
   await evaluate(`document.querySelector('#stop').click(); document.querySelector('#play').click()`)
   await until(async () => await colorAt(160, 96) === '55,200,188,255')
+  await screenshot('controls-restarted')
   await evaluate(`document.querySelector('#stop').click()`)
   console.log('PASS packaged controls example, CSS-scaled mouse and touch input, manual click, pause, resume and restart')
 
@@ -218,6 +250,7 @@ try {
   }
   await clickAt(268, 96)
   await until(async () => await colorAt(268, 96) === '242,119,107,255')
+  await screenshot('svg-picked')
   assert.equal(await colorAt(96, 96), '0,0,0,0')
   assert.equal(await colorAt(122, 96), '57,192,185,255')
   const stoppedSvg = await evaluate(`document.querySelector('#stop').click();
@@ -226,6 +259,172 @@ try {
   await delay(300)
   assert.equal(await evaluate(`document.querySelector('#output').toDataURL()`), stoppedSvg)
   console.log('PASS packaged SVG worker, animated bolt, transparent hole, CSS-scaled picking, recolor and stop')
+
+  // The committed pixel references are checked at the worker boundary, before
+  // the player adds a Canvas 2D compositor and browser alpha conversion.
+  for (const fixture of references) {
+    for (let repeat = 0; repeat < 2; ++repeat) {
+      const { source, width, height, ticks } = fixture
+      const captures = await evaluate(`(async () => {
+        const worker = new Worker('../worker.mjs', { type: 'module' });
+        const request = data => new Promise((resolve, reject) => {
+          worker.onmessage = ({ data: result }) => result.type === 'error'
+            ? reject(new Error(result.message)) : resolve(result);
+          worker.onerror = event => reject(new Error(event.message));
+          worker.postMessage(data);
+        });
+        try {
+          const input = ${JSON.stringify({ source, width, height, ticks: ticks.map(tick => tick.slice(0, 2)) })};
+          const { type } = await request({ type: 'load', source: input.source, width: input.width, height: input.height });
+          if (type !== 'ready') throw Error('Expected a ready worker');
+          const captures = [];
+          for (const [seconds, pointerEvents] of input.ticks) {
+            const frame = await request({ type: 'frame', seconds, pointerEvents });
+            if (frame.type !== 'frame' || !(frame.pixels instanceof Uint8ClampedArray))
+              throw Error('Expected transferred CPU RGBA8 bytes');
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', frame.pixels));
+            captures.push([frame.pixels.length, Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')]);
+          }
+          return captures;
+        } finally { worker.terminate(); }
+      })()`)
+      assert.equal(captures.length, ticks.length)
+      captures.forEach(([size, hash], index) => verifyReferenceFrame(fixture, index, size, hash))
+    }
+    console.log(`PASS browser CPU worker reference ${fixture.name}, ${fixture.ticks.length} ticks per run, 2 runs`)
+  }
+
+  const { sequences, diagnostics } = await evaluate(`(async () => {
+    const { createSceneRuntime } = await import('../scene-runtime.mjs');
+    const host = await createSceneRuntime(await WebAssembly.compileStreaming(fetch('../freej-web.wasm')),
+      undefined, { frameStatsLimit: 8 });
+    host.load(${JSON.stringify(deliveryScene)}, 8, 8);
+    try {
+      const sequences = [];
+      for (const mode of ['render', 'live']) {
+        const calls = [];
+        const count = await host.renderFrames({ mode, frames: 4, fps: 60,
+          present(pixels, index, seconds) {
+            calls.push(['present', Array.from(pixels), index, seconds]);
+            pixels.fill(0);
+          },
+          async write(pixels, index, seconds) {
+            if (index === 0) await new Promise(resolve => setTimeout(resolve, 40));
+            calls.push(['write', Array.from(pixels), index, seconds]);
+          }
+        });
+        sequences.push({ mode, count, calls });
+      }
+      return { sequences, diagnostics: host.frameStats() };
+    } finally { host.close(); }
+  })()`)
+  assert.deepEqual(sequences.map(({ mode }) => mode), ['render', 'live'])
+  for (const { count, calls } of sequences) {
+    assert.equal(count, 4)
+    assert.equal(calls.length, 8)
+    calls.forEach(([type, pixels, index, seconds], i) => {
+      assert.equal(type, i % 2 === 0 ? 'present' : 'write')
+      verifyDeliveryFrame(pixels, index, seconds, Math.floor(i / 2))
+    })
+  }
+  assert.deepEqual(diagnostics.frames.map(({ id, index, seconds, outcome }) => [id, index, seconds, outcome]),
+    Array.from({ length: 8 }, (_, id) => [id, id % 4, (id % 4) / 60, 'completed']))
+  expectTraffic(diagnostics.totals, {
+    scene_calls: 8, wasm_output_copy_calls: 8, wasm_output_copy_bytes: 8 * 256,
+    display_copy_calls: 8, display_copy_bytes: 8 * 256, display_delivery_calls: 8, display_delivery_bytes: 8 * 256,
+    writer_calls: 8, writer_bytes: 8 * 256
+  })
+  console.log('PASS browser WASI dual output callback contract, 4 exact frames in each sequence mode')
+
+  const playerTraffic = await evaluate(`(async () => {
+    const { createFreejPlayer } = await import('../player.mjs');
+    const NativeWorker = globalThis.Worker;
+    const received = Promise.withResolvers(), shown = Promise.withResolvers(), failed = Promise.withResolvers();
+    let release, player, plain, timer, gated = false;
+    // Hold delivery of one actual worker message to trigger the stale-frame
+    // route deterministically. WASI execution and transfer use the real worker.
+    globalThis.Worker = class extends NativeWorker {
+      set onmessage(handler) {
+        super.onmessage = event => {
+          if (!gated && event.data.type === 'frame') {
+            gated = true;
+            release = () => handler(event);
+            received.resolve();
+          } else handler(event);
+        };
+      }
+    };
+    const canvas = () => Object.assign(document.createElement('canvas'), { width: 8, height: 8 });
+    const measuredCanvas = canvas(), plainCanvas = canvas();
+    // Both players can have different animation times. A fixed color tests
+    // enabled/disabled byte parity independently of the presentation clock.
+    const scene = { text: 'function scene(frame) { return frame.vector(g => g.clear(0x123401ff)); }' };
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('Held browser frame did not settle')), 10000);
+    });
+    const wait = promise => Promise.race([promise, failed.promise, deadline]);
+    try {
+      player = createFreejPlayer(measuredCanvas, scene, { frameStatsLimit: 4, onError: failed.reject,
+        onFrame(seconds) { player.pause(); shown.resolve(seconds); } });
+      const idle = player.frameStats();
+      player.play();
+      await wait(received.promise);
+      const held = player.frameStats();
+      player.pause();
+      const deliver = release;
+      release = undefined;
+      deliver();
+      const dropped = player.frameStats();
+      player.play();
+      const seconds = await wait(shown.promise);
+      const completed = player.frameStats();
+      globalThis.Worker = NativeWorker;
+      const plainShown = Promise.withResolvers();
+      plain = createFreejPlayer(plainCanvas, scene, { onError: failed.reject,
+        onFrame() { plain.pause(); plainShown.resolve(); } });
+      plain.play();
+      await wait(plainShown.promise);
+      const rgba = target => Array.from(target.getContext('2d').getImageData(0, 0, 8, 8).data);
+      return { idle, held, dropped, completed, seconds,
+        measuredPixels: rgba(measuredCanvas), plainPixels: rgba(plainCanvas), plain: plain.frameStats() };
+    } finally {
+      clearTimeout(timer);
+      player?.stop();
+      plain?.stop();
+      if (release) release();
+      globalThis.Worker = NativeWorker;
+    }
+  })()`)
+  const { idle, held, dropped, completed, seconds, measuredPixels, plainPixels, plain } = playerTraffic
+  expectTraffic(idle.totals, {})
+  assert.equal(plain, null)
+  assert.equal(held.pending.length, 1)
+  assert.equal(held.frames.length, 0)
+  assert.equal(dropped.pending.length, 0)
+  assert.equal(dropped.latest.id, held.pending[0].id)
+  assert.equal(dropped.latest.seconds, held.pending[0].seconds)
+  assert.equal(dropped.latest.outcome, 'dropped')
+  const workerTraffic = { scene_calls: 1, wasm_output_copy_calls: 1, wasm_output_copy_bytes: 256,
+    worker_transfer_calls: 1, worker_transfer_bytes: 256 }
+  expectTraffic(dropped.latest.counts, { ...workerTraffic, dropped_presentations: 1 })
+  assert.equal(completed.route, 'canvas2d-cpu-worker')
+  assert.deepEqual(completed.pending, [])
+  assert.deepEqual(completed.frames.map(({ id, outcome }) => [id, outcome]), [[0, 'dropped'], [1, 'completed']])
+  assert.equal(completed.latest.seconds, seconds)
+  expectTraffic(completed.latest.counts, { ...workerTraffic, present_calls: 1, present_bytes: 256 })
+  expectTraffic(completed.totals, {
+    scene_calls: 2, wasm_output_copy_calls: 2, wasm_output_copy_bytes: 512,
+    worker_transfer_calls: 2, worker_transfer_bytes: 512, present_calls: 1, present_bytes: 256,
+    dropped_presentations: 1
+  })
+  assert.deepEqual(measuredPixels, plainPixels)
+  verifyDeliveryFrame(measuredPixels, 0, 0, 0)
+  if (screenshots) await writeFile(join(screenshots, 'frame-traffic.json'), JSON.stringify({
+    sequence: diagnostics,
+    player: { idle, held, dropped, completed, seconds,
+      pixelsSha256: sha256(Uint8Array.from(measuredPixels)) }
+  }, null, 2) + '\n')
+  console.log('PASS browser CPU worker traffic, held and dropped presentation, exact RGBA and disabled parity')
 } finally {
   socket?.close()
   if (browser.exitCode === null && browser.pid) {

@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <string_view>
 #include <memory>
+#include <optional>
 #include <vector>
 
 struct SDL_Surface;
@@ -18,7 +19,7 @@ struct Presentation {
   int width, height;
   SDL_Rect destination;
 };
-Presentation present_canvas(SDL_Window &, SDL_Surface &);
+Presentation present_canvas(SDL_Window &, SDL_Surface &, std::optional<std::uint64_t> source_frame = {});
 
 enum class MonitorMode { off, render, live };
 MonitorMode monitor_mode(std::string_view value);

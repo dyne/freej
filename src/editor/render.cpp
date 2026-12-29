@@ -18,6 +18,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/error.h>
+#include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
@@ -542,10 +543,15 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     cancellation(cancelled);
     checked(av_frame_make_writable(frame.get()),"prepare reference picture");
     auto *pixels=webm ? rgb.get() : frame.get();
-    for (int y=0;y<settings.height;++y) for (int x=0;x<settings.width;++x) {
-      auto *out=pixels->data[0]+y*pixels->linesize[0]+x*4;
-      auto in=picture.pixels[delivery_pixel(settings,x,y)];
-      out[0]=in&255; out[1]=(in>>8)&255; out[2]=(in>>16)&255; out[3]=0;
+    const auto rgb_bytes = std::uint64_t(settings.width)*settings.height*4;
+    {
+      freej_engine::observation::Phase packing(freej_engine::observation::Stage::pack,
+        {std::uint64_t(n), rgb_bytes});
+      for (int y=0;y<settings.height;++y) for (int x=0;x<settings.width;++x) {
+        auto *out=pixels->data[0]+y*pixels->linesize[0]+x*4;
+        auto in=picture.pixels[delivery_pixel(settings,x,y)];
+        out[0]=in&255; out[1]=(in>>8)&255; out[2]=(in>>16)&255; out[3]=0;
+      }
     }
     if (webm && sws_scale(scaler.get(),rgb->data,rgb->linesize,0,rgb->height,frame->data,frame->linesize)!=vc->height)
       throw Error("output_error","/video/color","RGB conversion did not produce the complete delivery picture");
@@ -553,8 +559,13 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     if (pts.den!=1 || duration.den!=1) throw Error("unavailable_capability","/cadence","encoder clock cannot represent this output interval");
     frame->pts=pts.num; frame->duration=duration.num;
     {
-      freej_engine::observation::Phase writing(freej_engine::observation::Stage::writer);
-      writing.count(freej_engine::observation::Counter::bytes, std::uint64_t(settings.width)*settings.height*4);
+      namespace observation = freej_engine::observation;
+      const bool measured = observation::active.load() != nullptr;
+      const int bytes = measured ? av_image_get_buffer_size(AVPixelFormat(frame->format), frame->width, frame->height, 1) : -1;
+      observation::FrameWork work{std::uint64_t(n), {}};
+      if (bytes >= 0) work.payload_bytes = std::uint64_t(bytes);
+      observation::Phase writing(observation::Stage::writer, work, measured);
+      if (bytes < 0) writing.count(observation::Counter::calls, 1);
       video.write(mux.context,frame.get());
     }
     emit_audio(completed);

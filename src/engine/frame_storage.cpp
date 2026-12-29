@@ -1,4 +1,5 @@
 #include "frame_storage.h"
+#include "frame_diagnostics.h"
 #include "still_filter_cache.h"
 #include "surface_lock.h"
 #include "live_viewport.h"
@@ -67,12 +68,14 @@ std::shared_ptr<Frame> FrameStore::prepare(const void *pixels, FrameLayout layou
   frame->pixels.resize(row / pixel_bytes * layout.height);
   const auto *source = static_cast<const char *>(pixels);
   auto *target = reinterpret_cast<char *>(frame->pixels.data());
+  observation::Phase copying(observation::Stage::pack);
   if (row == layout.stride_bytes) {
     std::memcpy(target, source, row * layout.height);
   } else {
     for (unsigned line = 0; line < layout.height; ++line)
       std::memcpy(target + line * row, source + line * layout.stride_bytes, row);
   }
+  copying.payload(row * layout.height);
   return frame;
 }
 

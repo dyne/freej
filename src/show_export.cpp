@@ -40,6 +40,7 @@ struct ShowWriter::State {
   AVFrame *frame = nullptr;
   AVPacket *packet = nullptr;
   AVStream *stream = nullptr;
+  bool indexed = true;
   std::filesystem::path pending, temporary, destination;
   bool owns_pending = false;
   std::unique_ptr<freej_preview::Sheet> sheet;
@@ -74,6 +75,7 @@ struct ShowWriter::State {
 
 ShowWriter::ShowWriter(const ShowExport &options) : state_(std::make_unique<State>()) {
   auto &out = *state_;
+  out.indexed = !options.realtime;
   out.destination = std::filesystem::absolute(options.destination);
   if (std::filesystem::exists(out.destination))
     throw std::runtime_error("show output already exists");
@@ -129,11 +131,20 @@ void ShowWriter::write(SDL_Surface &canvas, int index) {
   if (canvas.w != out.frame->width || canvas.h != out.frame->height)
     throw std::runtime_error("recording canvas dimensions changed");
   require(av_frame_make_writable(out.frame), "make show frame writable");
-  if (!SDL_ConvertPixels(canvas.w, canvas.h, canvas.format, canvas.pixels, canvas.pitch,
-                         SDL_PIXELFORMAT_BGRA32, out.frame->data[0], out.frame->linesize[0]))
-    throw std::runtime_error(std::string("convert show frame: ") + SDL_GetError());
+  namespace observation = freej_engine::observation;
+  const auto bytes = std::uint64_t(canvas.w) * canvas.h * 4;
+  std::optional<std::uint64_t> source_frame;
+  if (out.indexed) source_frame = std::uint64_t(index);
+  {
+    observation::Phase packing(observation::Stage::pack, {source_frame, {}});
+    if (!SDL_ConvertPixels(canvas.w, canvas.h, canvas.format, canvas.pixels, canvas.pitch,
+                           SDL_PIXELFORMAT_BGRA32, out.frame->data[0], out.frame->linesize[0]))
+      throw std::runtime_error(std::string("convert show frame: ") + SDL_GetError());
+    packing.payload(bytes);
+  }
   out.frame->pts = index;
   out.frame->duration = av_rescale_q(1, av_inv_q(out.codec->framerate), out.codec->time_base);
+  observation::Phase writing(observation::Stage::writer, {source_frame, bytes});
   out.encode(out.frame);
 }
 
@@ -201,19 +212,26 @@ void Monitor::present(SDL_Surface &canvas, std::int64_t index) {
     if (!fps_ || Clock::now() - start_ >= std::chrono::duration<double>(index / fps_)) break;
     SDL_Delay(1);
   }
-  freej_engine::observation::Phase presenting(freej_engine::observation::Stage::present);
-  present_canvas(*window_, canvas);
+  present_canvas(*window_, canvas, std::uint64_t(index));
 }
 
-Presentation present_canvas(SDL_Window &window, SDL_Surface &canvas) {
+Presentation present_canvas(SDL_Window &window, SDL_Surface &canvas, std::optional<std::uint64_t> source_frame) {
   auto *screen = SDL_GetWindowSurface(&window);
   if (!screen) throw std::runtime_error(SDL_GetError());
   Presentation result{screen->w, screen->h, {0, 0, screen->w, screen->h}};
   auto &destination = result.destination;
   contain_layout_rect(destination, canvas.w, canvas.h);
-  if (!SDL_ClearSurface(screen, 0, 0, 0, 1) ||
-      !SDL_BlitSurfaceScaled(&canvas, nullptr, screen, &destination, SDL_SCALEMODE_NEAREST) ||
-      !SDL_UpdateWindowSurface(&window)) throw std::runtime_error(SDL_GetError());
+  namespace observation = freej_engine::observation;
+  observation::Phase presenting(observation::Stage::present, {source_frame, {}});
+  if (!SDL_ClearSurface(screen, 0, 0, 0, 1)) throw std::runtime_error(SDL_GetError());
+  {
+    observation::Phase copy(observation::Stage::transfer, {source_frame, {}});
+    if (!SDL_BlitSurfaceScaled(&canvas, nullptr, screen, &destination, SDL_SCALEMODE_NEAREST))
+      throw std::runtime_error(SDL_GetError());
+    copy.payload(std::uint64_t(destination.w) * destination.h * SDL_BYTESPERPIXEL(screen->format));
+  }
+  if (!SDL_UpdateWindowSurface(&window)) throw std::runtime_error(SDL_GetError());
+  presenting.count(observation::Counter::calls, 1);
   return result;
 }
 

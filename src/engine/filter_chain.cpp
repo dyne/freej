@@ -40,11 +40,11 @@ freej_mixer::Frame FilterChain::process(freej_mixer::Frame frame, double seconds
     const auto size = std::size_t(frame.width)*frame.height;
     if (size > packed_.capacity()) packing.count(observation::Counter::allocations, 1);
     packed_.resize(size);
-    packing.count(observation::Counter::bytes, size*4);
     for (int row=0; row<frame.height; ++row)
       std::memcpy(packed_.data()+std::size_t(row)*frame.width,
         static_cast<const unsigned char *>(frame.pixels)+std::size_t(row)*frame.pitch,
         std::size_t(frame.width)*4);
+    packing.payload(size * 4);
     pixels = packed_.data();
   }
   for (const auto &filter : filters_) {

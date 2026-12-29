@@ -250,3 +250,30 @@ AbortSignal as `signal` to stop between operations. The caller owns stream
 finalization and cleanup on error. Use a video encoder in the write callback
 when a container is needed. The interactive player retains its existing
 requestAnimationFrame loop.
+
+### Frame traffic
+
+Set `frameStatsLimit` to an integer from 1 to 10000 in the player options
+or in the third argument to `createSceneRuntime(module, host, options)`.
+Inspect the capture with `player.frameStats()` or `runtime.frameStats()`.
+The default limit is zero and the accessor returns `null`.
+
+The snapshot contains totals, a bounded prefix of finished frames, the latest
+finished frame and the identities of in-flight frames. Each sample has an ID
+within that player or runtime, its scene time, and an index for an indexed
+sequence. Totals include frames outside the retained prefix. The snapshot
+reports omitted frames, counter saturation, and outcomes for finished frames,
+including failed work and dropped or cancelled presentation.
+
+Copies into and out of WASM memory, the independent display copy in dual-output
+sequences, worker buffer transfers, display and writer callbacks, and Canvas 2D
+presentation are separate operations. Counts use the logical byte lengths at
+these boundaries. Canvas presentation counts submission to Canvas 2D. Callback
+counts describe invocation with owned bytes. The browser compositor, physical
+display and encoder internals are outside this accounting. An in-flight worker
+request terminated before delivering a message is cancelled, with no received
+transfer or presentation attributed to it.
+
+The CPU routes record zero GPU draw passes, uploads, downloads, texture bytes
+and renderer fallbacks. Scene seconds identify render input. The counts
+contain no timing or GPU performance measurements.
