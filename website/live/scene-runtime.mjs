@@ -3,6 +3,8 @@ import { ConsoleStdout, File, OpenFile, WASI } from '@bjorn3/browser_wasi_shim'
 // The same scene contract runs in a browser worker and in Node's WASI host.
 const shell = String.raw`
 (() => {
+  const ops = Object.freeze(globalThis.__freejVectorApi());
+  delete globalThis.__freejVectorApi;
   const createSvg = globalThis.__freejSvgCreate;
   const accessSvg = globalThis.__freejSvgAccess;
   const renderSvg = globalThis.__freejSvgNode;
@@ -98,14 +100,6 @@ const shell = String.raw`
   };
 
 globalThis.__freejRender = function(time, width, height, input) {
-  const ops = [
-    "clear","color","beginPath","moveTo","lineTo","quadraticCurveTo","bezierCurveTo",
-    "closePath","rect","arc","fill","stroke","fillRect","circle_fill","translate",
-    "scale","rotate","save","restore","setFillRule","setLineWidth","setLineCap",
-    "push_color","pop_color","trimStroke","setLineJoin","setMiterLimit","setLineDash",
-    "setDashOffset","transform","clip","beginGroup","endGroup","beginMask","endMask",
-    "beginLinearGradient","beginRadialGradient","addGradientStop","useGradient","erase","blurMask"
-  ];
   const layers = new WeakMap();
   const layer = id => {
     const handle = Object.freeze({});
@@ -125,11 +119,14 @@ globalThis.__freejRender = function(time, width, height, input) {
     pointerEvents: input === undefined ? [] : JSON.parse(input),
     vector(draw) {
       const commands = [];
+      let active = true;
       const g = Object.fromEntries(ops.map(name => [name, (...args) => {
-        if (commands.length === 65536) throw Error("too many vector commands");
+        if (!active) throw Error("drawing target is outside its callback");
+        if (commands.length === ops.limit) throw Error("too many vector commands");
         commands.push([name, ...args]);
       }]));
-      const result = draw(g);
+      let result;
+      try { result = draw(g); } finally { active = false; }
       if (result && typeof result.then === "function") throw Error("vector callbacks must be synchronous");
       return layer(__freejVector(commands));
     },
@@ -161,6 +158,24 @@ export async function createSceneRuntime(module, host) {
   wasi.initialize(instance)
   const wasm = instance.exports
   let size = 0
+  let running = false
+
+  function drawFrame(seconds, pointerEvents = []) {
+    if (!size) throw new Error('Load a scene before drawing.')
+    if (!Number.isFinite(seconds)) throw new TypeError('Expected a finite scene time.')
+    let offset
+    if (pointerEvents.length) {
+      const input = encoder.encode(JSON.stringify(pointerEvents))
+      const address = wasm.freej_source(input.length)
+      if (!address) throw new RangeError('Pointer input exceeds the 2 MiB limit.')
+      new Uint8Array(wasm.memory.buffer, address, input.length).set(input)
+      offset = wasm.freej_frame_input(seconds)
+    } else {
+      offset = wasm.freej_frame(seconds)
+    }
+    if (!offset) throw new Error(text(wasm.freej_error()))
+    return new Uint8ClampedArray(wasm.memory.buffer, offset, size).slice()
+  }
 
   function text(offset) {
     const bytes = new Uint8Array(wasm.memory.buffer)
@@ -191,22 +206,43 @@ export async function createSceneRuntime(module, host) {
       size = width * height * 4
     },
     frame(seconds, pointerEvents = []) {
+      if (running) throw new Error('A frame sequence is already running.')
+      return drawFrame(seconds, pointerEvents)
+    },
+    async renderFrames({ frames, fps, mode = 'render', write, present, signal }) {
       if (!size) throw new Error('Load a scene before drawing.')
-      if (!Number.isFinite(seconds)) throw new TypeError('Expected a finite scene time.')
-      let offset
-      if (pointerEvents.length) {
-        const input = encoder.encode(JSON.stringify(pointerEvents))
-        const address = wasm.freej_source(input.length)
-        if (!address) throw new RangeError('Pointer input exceeds the 2 MiB limit.')
-        new Uint8Array(wasm.memory.buffer, address, input.length).set(input)
-        offset = wasm.freej_frame_input(seconds)
-      } else {
-        offset = wasm.freej_frame(seconds)
+      if (running) throw new Error('A frame sequence is already running.')
+      if (!Number.isSafeInteger(frames) || frames < 1 || !Number.isFinite(fps) || fps < 1 || fps > 240)
+        throw new RangeError('Expected a positive frame count and 1 to 240 fps.')
+      if (mode !== 'live' && mode !== 'render') throw new TypeError('Expected live or render mode.')
+      if ((!write && !present) || (write !== undefined && typeof write !== 'function') ||
+          (present !== undefined && typeof present !== 'function'))
+        throw new TypeError('Provide a write or present callback.')
+      running = true
+      try {
+        const start = mode === 'live' ? performance.now() : 0
+        for (let index = 0; index < frames; ++index) {
+          signal?.throwIfAborted()
+          const seconds = index / fps
+          if (mode === 'live') {
+            const wait = start + seconds * 1000 - performance.now()
+            if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
+            signal?.throwIfAborted()
+          }
+          // Await both consumers before advancing. A display can modify or
+          // transfer its pixels without changing the recording.
+          const pixels = drawFrame(seconds)
+          if (present) await present(write ? pixels.slice() : pixels, index, seconds)
+          signal?.throwIfAborted()
+          if (write) await write(pixels, index, seconds)
+        }
+        return frames
+      } finally {
+        running = false
       }
-      if (!offset) throw new Error(text(wasm.freej_error()))
-      return new Uint8ClampedArray(wasm.memory.buffer, offset, size).slice()
     },
     close() {
+      if (running) throw new Error('Abort the frame sequence before closing.')
       wasm.freej_close()
       size = 0
     }

@@ -211,3 +211,29 @@ WASI host. A runtime supports one `load(source, width, height)` call.
 
 Build recipes, dependency pins, and source are in the
 [FreeJ repository](https://github.com/dyne/freej).
+
+### Rendering and watching the same sequence
+
+After loading a scene, call `runtime.renderFrames` to deliver an exact sequence.
+Provide a `write` callback for recording, a `present` callback for display, or
+both. Each callback receives RGBA bytes, the zero-based index and the scene
+time in seconds. The following example previews the frames on a canvas while
+writing raw RGBA to an open writable stream.
+
+```js
+await runtime.renderFrames({
+  mode: 'live', frames: 300, fps: 30,
+  present: bytes => context.putImageData(new ImageData(bytes, width, height), 0, 0),
+  write: bytes => stream.write(bytes)
+})
+await stream.close()
+```
+
+The default `mode: 'render'` runs as fast as both consumers allow. `'live'`
+paces presentation against a monotonic clock. Either mode delivers every
+index exactly once on success. A slow sink delays the next frame. The
+presentation copy can be modified or transferred independently. Pass an
+AbortSignal as `signal` to stop between operations. The caller owns stream
+finalization and cleanup on error. Use a video encoder in the write callback
+when a container is needed. The interactive player retains its existing
+requestAnimationFrame loop.

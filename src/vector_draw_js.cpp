@@ -35,7 +35,7 @@ struct DrawingScope {
   }
   bool prepare(bool clears_canvas) {
     auto &total = parent ? parent->operations : operations;
-    if (++total > freej_vector_js::operation_limit) return false;
+    if (++total > freej_vector::operation_limit) return false;
     if (!painter) painter = layer.begin_drawing(clears_canvas);
     return bool(painter);
   }

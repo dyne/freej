@@ -222,3 +222,61 @@ test('packaged SVG example renders and picks without external artwork', async ()
   assert.deepEqual(svgRuntime.frame(0, [{ type: 'click', x: 268, y: 96 }]), first)
   svgRuntime.close()
 })
+
+test('native and WASI vector commands share pixels, dash validation and target lifetime', async () => {
+  const host = await makeRuntime()
+  const fixture = await readFile(new URL('./vector-parity.js', import.meta.url), 'utf8')
+  host.load(fixture + `
+let retained;
+function scene(frame, t) {
+  if (t === 1) retained.clear();
+  const layer = frame.vector(g => {
+    retained = g;
+    if (t === 2) g.setLineDash(4);
+    if (t === 3) g.setLineDash([1,,2]);
+    if (t === 4) g.setLineDash(Array(33).fill(1));
+    if (t === 5) return {get then() { g.clear(); }};
+    paintParity(g);
+  });
+  return layer;
+}`, 8, 8)
+  const verify = new Function(fixture + ';return verifyParity')()
+  verify(host.frame(0))
+  for (const t of [1, 5]) assert.throws(() => host.frame(t), /outside its callback/)
+  for (const t of [2, 3, 4]) assert.throws(() => host.frame(t), /invalid VectorLayer/)
+  verify(host.frame(0))
+  host.close()
+})
+
+test('render and live sequences publish every index once with independent display and recording', async () => {
+  const host = await makeRuntime()
+  host.load('function scene(frame,t){return frame.vector(g => g.clear((1 + Math.round(t*60))*256+255))}', 8, 8)
+  for (const mode of ['render', 'live']) {
+    const indices = [], displayed = []
+    const count = await host.renderFrames({ mode, frames: 4, fps: 60,
+      present(pixels, i) {
+        assert.throws(() => host.frame(0), /already running/)
+        displayed.push(pixels[2])
+        pixels.fill(0)
+      },
+      async write(pixels, i, t) {
+        assert.equal(t, i / 60)
+        assert.equal(pixels[2], i + 1)
+        if (!i) await new Promise(resolve => setTimeout(resolve, 40))
+        indices.push(i)
+      }
+    })
+    assert.deepEqual(displayed, [1, 2, 3, 4])
+    assert.deepEqual(indices, [0, 1, 2, 3])
+    assert.equal(count, 4)
+  }
+  const opts = {frames: 2, fps: 30}
+  await assert.rejects(host.renderFrames(opts), /write or present/)
+  await assert.rejects(host.renderFrames({...opts, write() { throw Error('disk full') }}), /disk full/)
+  const controller = new AbortController()
+  await assert.rejects(host.renderFrames({...opts, signal: controller.signal,
+    present() { controller.abort() }, write() { assert.fail() }}), /abort/i)
+  assert.equal(await host.renderFrames({...opts, write() {}}), 2)
+  assert.equal(await host.renderFrames({...opts, present() {}}), 2)
+  host.close()
+})

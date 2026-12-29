@@ -1,5 +1,6 @@
 #include "geometry_cue.h"
 #include "../engine/vector_diagnostics.h"
+#include "../vector_painter.commands.h"
 #include "local_write.h"
 #include "media.h"
 #include "review_inputs.h"
@@ -156,18 +157,17 @@ std::vector<VectorCommand> vector_program(const Json::Array &list) {
   std::vector<VectorCommand> commands;
   commands.reserve(list.size());
   for (const auto &command : list) {
-    const auto &c = array(command, 1, 7);
+    const auto &c = array(command, 1, 1 + freej_vector::argument_limit);
     const auto op = string(c[0]);
-    const auto specs = vector_ops();
-    const auto found = std::find_if(specs.begin(), specs.end(), [&](const auto &spec) { return spec.name == op; });
     const auto count = c.size() - 1;
-    if (found == specs.end() || count < found->min_args || count > found->max_args)
+    const auto *found = freej_vector::lookup(op, count);
+    if (!found)
       invalid("unknown vector command or wrong argument count: " + op);
     VectorCommand result{found->op};
     result.count = count;
     for (std::size_t i = 0; i < count; ++i) {
-      if (result.op == VectorOp::line_dash && i == 0) {
-        for (const auto &dash : array(c[i + 1], 0, 32))
+      if (freej_vector::dash_argument(result.op, i)) {
+        for (const auto &dash : array(c[i + 1], 0, freej_vector::dash_limit))
           result.dashes.push_back(number(dash, 0, 32767));
       } else if (const auto *name = std::get_if<std::string>(&c[i + 1].value)) {
         const auto style = vector_style_value(result.op, *name);

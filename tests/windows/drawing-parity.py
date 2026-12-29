@@ -7,7 +7,13 @@ import tempfile
 
 
 def render(host, expected_exit, keys, scratch):
-    script = Path(__file__).with_suffix('.js').resolve()
+    fixture = Path(__file__).resolve().parents[2] / 'website/live/tests/vector-parity.js'
+    script = scratch / 'parity.js'
+    script.write_text(fixture.read_text() + """
+var shared = new VectorLayer(8, 8);
+shared.draw(paintParity);
+verifyParity(shared.rgba("straight").pixels);
+""" + Path(__file__).with_suffix('.js').read_text())
     env = dict(os.environ, SDL_VIDEO_DRIVER='dummy', SDL_AUDIO_DRIVER='dummy',
                SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy',
                FREEJ_DRAWING_COUNTS=str(scratch / 'counts.json'))
