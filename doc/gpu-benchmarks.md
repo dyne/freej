@@ -5,6 +5,18 @@ Software Vulkan observations do not establish hardware benefit or eligibility.
 Keep automatic selection conservative until a class has measured pixel,
 recovery, memory and deadline evidence.
 
+The Plan B composition proposal keeps one existing device and bounded resources.
+The current 64 MiB payload budget cannot hold three full-size 1920 × 1200 source
+generations, their upload buffers and two targets, even before scratch storage.
+The proposed initial lane keeps accumulating history and known CPU consumers on
+CPU. Direct Vulkan offscreen checks verify two existing shaders. They establish
+no SDL composition, native Windows delivery or hardware benefit.
+
+The source checkout contains ownership and recovery details in
+`doc/plan-b-composition.md` and shader reproduction and integration limits in
+`doc/plan-b-shader-check.md`. These research pages belong with the source
+checkout and are not installed with the runtime package.
+
 Build the `gpu-rollout-driver` target in an optimized compatibility build.
 `ctest --test-dir BUILD --no-tests=error --output-on-failure -R '^gpu-rollout-compare$'`
 runs a short accounting and pixel check. It owns a private Xvfb when available;
