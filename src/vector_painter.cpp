@@ -1,5 +1,8 @@
 #include "vector_painter.h"
+#ifndef __wasi__
+// The single-threaded WASI replay and web reactor build without exceptions.
 #include "engine/frame_diagnostics.h"
+#endif
 #include "rgba_pixels.h"
 #ifdef WITH_CAIRO
 
@@ -337,10 +340,12 @@ bool VectorPainter::blur_mask(double amount) {
 }
 
 bool VectorPainter::apply(const VectorCommand &command) {
+#ifndef __wasi__
   const bool gradient = command.op == VectorOp::linear_gradient || command.op == VectorOp::radial_gradient ||
     command.op == VectorOp::gradient_stop || command.op == VectorOp::use_gradient;
   freej_engine::observation::Phase drawing(gradient ? freej_engine::observation::Stage::gradient :
     freej_engine::observation::Stage::raster);
+#endif
   auto *cr = context();
   const auto &a = command.args;
   const auto count = command.count;
