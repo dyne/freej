@@ -1,8 +1,8 @@
 #pragma once
 #include "../show_contract.h"
 #include <image_analysis.h>
-#include "show_export.h"
-#include "live_pacing.h"
+#include "../show_export.h"
+#include "../engine/live_pacing.h"
 #include <functional>
 #include <exception>
 #include <memory>
@@ -10,6 +10,10 @@
 #include <string>
 
 namespace freej_windows {
+using freej_engine::LiveStep;
+using freej_engine::LivePacing;
+using freej_show::ShowExport;
+using freej_show::ShowWriter;
 struct ShowCancelled : std::exception {
   const char *what() const noexcept override { return "show cancelled by window close"; }
 };
@@ -22,7 +26,7 @@ public:
   explicit ShowHost(LivePacing = LivePacing::deadline);
   ~ShowHost();
   ShowHost(const ShowHost &)=delete;
-  int execute(const std::string &file, const ShowExport *output = nullptr);
+  int execute(const std::string &file, const ShowExport *output, const std::filesystem::path &record);
   ShowLayer *load(bool image,const std::string &file);
   freej_image::Image snapshot(ShowLayer *);
   ShowLayer *create(Artwork, int width, int height, const std::string &registration = {});
@@ -56,7 +60,8 @@ private:
   struct State;
   std::unique_ptr<State> state_;
 };
-int show(const std::string &file, const ShowExport *output = nullptr, LivePacing = LivePacing::deadline);
+int show(const std::string &file, const ShowExport *output = nullptr, LivePacing = LivePacing::deadline,
+         const std::filesystem::path &record = {});
 // JS runs on one worker. SDL and native mutations are marshalled to the main
 // event thread, which continues receiving close events during busy JavaScript.
 int evaluate_show(ShowHost &,const std::string &file);

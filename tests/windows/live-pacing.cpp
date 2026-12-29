@@ -1,4 +1,4 @@
-#include "windows/live_pacing.h"
+#include "engine/live_pacing.h"
 #include <array>
 #include <iostream>
 #include <limits>
@@ -6,8 +6,8 @@
 #include <string>
 #include <vector>
 
-using freej_windows::LiveDeadline;
-using freej_windows::legacy_live_delay;
+using freej_engine::LiveDeadline;
+using freej_engine::legacy_live_delay;
 using Tick = LiveDeadline::Tick;
 using namespace std::chrono_literals;
 namespace {

@@ -396,20 +396,14 @@ int play(const std::string &base_path, const std::string &second_path, const std
         draws.push_back(controls.draw(MixLayer::overlay,draw,double(clock)/million));
       }
       if (const auto *error = mixer.render(surface.get(), draws)) throw std::runtime_error(error);
-      auto *display = SDL_GetWindowSurface(window.get());
-      check(display != nullptr, "get playback window surface");
-      SDL_Rect destination{0,0,display->w,display->h};
-      contain_layout_rect(destination,surface->w,surface->h);
-      check(SDL_ClearSurface(display,0,0,0,1), "clear window letterbox");
-      check(SDL_BlitSurfaceScaled(surface.get(), nullptr, display, &destination, SDL_SCALEMODE_NEAREST), "present composition");
-      check(SDL_UpdateWindowSurface(window.get()), "update playback window");
+      const auto [width, height, destination] = freej_show::present_canvas(*window, *surface);
       if (capture.trace && clock-last_capture >= 10000 && started) {
         capture.trace << clock << ',' << (base.current.pixels.empty() ? -1 : base.current.timestamp) << ','
           << (!second || second->current.pixels.empty() ? -1 : second->current.timestamp) << ','
           << audio.queued() << ',' << audio.submitted << ','
           << (base.current.pixels.empty() ? 0 : base.current.pixels[0]) << ','
           << (!second || second->current.pixels.empty() ? 0 : second->current.pixels[0]) << ','
-          << display->w << ',' << display->h << ',' << destination.x << ',' << destination.y << ','
+          << width << ',' << height << ',' << destination.x << ',' << destination.y << ','
           << destination.w << ',' << destination.h << '\n';
         captured_pixels.resize(std::size_t(surface->w)*surface->h*4);
         check(SDL_ConvertPixels(surface->w, surface->h, surface->format, surface->pixels,
@@ -467,6 +461,8 @@ struct ShowHost::State {
   double fps = 25;
   const ShowExport *output = nullptr;
   std::unique_ptr<ShowWriter> writer;
+  std::unique_ptr<freej_show::Monitor> monitor;
+  std::unique_ptr<freej_show::LiveRecording> recording;
   int exported = 0;
   std::atomic<bool> stopped{false};
   std::mutex queue_mutex,interrupt_mutex;
@@ -559,17 +555,14 @@ struct ShowHost::State {
     if (audio) audio->start();
     if (const auto *failure=mixer.render(canvas.get(),draws)) throw std::runtime_error(failure);
     if (writer) {
+      monitor->present(*canvas, exported);
       freej_engine::observation::Phase writing(freej_engine::observation::Stage::writer);
       writer->write(*canvas, exported++);
       return;
     }
     freej_engine::observation::Phase presenting(freej_engine::observation::Stage::present);
-    auto *display=SDL_GetWindowSurface(window.get());
-    check(display!=nullptr,"get show window surface");
-    SDL_Rect destination{0,0,display->w,display->h};contain_layout_rect(destination,canvas->w,canvas->h);
-    check(SDL_ClearSurface(display,0,0,0,1),"clear show letterbox");
-    check(SDL_BlitSurfaceScaled(canvas.get(),nullptr,display,&destination,SDL_SCALEMODE_NEAREST),"present show");
-    check(SDL_UpdateWindowSurface(window.get()),"update show window");
+    const auto [width, height, destination] = freej_show::present_canvas(*window, *canvas);
+    if (recording) recording->capture(*canvas, fps);
     if (capture && capture->trace && primary) {
       const auto &picture=primary->movie->current;
       Source *second=nullptr;
@@ -579,7 +572,7 @@ struct ShowHost::State {
         << audio->queued() << ',' << audio->submitted << ','
         << (picture.pixels.empty() ? 0 : picture.pixels[0]) << ','
         << (!second || second->current.pixels.empty() ? 0 : second->current.pixels[0]) << ','
-        << display->w << ',' << display->h << ',' << destination.x << ',' << destination.y << ','
+        << width << ',' << height << ',' << destination.x << ',' << destination.y << ','
         << destination.w << ',' << destination.h << '\n';
       std::vector<unsigned char> pixels(std::size_t(canvas->w)*canvas->h*4);
       check(SDL_ConvertPixels(canvas->w,canvas->h,canvas->format,canvas->pixels,canvas->pitch,
@@ -817,14 +810,17 @@ void ShowHost::run(double seconds) {
     if (!complete) throw ShowCancelled();
   }
 }
-int ShowHost::execute(const std::string &file, const ShowExport *output) {
+int ShowHost::execute(const std::string &file, const ShowExport *output, const std::filesystem::path &record) {
   state_->output = output;
   check(SDL_Init(output ? 0 : SDL_INIT_VIDEO), "initialize show");
   if (output) {
     state_->size(output->width, output->height);
     state_->sized = true;
+    state_->monitor = std::make_unique<freej_show::Monitor>(output->monitor, output->width, output->height,
+                                                           double(output->fps_num) / output->fps_den);
     state_->writer = std::make_unique<ShowWriter>(*output);
   } else {
+    if (!record.empty()) state_->recording = std::make_unique<freej_show::LiveRecording>(record);
     state_->window.reset(SDL_CreateWindow("FreeJ",640,360,SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY));
     check(bool(state_->window), "create show window");
     state_->size(640, 360);
@@ -856,6 +852,7 @@ int ShowHost::execute(const std::string &file, const ShowExport *output) {
     std::rethrow_exception(failure);
   }
   const int result = worker.get();
+  if (result == 0 && state_->recording) state_->recording->finish();
   if (result == 0 && output) {
     if (state_->exported != output->frames)
       throw std::runtime_error("show ended before the requested frame count (wrote " +
@@ -864,9 +861,9 @@ int ShowHost::execute(const std::string &file, const ShowExport *output) {
   }
   return result;
 }
-int show(const std::string &file, const ShowExport *output, LivePacing pacing) {
+int show(const std::string &file, const ShowExport *output, LivePacing pacing, const std::filesystem::path &record) {
   int result;
-  try { ShowHost host(pacing);result=host.execute(file, output); }
+  try { ShowHost host(pacing);result=host.execute(file, output, record); }
   catch(const std::exception &failure) {std::cerr<<"freej: "<<failure.what()<<'\n';result=1;}
   SDL_Quit();return result;
 }

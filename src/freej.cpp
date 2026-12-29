@@ -38,6 +38,9 @@
 #include <unistd.h>
 #include <getopt.h>
 #include "engine/frame_diagnostics.h"
+#include "engine/live_show.h"
+#include "engine/frame_storage.h"
+#include <sdl_screen.h>
 #include <dirent.h>
 #include <assert.h>
 #include <errno.h>
@@ -91,6 +94,8 @@ static const char *help =
 " .       probe readiness does not prove a rendered GPU frame\n"
 " .   --record-vaapi FILE.mkv --record-frames N [--record-device /dev/dri/renderD128]\n"
 " .                finite GPU show recording; requires --gpu vulkan\n"
+" .   --record-show NEW.mkv     record the live SDL canvas (FFV1 video)\n"
+" .   --pacing deadline|legacy  live run(0) timing (default legacy)\n"
 " .   --scheduler live|timeline   startup policy (default live)\n"
 " .       timeline accepts one local movie; select live next launch to roll back\n"
 " .   -v   version information\n"
@@ -113,11 +118,14 @@ static const option long_options[]={{"scheduler",required_argument,nullptr,1000}
   {"gpu",required_argument,nullptr,1001},{"gpu-info",no_argument,nullptr,1002},
   {"record-vaapi",required_argument,nullptr,1003},{"record-frames",required_argument,nullptr,1004},
   {"record-device",required_argument,nullptr,1005},
+  {"record-show",required_argument,nullptr,1006},{"pacing",required_argument,nullptr,1007},
   {nullptr,0,nullptr,0}};
 freej_engine::SchedulerMode scheduler=freej_engine::SchedulerMode::live;
 bool scheduler_selected=false,size_selected=false;
 std::vector<std::string> input_files;
 std::string recording_path,recording_device;
+std::string live_record_path;
+bool pacing_selected=false, deadline_pacing=false;
 std::int64_t recording_frames=0;
 bool recording_requested=false,recording_path_selected=false,recording_device_selected=false;
 
@@ -183,7 +191,26 @@ static std::optional<int> gpu_startup(int argc, char **argv) {
       const std::string name=code==1003?"--record-vaapi":code==1004?"--record-frames":"--record-device";
       if(token!=name && !token.starts_with(name+"="))invalid="recording options require their full names";
       if(!*optarg)invalid="recording option values must not be empty";
+    } else if (code == 1006 || code == 1007) {
+      const std::string name=code==1006?"--record-show":"--pacing";
+      if ((token!=name && !token.starts_with(name+"=")) || !*optarg) {
+        fprintf(stderr,"Show startup: %s requires a value and its full name\n",name.c_str()); return 2;
+      }
+      if (code==1006) {
+        if (!live_record_path.empty()) { fprintf(stderr,"Duplicate --record-show\n"); return 2; }
+        live_record_path=optarg;
+      } else {
+        const std::string_view value=optarg;
+        if (pacing_selected || (value!="deadline" && value!="legacy")) {
+          fprintf(stderr,"Show startup: expected one --pacing deadline or legacy\n"); return 2;
+        }
+        pacing_selected=true;
+        deadline_pacing=value=="deadline";
+      }
     } else if (code == '?') {
+      if (token.starts_with("--pacing") || token.starts_with("--record-show")) {
+        fprintf(stderr,"Invalid live show option\n"); return 2;
+      }
       if(token.starts_with("--record"))seen=true;
       if (token.starts_with("--gp")) seen=true;
       invalid="invalid option or missing argument";
@@ -209,6 +236,12 @@ static std::optional<int> gpu_startup(int argc, char **argv) {
     else if (code == 'v') version_requested=true;
   }
   optind=0; opterr=saved_opterr;
+  if ((!live_record_path.empty() || pacing_selected) &&
+      (!invalid.empty() || recording || startup_scheduler!="live" || scripts!=1 || sources || screen_type!="sdl" ||
+       !compatible || (!live_record_path.empty() && selected && mode!=Mode::off))) {
+    fprintf(stderr,"Show startup: use one -j show with the live SDL viewport and CPU recording\n");
+    return 2;
+  }
   if (!seen) return std::nullopt;
   if (!invalid.empty()) {
     fprintf(stderr,"GPU startup: %s\n",invalid.c_str()); return 2;
@@ -268,7 +301,7 @@ static void protect_diagnostic_paths(int argc, char **argv, const std::filesyste
   for (;;) {
     const int code = getopt_long(argc, arguments.data(), short_options, long_options, nullptr);
     if (code == -1) break;
-    if (code == 'j' || code == 'p' || code == 1003 || (code == 1 && is_script_path(optarg)))
+    if (code == 'j' || code == 'p' || code == 1003 || code == 1006 || (code == 1 && is_script_path(optarg)))
       protect_path(destination, optarg);
   }
 #ifdef HAVE_DARWIN
@@ -301,7 +334,7 @@ void cmdline(int argc, char **argv) {
 //    res = getopt_long (argc, argv, short_options); TODO getopt_long
     res = getopt_long(argc, argv, short_options,long_options,nullptr);
     switch(res) {
-    case 1001: case 1002: // Already validated before runtime setup.
+    case 1001: case 1002: case 1006: case 1007: // Already validated before runtime setup.
       break;
     case 1003:
       if(recording_path_selected || !*optarg)throw std::runtime_error("record destination requires one nonempty path");
@@ -389,7 +422,7 @@ void cmdline(int argc, char **argv) {
    case 'j':
       fd = fopen(optarg,"r");
       if(!fd) {
-	if(recording_requested)throw std::runtime_error("recording show script could not be opened");
+	if(recording_requested || pacing_selected || !live_record_path.empty()) throw std::runtime_error("recording show script could not be opened");
 	error("can't open JS file '%s': %s", optarg, strerror(errno));
 	error("missing script, fatal error.");
 	exit(freej_engine::observation::before_exit(0, "missing-script"));
@@ -547,6 +580,21 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
 #endif
     return 1;
   }
+  std::shared_ptr<freej_engine::LiveShow> live;
+  if (!live_record_path.empty() || deadline_pacing) {
+    try {
+      if (!dynamic_cast<SdlScreen *>(viewport)) throw std::runtime_error("live show requires SDL");
+      live=std::make_shared<freej_engine::LiveShow>();
+      if (!live_record_path.empty())
+        live->recording=std::make_unique<freej_show::LiveRecording>(live_record_path);
+      live->deadline=deadline_pacing;
+      freej_engine::FrameAccess::live_show(*viewport)=live;
+    } catch (const std::exception &failure) {
+      error("Live show: %s",failure.what());
+      return 2;
+    }
+  }
+  bool live_failed=false;
   screen = viewport;
   if (fullscreen) screen->fullscreen();
 
@@ -606,7 +654,10 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
     if (!freej->quit && (rehearsal_script || !javascript.empty())) {
       std::string script=rehearsal_script ? *rehearsal_script : javascript;
       freej->interactive = false;
-      freej->open_script(script.data());
+      if (!freej->open_script(script.data()) && live) {
+        live_failed=true;
+        freej->quit=true;
+      }
       freej->interactive = true;
     }
 
@@ -638,10 +689,15 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
       while (!freej->quit) { freej->cafudda(1.0); freej_engine::observation::returned(); }
     } catch (const std::exception &failure) {
       error("Live show: %s",failure.what());
+      live_failed=true;
       gpu_show_failed=std::string(failure.what()).starts_with("GPU live");
     }
   }
 
+  if (live && live->recording && !live_failed && !freej_engine::InterruptSignal::requested()) {
+    try { live->recording->finish(); }
+    catch (const std::exception &failure) { error("Live recording: %s",failure.what()); live_failed=true; }
+  }
   fflush(stdout);
   context.reset();
   freej=nullptr;
@@ -652,7 +708,9 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
 #if FREEJ_GPU_CLI_VULKAN
   gpu_show_failed=gpu_show_failed || freej_gpu::live_failed();
 #endif
-  return freej_engine::InterruptSignal::requested() ? 130 : gpu_show_failed ? 2 : 1;
+  if (freej_engine::InterruptSignal::requested()) return 130;
+  if (gpu_show_failed || (live && live_failed)) return 2;
+  return live && live->recording ? 0 : 1;
 }
 
 static int main_impl(int argc,char **argv) {

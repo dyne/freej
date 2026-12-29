@@ -116,6 +116,10 @@ FrameLease FrameAccess::viewport(const ViewPort &viewport) {
   return viewport.frames_->acquire();
 }
 
+std::shared_ptr<LiveShow> &FrameAccess::live_show(ViewPort &viewport) {
+  return viewport.frames_->live_show_;
+}
+
 void FrameAccess::capture(ViewPort &viewport) { capture(viewport, false); }
 
 void FrameAccess::capture(ViewPort &viewport, bool force) {

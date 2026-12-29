@@ -17,6 +17,7 @@ namespace freej_media {struct Nv12;}
 
 namespace freej_engine {
 class StillFilterCache;
+struct LiveShow;
 
 enum class FrameFormat { rgba32, bgra32, argb32 };
 
@@ -62,6 +63,7 @@ private:
   friend struct FrameAccess;
   friend class ::ImageLayer;
   std::unique_ptr<StillFilterCache> still_cache_;
+  std::shared_ptr<LiveShow> live_show_;
   std::atomic<bool> source_exposed_{false};
   std::uint64_t source_revision_=1;
   std::shared_ptr<Frame> current_;
@@ -88,6 +90,7 @@ struct FrameAccess {
     result->pixels=frame->planes->rgb();
     return result;
   }
+  static std::shared_ptr<LiveShow> &live_show(ViewPort &viewport);
   static FrameLease viewport(const ViewPort &viewport);
 #if defined(__GNUC__)
   __attribute__((visibility("hidden")))

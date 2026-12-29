@@ -130,6 +130,22 @@ def main():
                           decoded_sha256=hashlib.sha256(decoded.stdout).hexdigest(),
                           export_pacing_reads=0, export_pacing_sleeps=0)
     assert pixels[0] == pixels[1] == pixels[2], 'pacing policy changed samples or pixels'
+    # Exercise both sinks in the real Windows build. Variable live timestamps
+    # must not cause the decoder to insert or discard pictures.
+    for mode in ('capture', 'render', 'live'):
+        path = root / ('both-' + mode + '.mkv')
+        if mode == 'capture':
+            run('both-' + mode, ['--record-show', str(path), '-j', 'show.js'])
+        else:
+            run('both-' + mode, ['edit', 'render', '--show', 'show.js', '--size', '16', '16',
+                                 '--fps', '30', '--duration', '4/30', '--monitor', mode, '-o', str(path)])
+        decoded = subprocess.check_output([str(args.ffmpeg.resolve()), '-v', 'error', '-i', str(path),
+                                           '-fps_mode', 'passthrough', '-enc_time_base', '1:1000',
+                                           '-f', 'rawvideo', '-pix_fmt', 'rgba',
+                                           '-threads', '1', 'pipe:1'], timeout=10)
+        assert decoded == pixels[0], mode + ' changed the recorded pictures'
+    run('record-failure', ['--record-show', 'failed.mkv', '-j', 'failure.js'], 1)
+    assert not (root / 'failed.mkv').exists() and not list(root.glob('*.freej-part'))
     # Actual BASE Audio::played and early-drain continuation, not a second
     # scheduler clock. The secondary tone must never reach the output queue.
     fixtures = json.loads(Path(__file__).with_name('show-fixtures.json').read_text())

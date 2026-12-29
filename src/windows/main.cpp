@@ -22,7 +22,7 @@ namespace {
 
 constexpr char show_usage[] =
     "       freej edit render --show SHOW.js --size WIDTH HEIGHT --fps FPS\n"
-    "                         --duration SECONDS -o SHOW.mkv\n"
+    "                         --duration SECONDS -o SHOW.mkv [--monitor off|render|live]\n"
     "       freej edit preview --show SHOW.js --size WIDTH HEIGHT --fps FPS\n"
     "                          --frames N,N,... -o SHEET.png\n"
     "       Preview 1..16 increasing zero-based frame numbers in one labeled PNG.\n";
@@ -60,6 +60,7 @@ int export_show(int argc, wchar_t **argv) {
     freej_windows::ShowExport output;
     std::string source;
     double duration = 0;
+    bool monitor_selected = false;
     for (int i = 1; i < argc; ++i) {
       const std::wstring_view option(argv[i]);
       const auto next = [&]() -> std::wstring_view {
@@ -83,6 +84,9 @@ int export_show(int argc, wchar_t **argv) {
         const int divisor = std::gcd(output.fps_num, output.fps_den);
         output.fps_num /= divisor;
         output.fps_den /= divisor;
+      } else if (option == L"--monitor" && !preview && !monitor_selected) {
+        output.monitor = freej_show::monitor_mode(utf8(next()));
+        monitor_selected = true;
       } else if (option == L"--frames" && preview && output.preview.empty()) {
         output.preview = freej_preview::parse_frames(utf8(next()));
       } else if (option == L"--duration" && !preview && duration == 0) {
@@ -136,7 +140,7 @@ void help() {
   std::cout << "FreeJ Windows live playback and show rendering\n"
                "usage: freej BASE [SECOND] [OVERLAY.png]\n"
                "       freej BASE OVERLAY.png\n"
-               "       freej -j SHOW.js\n"
+               "       freej [--record-show NEW.mkv] -j SHOW.js\n"
             << show_usage
             << "       freej --frei0r-info\n"
                "       freej --help\n\n"
@@ -150,6 +154,8 @@ void help() {
                "Installed frei0r DLLs are in frei0r-1 beside freej.exe.\n"
                "Set FREI0R_PATH to search absolute DLL directories (separated by semicolons).\n"
                "Use --frei0r-info to list DLLs and built-in frei0r effects.\n"
+               "Record the live canvas with --record-show (FFV1 video only).\n"
+               "Monitor an indexed render at export speed (render) or paced (live).\n"
                "Headless show output is lossless FFV1 video in Matroska.\n"
                "BASE and SECOND are local movies. Only BASE supplies live sound.\n"
                "SECOND starts at 50% opacity. PNG keeps its source alpha.\n"
@@ -179,6 +185,9 @@ static int windows_main(int argc, wchar_t **argv) {
     return 0;
   }
   if (argc == 2 && std::wstring_view(argv[1]) == L"--frei0r-info") return list_frei0r();
+  if (argc == 5 && std::wstring_view(argv[1]) == L"--record-show" &&
+      *argv[2] && std::wstring_view(argv[3]) == L"-j")
+    return freej_windows::show(utf8(argv[4]), nullptr, pacing.mode, argv[2]);
   if (argc == 3 && std::wstring_view(argv[1]) == L"-j") return freej_windows::show(utf8(argv[2]), nullptr, pacing.mode);
   if (argc >= 3 && std::wstring_view(argv[1]) == L"edit" &&
       (std::wstring_view(argv[2]) == L"render" || std::wstring_view(argv[2]) == L"preview"))

@@ -271,6 +271,17 @@ The first loaded movie, image, drawing or generator determines the live
 canvas size. Local media paths resolve from the current directory. Windows
 reports script, media and plugin errors on stderr and exits with status 1.
 
+### Record while playing
+
+```powershell
+& $freej --record-show take.mkv -j '.\show.js'
+```
+
+This saves the live canvas as FFV1 video with elapsed presentation times.
+Choose a new file and keep the canvas size fixed. The CPU encoder runs
+synchronously and can slow playback. The recording excludes audio and
+window letterboxing. Omit `--record-show` for ordinary playback.
+
 ## Render a JavaScript show
 
 Run the bundled SVG example from the directory containing both its files.
@@ -287,7 +298,11 @@ Set-Location $examples
 & $freej edit render --show '.\bolt-washer.js' --size 320 192 --fps 24 --duration 2 -o "$env:TEMP/bolt-washer.mkv"
 ```
 
-Headless export writes video only and uses the requested output cadence.
+Add `--monitor live` to the render command to watch at the requested cadence,
+or `--monitor render` to watch at render speed. Closing this window lets the
+render continue without a display. The default is `--monitor off`.
+
+Export writes video only and uses the requested output cadence.
 `run()` advances by one frame, and `run(seconds)` advances the corresponding
 number of frames. A show that ends early reports an error. Choose a new
 destination for each export.

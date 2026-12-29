@@ -219,6 +219,29 @@ each denied operation. It does not sandbox arbitrary script filesystem or
 network operations. Use the classic live command for recording a performance.
 The host retains its startup-script quit status of 1.
 
+### Record a performance while playing
+
+Choose the clock at startup. Run a trusted show from its media directory.
+On Linux, set the canvas size with `-s` if needed. On Windows the first
+layer sets the show size.
+
+```sh
+freej --pacing=deadline --record-show take.mkv -j title.js
+```
+
+Omit `--record-show` to play without saving. It records each live SDL canvas
+at its actual presentation time, starting at zero, with increasing millisecond
+timestamps. An asynchronous source can repeat a picture or advance between
+presentations. The synchronous CPU encoder can slow a busy show. Use a fixed
+canvas size and a new local filename. FreeJ publishes the FFV1 video on
+successful completion. Live capture excludes audio, window borders and
+letterboxing. It is separate from the Linux VAAPI recorder.
+
+`--pacing=deadline` counts work towards the next live `run(0)` deadline at
+1–240 fps. Windows uses it by default. Linux keeps its original timing unless
+you opt in. `--pacing=legacy` selects the original host timing. For a fixed
+number of pictures and a fixed duration, use the indexed renderer below.
+
 ### Render a JavaScript show
 
 Run this from the show's working directory. FreeJ composites each frame
@@ -231,7 +254,15 @@ freej edit frame --show title.js --size 1920 1080 --fps 30 \
   --frame 60 -o clap.png
 ```
 
-The render has 390 picture intervals at 30 fps. Use `--size 1080 1920`
+The render has 390 picture intervals at 30 fps. To watch it, add
+`--monitor render` for full render speed or `--monitor live` for a paced
+display. The default `--monitor off` needs no display. Closing the monitor
+leaves the export running. Both display modes consume the same indexed
+pictures as the encoder. A slow display can extend the time it takes to
+finish the job. The file still contains every index at the requested rate.
+The monitor shows the canvas before encoding and does not play audio.
+
+Use `--size 1080 1920`
 for a responsive portrait show. Choose the delivery preset for the file you need.
 
 | Preset | Output | Use |
