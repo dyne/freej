@@ -96,7 +96,7 @@ function inputs(node) {
   return node.kind === 'source' ? [] : [node.background, node.foreground]
 }
 
-function planComposition(graph) {
+export function planComposition(graph) {
   const { nodes, output } = graph
   const uses = new Uint8Array(nodes.length + 1)
   uses[output] = 1 // The final texture stays live through the display draw.
@@ -104,13 +104,15 @@ function planComposition(graph) {
     if (uses[id]) for (const input of inputs(nodes[id - 1])) uses[input]++
 
   const remaining = uses.slice()
-  let live = 0, peak = 0
+  let live = 0, peak = 0, passes = 0
   for (let id = 1; id <= output; ++id) {
     if (!uses[id]) continue
     peak = Math.max(peak, ++live)
-    for (const input of inputs(nodes[id - 1])) if (--remaining[input] === 0) --live
+    const node = nodes[id - 1]
+    if (node.kind !== 'source') passes++
+    for (const input of inputs(node)) if (--remaining[input] === 0) --live
   }
-  return { uses, peak }
+  return { uses, peak, passes }
 }
 
 export function createWebglCompositor(gl, budget = compositionBudget) {
@@ -185,10 +187,31 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     return texture
   }
 
-  function render(graph, sourcePixels, counts) {
+  function readRgba(texture, pixels, counts) {
+    try {
+      bindTarget(texture)
+      // The integer target remains in logical row order and is sampled as
+      // BGRA by the presenter. Use byte readback only when the device supports
+      // it directly. The caller can recover the same revision on the CPU.
+      if (gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_FORMAT) !== gl.RGBA_INTEGER ||
+          gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_TYPE) !== gl.UNSIGNED_BYTE) return false
+      const bytes = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength)
+      gl.readPixels(0, 0, width, height, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, bytes)
+      checkWebgl(gl, 'webgl2-readback', 'Could not read the WebGL 2 scene bytes.')
+      counts.download_calls++
+      counts.download_bytes += bytes.length
+      for (let i = 0; i < bytes.length; i += 4) {
+        const blue = bytes[i]
+        bytes[i] = bytes[i + 2]
+        bytes[i + 2] = blue
+      }
+      return true
+    } finally { gl.bindFramebuffer(gl.FRAMEBUFFER, null) }
+  }
+
+  function render(graph, sourcePixels, counts, { uses, peak } = planComposition(graph)) {
     requireWebgl(graph.width === width && graph.height === height, 'webgl2-limits',
       'The frame graph extent differs from the scene textures.')
-    const { uses, peak } = planComposition(graph)
     if (peak * bytes > budget) return null
     const available = slots.slice()
     const textures = []
@@ -254,7 +277,7 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
     gl.disable(gl.BLEND)
     gl.disable(gl.DITHER)
-    return { resize, render, uploadRgba, close, textureBytes: () => slots.length * bytes }
+    return { resize, render, uploadRgba, readRgba, close, textureBytes: () => slots.length * bytes }
   } catch (error) {
     close()
     throw error

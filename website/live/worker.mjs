@@ -11,6 +11,7 @@ let latestFrame = 0
 let pending
 let frameBytes = 0
 let recoveryPixels
+let displayRecoveryPixels
 const lifetime = new AbortController()
 
 function selectRenderer({ renderer, width, height }) {
@@ -38,16 +39,17 @@ self.onmessage = async ({ data }) => {
     lifetime.abort()
     presenter?.close()
     runtime?.close()
-    recoveryPixels = null
+    recoveryPixels = displayRecoveryPixels = null
     self.postMessage({ type: 'closed', resources: presenter?.resources() })
     return
   }
 
   const gpu = { upload_calls: 0, upload_bytes: 0, draw_passes: 0, composition_passes: 0,
-    texture_bytes: 0, texture_peak_bytes: 0, fallbacks: 0 }
+    download_calls: 0, download_bytes: 0, texture_bytes: 0, texture_peak_bytes: 0, fallbacks: 0 }
+  const displayCopy = { display_copy_calls: 0, display_copy_bytes: 0 }
   function frameCounts() {
     const counts = runtime?.frameStats().latest?.counts
-    if (counts && presenter) Object.assign(counts, gpu)
+    if (counts) Object.assign(counts, gpu, displayCopy)
     return counts
   }
   try {
@@ -79,19 +81,25 @@ self.onmessage = async ({ data }) => {
     } else if (data.type === 'frame') {
       const frameId = data.frameId
       if (!Number.isSafeInteger(frameId) || frameId <= latestFrame) return
+      const legacy = data.outputs === undefined
+      const { display, ownedPixels } = legacy ? { display: true, ownedPixels: false } : data.outputs ?? {}
+      if (typeof display !== 'boolean' || typeof ownedPixels !== 'boolean' || (!display && !ownedPixels))
+        throw Object.assign(new Error('Select at least one frame output.'), { code: 'frame-outputs' })
       latestFrame = frameId
       if (!loaded || pending) throw Object.assign(new Error('The worker cannot accept this frame.'), { code: 'frame-busy' })
       pending = frameId
       let bitmap
       try {
         let pixels, recovery
-        if (presenter) {
+        if (presenter && display) {
           // Keep the transfer target ready before GPU submission, replacing it
           // only after a recovered frame transfers ownership to the player.
           recoveryPixels ??= new Uint8ClampedArray(frameBytes)
+          if (ownedPixels) displayRecoveryPixels ??= new Uint8ClampedArray(frameBytes)
           let ticket, failure
+          const observation = ownedPixels ? recoveryPixels : undefined
           const recover = frameGraph.get(runtime)(data.seconds, data.pointerEvents, (graph, bgra, materialize) => {
-            try { ticket = presenter.submit(graph, bgra, materialize, gpu) }
+            try { ticket = presenter.submit(graph, bgra, materialize, gpu, observation) }
             catch (error) { failure = error }
           })
           if (ticket) {
@@ -99,23 +107,41 @@ self.onmessage = async ({ data }) => {
             catch (error) { failure = error }
           }
           signal.throwIfAborted()
+          if (ownedPixels || failure)
+            pixels = ticket?.observed ? observation : recover(recoveryPixels)
           if (failure) {
-            pixels = recover(recoveryPixels)
             gpu.fallbacks = 1
             recovery = { code: failure.code ?? 'webgl2-frame', message: failure.message }
           }
         } else pixels = runtime.frame(data.seconds, data.pointerEvents)
         const message = { type: 'frame', frameId }
+        const transfers = []
+        if (bitmap) {
+          message.bitmap = bitmap
+          transfers.push(bitmap)
+        } else if (!legacy && display) {
+          if (!ownedPixels) message.displayPixels = pixels
+          else {
+            if (presenter) {
+              displayRecoveryPixels.set(pixels)
+              message.displayPixels = displayRecoveryPixels
+            } else message.displayPixels = pixels.slice()
+            displayCopy.display_copy_calls++
+            displayCopy.display_copy_bytes += frameBytes
+          }
+          transfers.push(message.displayPixels.buffer)
+        }
+        if (ownedPixels || (legacy && !bitmap)) {
+          message.pixels = pixels
+          transfers.push(pixels.buffer)
+        }
         if (measure) message.counts = frameCounts()
         if (presenter) message.resources = presenter.resources()
         if (recovery) message.recovery = recovery
-        if (bitmap) {
-          self.postMessage({ ...message, bitmap }, [bitmap])
-          bitmap = null // Ownership transferred to the receiving player.
-        } else {
-          self.postMessage({ ...message, pixels }, [pixels.buffer])
-          if (pixels === recoveryPixels) recoveryPixels = null
-        }
+        self.postMessage(message, transfers)
+        bitmap = null // Ownership transferred to the receiving player.
+        if (pixels === recoveryPixels) recoveryPixels = null
+        if (message.displayPixels === displayRecoveryPixels) displayRecoveryPixels = null
       } finally {
         bitmap?.close()
         pending = null
@@ -126,7 +152,7 @@ self.onmessage = async ({ data }) => {
     const message = { type: 'error', code: error.code, message: error.message }
     if (data.type === 'frame') {
       message.frameId = data.frameId
-      if (measure && error.code !== 'frame-busy') message.counts = frameCounts()
+      if (measure && error.code !== 'frame-busy' && error.code !== 'frame-outputs') message.counts = frameCounts()
     }
     self.postMessage(message)
   }

@@ -2,6 +2,7 @@ import { ConsoleStdout, File, OpenFile, WASI } from '@bjorn3/browser_wasi_shim'
 import { createFrameStats } from './frame-stats.mjs'
 import { frameGraph, readFrameGraph } from './frame-graph.mjs'
 import { frameView } from './frame-view.mjs'
+import { renderIndexedFrames, validateFrameSequence } from './frame-sequence.mjs'
 
 // The same scene contract runs in a browser worker and in Node's WASI host.
 const shell = String.raw`
@@ -291,23 +292,10 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
       requireUnborrowed()
       if (!size) throw new Error('Load a scene before drawing.')
       if (running) throw new Error('A frame sequence is already running.')
-      if (!Number.isSafeInteger(frames) || frames < 1 || !Number.isFinite(fps) || fps < 1 || fps > 240)
-        throw new RangeError('Expected a positive frame count and 1 to 240 fps.')
-      if (mode !== 'live' && mode !== 'render') throw new TypeError('Expected live or render mode.')
-      if ((!write && !present) || (write !== undefined && typeof write !== 'function') ||
-          (present !== undefined && typeof present !== 'function'))
-        throw new TypeError('Provide a write or present callback.')
+      validateFrameSequence({ frames, fps, mode, write, present })
       running = true
       try {
-        const start = mode === 'live' ? performance.now() : 0
-        for (let index = 0; index < frames; ++index) {
-          signal?.throwIfAborted()
-          const seconds = index / fps
-          if (mode === 'live') {
-            const wait = start + seconds * 1000 - performance.now()
-            if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
-            signal?.throwIfAborted()
-          }
+        return await renderIndexedFrames({ frames, fps, mode, signal }, async (index, seconds) => {
           // Await both consumers before advancing. A display can modify or
           // transfer its pixels without changing the recording.
           const sample = stats?.begin(index, seconds)
@@ -327,8 +315,7 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
             }
             outcome = 'completed'
           } finally { stats?.finish(sample, outcome) }
-        }
-        return frames
+        })
       } finally {
         running = false
       }
@@ -351,7 +338,7 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
     return singleFrame(seconds, pointerEvents, (offset, sample) => {
       const graph = readFrameGraph(wasm.memory.buffer, offset, extent.width, extent.height)
       const revision = graphRevision
-      let active = true
+      let active = true, address
       function requireGraph() {
         if (!active) throw new Error('The frame graph is outside its callback.')
       }
@@ -362,8 +349,10 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
         return new Uint8Array(wasm.memory.buffer, node.offset, node.length)
       }
       function materialized() {
-        const address = wasm.freej_frame_pixels()
-        if (!address) throw new Error(text(wasm.freej_error()))
+        if (!address) {
+          address = wasm.freej_frame_pixels()
+          if (!address) throw new Error(text(wasm.freej_error()))
+        }
         return new Uint8ClampedArray(wasm.memory.buffer, address, size)
       }
       const pixels = () => {

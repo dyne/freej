@@ -291,6 +291,33 @@ function scene(frame, t) {
   host.close()
 })
 
+test('public frame pixels remain owned through WASM growth and transfer', async t => {
+  const instantiate = WebAssembly.instantiate
+  let memory
+  t.mock.method(WebAssembly, 'instantiate', async (...args) => {
+    const instance = await instantiate(...args)
+    memory = instance.exports.memory
+    return instance
+  })
+  const host = await makeRuntime({ frameStatsLimit: 2 })
+  host.load(deliveryScene, 8, 8)
+  try {
+    const first = host.frame(0)
+    const oldMemory = memory.buffer
+    memory.grow(1)
+    assert.equal(oldMemory.byteLength, 0)
+    const second = host.frame(1 / 60)
+    verifyDeliveryFrame(first, 0, 0, 0)
+    verifyDeliveryFrame(second, 1, 1 / 60, 1)
+    first.fill(255)
+    structuredClone(first, { transfer: [first.buffer] })
+    assert.equal(first.byteLength, 0)
+    verifyDeliveryFrame(second, 1, 1 / 60, 1)
+    expectTraffic(host.frameStats().totals,
+      { scene_calls: 2, wasm_output_copy_calls: 2, wasm_output_copy_bytes: 512 })
+  } finally { host.close() }
+})
+
 test('render and live sequences publish every index once with independent display and recording', async () => {
   const host = await makeRuntime()
   host.load(deliveryScene, 8, 8)
