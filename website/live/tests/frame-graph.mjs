@@ -304,7 +304,7 @@ function scene(frame, time) {
   try {
     // The fourth node begins at word 32. Change the private bytes directly,
     // including corruption that would otherwise read from a different extent.
-    for (const corruption of [[0, 3], [33, 0], [33, 4], [34, 5], [35, 0], [35, 4],
+    for (const corruption of [[0, 4], [33, 0], [33, 4], [34, 5], [35, 0], [35, 4],
       [36, 6], [37, 65537], [38, 1], [39, 1], [40, 1], [25, 4]]) {
       malformed = corruption
       assert.throws(() => next(0, [], publish), /Invalid WASI frame graph descriptor/)
@@ -316,6 +316,36 @@ function scene(frame, time) {
     assert.equal(published, 0)
     next(0, [], publish)
     assert.equal(published, 1)
+  } finally { runtime.close() }
+})
+
+test('procedural bridge preserves graph identity when the plugin materializes its input', async () => {
+  const runtime = await open(`
+function scene(frame, time) {
+  const a = frame.source(0xff001045);
+  const b = frame.solid(0x407abc00);
+  const filtered = frame.filter(a, "invert0r");
+  return time === 0.256 ? a : time === 0.257 ? filtered : b;
+}
+`)
+  try {
+    const next = frameGraph.get(runtime)
+    for (const [seconds, output, phase, first] of [
+      [0.256, 1, 0, [69, 16, 0, 255]], [0.257, 3, 1, [185, 238, 0, 255]], [0, 2, 0, [64, 122, 188, 0]]
+    ]) {
+      const recover = next(seconds, [], (graph, bgra, rgba) => {
+        assert.equal(graph.output, output)
+        assert.deepEqual(graph.nodes.slice(0, 2), [
+          {kind: 'generate', solid: false, value: 0xff001045, phase},
+          {kind: 'generate', solid: true, value: 0x407abc00, phase: 0}
+        ])
+        assert.equal(graph.nodes[2].kind, 'source')
+        assert.throws(() => bgra(1), /CPU source/)
+        assert.throws(() => bgra(2), /CPU source/)
+        assert.deepEqual(firstPixel(rgba()), first)
+      })
+      assert.deepEqual(firstPixel(recover()), first)
+    }
   } finally { runtime.close() }
 })
 
@@ -513,6 +543,8 @@ test('malformed descriptors are rejected before invoking the renderer', async t 
   })
   const runtime = await open(`
 function scene(frame, seconds) {
+  if (seconds === 5) return frame.source(0xffffffff);
+  if (seconds === 6) return frame.solid(0xffffffff);
   const a = frame.vector(g => g.clear(0x123456ff));
   const b = frame.vector(g => g.clear(0xff0000ff));
   if (seconds >= 4) return frame.color('native:chroma-key', b, { key: [1, 0, 0] });
@@ -558,6 +590,14 @@ function scene(frame, seconds) {
     assert.equal(draws, 3)
     mutate = undefined
     next(4, [], draw)
+    assert.equal(draws, 4)
+    for (const time of [5, 6]) {
+      for (const corruption of [word(7, time === 5 ? 256 : 1), word(8, 1), word(9, 1),
+        word(10, 1), word(11, 1), word(12, 1), word(13, 1)]) {
+        mutate = corruption
+        assert.throws(() => next(time, [], draw), /Invalid WASI frame graph descriptor/)
+      }
+    }
     assert.equal(draws, 4)
   } finally { runtime.close() }
 })

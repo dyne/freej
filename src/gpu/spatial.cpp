@@ -1,5 +1,4 @@
 #include "spatial.h"
-#include "../engine/portable_operations.h"
 #include <algorithm>
 #include <cstring>
 namespace freej_gpu {
@@ -8,10 +7,13 @@ SpatialPlan plan_spatial(const SpatialInput &input) {
   SpatialPlan plan;auto reject=[&](const char *why){plan.reason=why;return plan;};
   if(!input.plugin.empty())return reject("unsupported-effect-plugin");
   if(input.radius>=freej_ops::gaussian_weights.size())return reject("spatial-radius");
-  if(!freej_ops::spatial_phase(input.clock.count(),plan.phase))return reject("spatial-clock");
-  if(input.generate && input.frame)return reject("spatial-source");
+  if(input.source != freej_ops::Operation::solid &&
+     !freej_ops::spatial_phase(input.clock.count(),plan.phase))return reject("spatial-clock");
+  if(input.generates() && (input.frame ||
+     (input.source != freej_ops::Operation::checker && input.source != freej_ops::Operation::solid)))
+    return reject("spatial-source");
   unsigned w=input.width,h=input.height;
-  if(!input.generate) {
+  if(!input.generates()) {
     const auto &f=input.frame;
     if(!f || f->layout.stride_bytes!=std::size_t(f->layout.width)*4 || f->layout.format!=freej_engine::FrameFormat::rgba32 ||
        f->pixels.size()!=std::uint64_t(f->layout.width)*f->layout.height || !f->generation || !f->source_incarnation)return reject("spatial-frame");
@@ -28,10 +30,11 @@ std::vector<std::uint32_t> spatial_scalar(const SpatialPlan &plan) {
   const auto verified=plan_spatial(plan.input);
   if(!verified || verified.width!=plan.width || verified.height!=plan.height || verified.phase!=plan.phase || verified.weights!=plan.weights)return {};
   std::vector<std::uint32_t> pixels;
-  if(plan.input.generate) {
+  if(plan.input.generates()) {
+    const freej_ops::Generator generator{plan.input.source, plan.input.value, plan.phase};
     pixels.resize(std::size_t(plan.width)*plan.height);
     for(unsigned y=0;y<plan.height;++y)for(unsigned x=0;x<plan.width;++x)
-      pixels[std::size_t(y)*plan.width+x]=freej_ops::checker_pixel(x,y,plan.phase,plan.input.seed);
+      pixels[std::size_t(y)*plan.width+x]=generator.pixel(x,y);
   } else pixels=plan.input.frame->pixels;
   if(!plan.input.radius)return pixels;
   std::vector<std::uint32_t> scratch(pixels.size());

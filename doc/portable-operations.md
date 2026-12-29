@@ -12,6 +12,10 @@ The registry records input count, extent, border, clock, seed interpretation,
 quantization and alpha rules. A checker source takes its extent explicitly and
 uses the seed bytes for X and Y offsets, checker parity and alpha, starting at
 the least significant byte. Its phase is whole milliseconds modulo 256.
+Its native sample clock truncates binary64 seconds to signed nanoseconds.
+`native:solid` takes an explicit extent and straight `0xRRGGBBAA`, including
+RGB at zero alpha. It uses no phase. These zero-input operations have a
+resident path in both the SDL Vulkan and WebGL 2 backends.
 Transition progress is the floor of elapsed time divided by duration in Q16,
 clamped to the endpoints. Gaussian blur rounds Q14 channel sums after each
 axis, with clamped coordinates and independent straight colour and alpha.

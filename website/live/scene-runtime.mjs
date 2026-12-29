@@ -15,6 +15,7 @@ const shell = String.raw`
   const renderBlend = globalThis.__freejBlend;
   const renderColor = globalThis.__freejColor;
   const renderTransition = globalThis.__freejTransition;
+  const renderGenerate = globalThis.__freejGenerate;
   delete globalThis.__freejVectorApi;
   delete globalThis.__freejInstallRender;
   delete globalThis.__freejVector;
@@ -23,6 +24,7 @@ const shell = String.raw`
   delete globalThis.__freejBlend;
   delete globalThis.__freejColor;
   delete globalThis.__freejTransition;
+  delete globalThis.__freejGenerate;
   const createSvg = globalThis.__freejSvgCreate;
   const accessSvg = globalThis.__freejSvgAccess;
   const renderSvg = globalThis.__freejSvgNode;
@@ -167,6 +169,14 @@ installRender(function(time, width, height, input) {
       return layer(renderSvg(assetRecord(asset).id));
     },
     generator(id, controls = {}) { return effect(id, [], controls); },
+    source(seed = 0xff000000) {
+      requireFrame();
+      return layer(renderGenerate(false, seed));
+    },
+    solid(rgba) {
+      requireFrame();
+      return layer(renderGenerate(true, rgba));
+    },
     filter(input, id, controls = {}) { return effect(id, [input], controls); },
     mix(id, layers, controls = {}) { return effect(id, layers, controls); },
     over(background, foreground, opacity = 1) {
@@ -240,6 +250,7 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
     stats?.add(sample, 'scene_calls')
     const offset = record ? wasm.freej_frame_graph(seconds, withInput ? 1 : 0)
       : withInput ? wasm.freej_frame_input(seconds) : wasm.freej_frame(seconds)
+    stats?.add(sample, 'plugin_updates', wasm.freej_plugin_updates())
     if (!offset) throw new Error(text(wasm.freej_error()))
     return offset
   }

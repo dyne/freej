@@ -28,11 +28,11 @@ def run(driver,name,control):
     if p.returncode==77 and not forced:sys.exit(77)
     if p.returncode:raise RuntimeError(f'{name} exit{p.returncode}; {target}/driver.log')
     result=json.loads((target/'results.json').read_text());data=(target/'frames.rgba').read_bytes()
-    if result['frames']!=576 or len(result['rejected'])!=16:raise RuntimeError('coverage')
+    if result['frames']!=640 or len(result['rejected'])!=16:raise RuntimeError('coverage')
     if result['mode']=='vulkan':
         m=result['memory'];c=result['cache']
         if m!={'frames':513,'warmAllocations':2,'warmBytes':1224,'heldBytes':1224,'retiredBytes':0,'allocations':2,'releases':2,'uploadBytes':0,'downloadBytes':0}:raise RuntimeError('scratch ledger/transfer lifetime')
-        if c['firstEpochBuilds']!=2 or c['totalBuilds']!=4 or not c['workerRejected'] or not c['budgetRejected'] or c['rollbackBytes']!=0 or c['rollbackAllocations']!=c['rollbackReleases']:raise RuntimeError('pipeline/budget lifetime')
+        if c['firstEpochBuilds']!=3 or c['totalBuilds']!=6 or not c['workerRejected'] or not c['budgetRejected'] or c['rollbackBytes']!=0 or c['rollbackAllocations']!=c['rollbackReleases']:raise RuntimeError('pipeline/budget lifetime')
         if result['device']['driver']!='vulkan':raise RuntimeError('wrong driver')
     elif result['mode']=='gpu-effects-disabled':
         if result['cache']!={'allocations':0,'submitted':0,'totalBuilds':0}:raise RuntimeError('disabled side effects')
@@ -55,6 +55,7 @@ def source(case):
             elif fixture==1:p=(255,255,255,255) if (x,y)==(w//2,h//2) else (0,0,0,0)
             elif fixture==2:p=(240,15,129,127) if x==0 or y==0 else (25,87,219,255) if x==w-1 or y==h-1 else (47,95,143,0)
             elif fixture==3:p=((x*71+y*13)%256,(x*17+y*97)%256,(x*43+y*19)%256,255 if (x+y)%3 else 0)
+            elif fixture==6:p=tuple(seed>>shift&255 for shift in (24,16,8,0))
             else:p=((x+phase+(seed&255))%256,(y+phase+((seed>>8)&255))%256,((x//8+y//8+phase+((seed>>16)&255))%2)*255,seed>>24)
             result.append(p)
     return result
@@ -99,6 +100,6 @@ if gpu:
         _,r,data=run(gpu,'gpu-'+control,control)
         if r['cases']!=result['cases']:raise RuntimeError('case identity')
         expectedDraws=513*3+sum((3 if c['fixture']==4 else 2) if c['radius'] and control!='radius' else 1 for c in r['cases'])
-        if r['mode']=='vulkan' and (r['cache']['drawsBeforeRetry']!=expectedDraws or r['cache']['generatedBeforeRetry']!=513+432):raise RuntimeError('measured draw/generation counts')
+        if r['mode']=='vulkan' and (r['cache']['drawsBeforeRetry']!=expectedDraws or r['cache']['generatedBeforeRetry']!=513+496):raise RuntimeError('measured draw/generation counts')
         compare('gpu-'+control,data,control!='normal')
-print(f'PASS gpu-spatial:576 exact scalar cases,16 invalid inputs,7 semantic controls'+(';576 Vulkan/disabled comparisons and bounded scratch lifecycle' if gpu else '')+f'; {out}')
+print(f'PASS gpu-spatial:640 exact scalar cases,16 invalid inputs,7 semantic controls'+(';640 Vulkan/disabled comparisons and bounded scratch lifecycle' if gpu else '')+f'; {out}')

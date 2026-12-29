@@ -1,4 +1,4 @@
-// Private WASI frame descriptor, version 4. Words are little-endian u32
+// Private WASI frame descriptor, version 5. Words are little-endian u32
 // except over opacity (f64) and color amount (i32).
 // Header: version, node count, width, height, output ID (IDs start at 1).
 // Source: 0, offset, length, then zeros (top-down straight BGRA8).
@@ -6,10 +6,12 @@
 // Blend:  3/4/6/7, destination ID, source ID, byte opacity, 0, left, top, right, bottom.
 // Color:  8, source ID, mode, amount, threshold, softness, key R, key G, key B.
 // Transition: 9, first ID, second ID, matte ID (or 0), mode, Q16 progress, then zeros.
+// Checker: 10, uint32 seed, byte phase, then zeros.
+// Solid: 11, straight 0xRRGGBBAA, then zeros.
 // Sources are immutable until the next evaluation. Input IDs precede uses.
 export const frameGraph = new WeakMap()
 
-const version = 4
+const version = 5
 const headerBytes = 20
 const nodeBytes = 36
 const maxNodes = 16
@@ -43,6 +45,10 @@ export function readFrameGraph(buffer, offset, width, height) {
         throw invalid()
       ranges.push([first, first + second])
       nodes.push(Object.freeze({ kind: 'source', offset: first, length: second }))
+    } else if (kind === 10 || kind === 11) {
+      if (second > (kind === 10 ? 255 : 0) || word(node, 3) || word(node, 4) || tail.some(Boolean))
+        throw invalid()
+      nodes.push(Object.freeze({ kind: 'generate', solid: kind === 11, value: first, phase: second }))
     } else if (kind === 8) {
       const mode = second
       const amount = node.getInt32(12, true)

@@ -96,6 +96,7 @@ var Picture = (function () {
     function unwrap(value) { return value instanceof Node ? value.native : value; }
     var nativeTypes = {
         'native:source': {width:[1,8192,true],height:[1,8192,true],seed:[0,4294967295,true]},
+        'native:solid': {width:[1,8192,true],height:[1,8192,true],color:[0,4294967295,true]},
         'native:brightness': {amount:[-1,1]}, 'native:contrast': {amount:[0,2]},
         'native:saturation': {amount:[0,2]}, 'native:chroma-key': {key:'rgb',threshold:[0,1],softness:[0,1]},
         'native:gaussian-blur': {radius:[0,8,true]},
@@ -122,6 +123,9 @@ var Picture = (function () {
             var value = params[key];
             if (typeof value === 'function') {
                 if (clock !== undefined) result[key] = typed(key, value(time,clock));
+                // Native construction requires a color. Until the first
+                // sample, use transparent black for an explicit live color.
+                else if (id === 'native:solid' && key === 'color') result[key] = 0;
             } else {
                 if (value && !Array.isArray(value) && typeof value === 'object') {
                     typed(key,value.value);

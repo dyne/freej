@@ -4,7 +4,8 @@ const payloadOperations = [
 ]
 const countNames = [
   ...payloadOperations.flatMap(name => [name + '_calls', name + '_bytes']),
-  'scene_calls', 'dropped_presentations', 'draw_passes', 'composition_passes', 'color_passes', 'transition_passes',
+  'scene_calls', 'plugin_updates', 'dropped_presentations', 'draw_passes', 'composition_passes', 'color_passes', 'transition_passes',
+  'generation_passes',
   'texture_bytes', 'texture_peak_bytes', 'fallbacks'
 ]
 const emptyCounts = () => Object.fromEntries(countNames.map(name => [name, 0]))

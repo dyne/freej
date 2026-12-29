@@ -15,6 +15,26 @@ freshSoft.init(17,9);
 var softGrade = Picture.native('native:brightness',[freshSoft],{});
 insist(softGrade.sample(0).pixels.every(function(v){return v===0;}), 'initialized empty soft screen'); softGrade.dispose();
 var a = source(), b = source({width:17,height:9,seed:0xff102080});
+var solid = Picture.native('native:solid', [], {width:17,height:9,color:0x12348700});
+evidence.solid = [solid.sample(0), solid.sample(.256), solid.sample(0)];
+solid.dispose();
+var solidCalls = [];
+var liveSolid = Picture.native('native:solid', [], {width:17,height:9,color:function(time, clock) {
+    solidCalls.push([time, clock]);
+    if (time === 1) return -1;
+    if (time === 2) return 4294967296;
+    if (time === 3) return 1.5;
+    if (time === 4) return '255';
+    return time === .256 ? 0x408060ff : 0x12348700;
+}});
+insist(solidCalls.length === 0, 'live solid reads color at sample time');
+var solidPair = Picture.native('native:crossfade', [liveSolid, liveSolid], {progress:.5});
+evidence.liveSolid = [solidPair.sample(0), solidPair.sample(.256), solidPair.sample(.256)];
+for (var invalidColorTime = 1; invalidColorTime <= 4; ++invalidColorTime)
+    bad('invalid live solid color ' + invalidColorTime, 'color', function(){ solidPair.sample(invalidColorTime); });
+evidence.liveSolid.push(solidPair.sample(0));
+evidence.liveSolidCalls = solidCalls;
+solidPair.dispose(); liveSolid.dispose();
 evidence.source = a.sample(.5);
 evidence.operations = {};
 [['brightness',{amount:.1}],['contrast',{amount:1.5}],['saturation',{amount:.5}],
@@ -61,6 +81,8 @@ bad('params type','parameters must be an object',function(){Picture.native('nati
 bad('params zero','parameters must be an object',function(){Picture.native('native:brightness',[a],0);});
 bad('params string','parameters must be an object',function(){Picture.native('native:brightness',[a],'');});
 bad('source arity','arity',function(){Picture.native('native:source',[a],{width:17,height:9});});
+bad('solid color required','color',function(){Picture.native('native:solid',[],{width:17,height:9});});
+bad('solid unsigned color','color',function(){Picture.native('native:solid',[],{width:17,height:9,color:-1});});
 bad('unary arity','arity',function(){Picture.native('native:brightness',[],{});});
 bad('mix arity','arity',function(){Picture.native('native:crossfade',[a],{});});
 bad('matte arity','arity',function(){Picture.native('native:luma-matte',[a,b],{});});
