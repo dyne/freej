@@ -12,6 +12,7 @@ import { drawCheckerFixtures } from './browser-shader.mjs'
 import { exerciseIntegerComposition } from './browser-compose.mjs'
 import { exerciseLinearBlends } from './browser-blend.mjs'
 import { exerciseIntegerColor } from './browser-color.mjs'
+import { exerciseIntegerTransitions, exerciseTransitionSequence, installTransitionPlaybackProbe } from './browser-transition.mjs'
 import { exerciseRecovery, installRecoveryWorker, showRecoveredPlayer, verifyPlayerResize } from './browser-recovery.mjs'
 import { exerciseAutomaticSelection, exerciseWorkerDisplay } from './browser-display.mjs'
 import { exerciseObservation } from './browser-observation.mjs'
@@ -52,13 +53,15 @@ const quantizedFixture = base + '__test/webgl-compose-float.mjs'
 const reversedBlendFixture = base + '__test/webgl-blend-reversed.mjs'
 const channelColorFixture = base + '__test/webgl-color-channels.mjs'
 const thresholdColorFixture = base + '__test/webgl-color-threshold.mjs'
+const reversedMatteFixture = base + '__test/webgl-transition-matte.mjs'
 const composeSource = webglRequired ? await readFile(new URL('../webgl-compose.mjs', import.meta.url), 'utf8') : ''
 const alphaMath = 'Math.round(a * node.opacity)'
 const subtraction = 'after = max(over, under) - under;'
-const colorMutations = new Map([
+const shaderMutations = new Map([
   [channelColorFixture, ['ivec4(texelFetch(sourceTexture, ivec2(gl_FragCoord.xy), 0).bgra)',
                          'ivec4(texelFetch(sourceTexture, ivec2(gl_FragCoord.xy), 0))']],
-  [thresholdColorFixture, ['distance <= p.z ? 0 : 255', 'distance < p.z ? 0 : 255']]
+  [thresholdColorFixture, ['distance <= p.z ? 0 : 255', 'distance < p.z ? 0 : 255']],
+  [reversedMatteFixture, ['texelFetch(matteTexture, at, 0).bgr', 'texelFetch(matteTexture, at, 0).rgb']]
 ])
 const references = await cpuReferences(name => readFile(join(root, 'freej-live', 'examples', name), 'utf8'))
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm',
@@ -94,9 +97,9 @@ const server = createServer(async (req, res) => {
     res.end(composeSource.replace(subtraction, 'after = max(over, under) - over;'))
     return
   }
-  if (webglRequired && colorMutations.has(path)) {
-    const [before, after] = colorMutations.get(path)
-    assert.equal(composeSource.split(before).length, 2, 'each color control mutates one shader expression')
+  if (webglRequired && shaderMutations.has(path)) {
+    const [before, after] = shaderMutations.get(path)
+    assert.equal(composeSource.split(before).length, 2, 'each control mutates one shader expression')
     res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' })
     res.end(composeSource.replace(before, after))
     return
@@ -498,7 +501,7 @@ try {
         assert.equal(frame.gl.integerTargets, true)
         assert.equal(frame.gl.graphFrames, index + 1)
         assert.equal(frame.gl.materializations, 0)
-        assert.deepEqual(frame.gl.graph, { version: 3, nodes: index === 0 ? 1 : 2 })
+        assert.deepEqual(frame.gl.graph, { version: 4, nodes: index === 0 ? 1 : 2 })
         expectTraffic(gpu.stats.frames[index].counts, {
           scene_calls: 1, upload_calls: 1, upload_bytes: bytes, draw_passes: index === 1 ? 2 : 1,
           composition_passes: Number(index === 1), texture_bytes: index <= 1 ? bytes : 0,
@@ -533,7 +536,7 @@ try {
       for (const [index, frame] of fixture.frames.entries()) {
         assert.deepEqual(frame.difference, null)
         assert.deepEqual(frame.opaqueDifference, null)
-        assert.deepEqual(frame.gl.graph, { version: 3, nodes: expectedNodes[index] })
+        assert.deepEqual(frame.gl.graph, { version: 4, nodes: expectedNodes[index] })
         assert.equal(frame.gl.graphFrames, index + 1)
         assert.equal(frame.gl.materializations, 0)
         assert.equal(frame.gl.readbacks, 0)
@@ -714,6 +717,45 @@ try {
       }, null, 2) + '\n')
     }
     console.log('PASS WebGL 2 color shader: 135 exact RGBA fixtures with channel-order and threshold detecting controls')
+    if (!viewport) {
+      const transitions = await evaluate(`(${exerciseIntegerTransitions})(${JSON.stringify(composeFixture)},
+        ${JSON.stringify(reversedMatteFixture)})`)
+      assert.equal(transitions.captures.length, 432)
+      for (const {mismatch, counts, kind, bytes} of transitions.captures) {
+        assert.equal(mismatch, -1)
+        const inputs = kind === 5 ? 3 : 2
+        assert.equal(counts.upload_calls, inputs)
+        assert.equal(counts.upload_bytes, inputs * bytes)
+        assert.equal(counts.draw_passes, 1)
+        assert.equal(counts.transition_passes, 1)
+        assert.equal(counts.composition_passes, 0)
+        assert.equal(counts.color_passes, 0)
+        assert.equal(counts.download_calls, 1)
+        assert.equal(counts.download_bytes, bytes)
+        assert.ok(counts.texture_peak_bytes >= (inputs + 1) * bytes && counts.texture_peak_bytes <= 4 * bytes)
+      }
+      assert.equal(transitions.repeated.error, undefined)
+      assert.equal(transitions.repeated.mismatch, -1)
+      assert.equal(transitions.repeated.counts.upload_calls, 1)
+      assert.equal(transitions.repeated.counts.transition_passes, 1)
+      assert.equal(transitions.missing.error.code, 'webgl2-bindings')
+      assert.equal(transitions.unboundUniform.error.code, 'webgl2-shader')
+      for (const issue of [transitions.missing, transitions.unboundUniform]) {
+        assert.equal(issue.counts.draw_passes, 0)
+        assert.equal(issue.counts.download_calls, 0)
+      }
+      assert.ok(transitions.reversedChannels >= 0, 'swapped matte channels must alter pixels')
+      const rgba = Buffer.from(transitions.raw, 'base64')
+      assert.equal(rgba.length, 197568)
+      if (screenshots) {
+        await writeFile(join(screenshots, 'transition-native-parity.rgba'), rgba)
+        delete transitions.raw
+        await writeFile(join(screenshots, 'transition-shader-fixtures.json'), JSON.stringify({
+          ...transitions, rgbaSha256: sha256(rgba)
+        }, null, 2) + '\n')
+      }
+      console.log('PASS WebGL 2 transition shader: 432 exact RGBA fixtures, alias, missing bindings and matte channel control')
+    }
     const recovery = await evaluate(`(${exerciseRecovery})(${JSON.stringify(displayURL)},(${installRecoveryWorker}))`)
     assert.equal(recovery.supported, true, 'the software WebGL lane must exercise real WEBGL_lose_context')
     assert.deepEqual(recovery.selections.map(({ selected, code }) => [selected, code ?? null]), [
@@ -728,7 +770,7 @@ try {
       assert.equal(recovered.counts.download_calls, 0)
       assert.equal(recovered.counts.fallbacks, 1)
       const retires = fault === 'draw-error' || fault === 'fence-timeout'
-      assert.equal(recovered.resources.textureBytes, retires ? 3 * 8 * 8 * 4 : 0)
+      assert.equal(recovered.resources.textureBytes, retires ? 4 * 8 * 8 * 4 : 0)
       assert.equal(recovered.resources.pendingFence, false)
       assert.equal(recovered.resources.retiredFence, retires)
       assert.equal(recovered.test.evaluations, 2 * (index + 1))
@@ -740,10 +782,11 @@ try {
       assert.equal(restored.counts.download_calls, 0)
       assert.equal(restored.counts.composition_passes, 2)
       assert.equal(restored.counts.color_passes, 2)
-      assert.equal(restored.counts.draw_passes, 5)
-      assert.equal(restored.counts.upload_calls, 2)
+      assert.equal(restored.counts.transition_passes, 1)
+      assert.equal(restored.counts.draw_passes, 6)
+      assert.equal(restored.counts.upload_calls, 3)
       assert.equal(restored.resources.epoch, recovered.resources.epoch)
-      assert.equal(restored.resources.textureBytes, 3 * 8 * 8 * 4)
+      assert.equal(restored.resources.textureBytes, 4 * 8 * 8 * 4)
       assert.equal(restored.resources.pendingFence, false)
       assert.equal(restored.resources.retiredFence, false)
       assert.equal(restored.test.materializations, index + 1 + heldDrain.length)
@@ -754,7 +797,7 @@ try {
         assert.equal(recovered.counts.color_passes, 1)
       }
       if (fault === 'before-publication') {
-        assert.equal(recovered.counts.draw_passes, 5)
+        assert.equal(recovered.counts.draw_passes, 6)
         assert.equal(recovered.test.closedBitmaps, 2, 'the rejected bitmap is closed in its producing worker')
       }
       if (fault === 'fence-timeout') {
@@ -780,7 +823,7 @@ try {
       assert.deepEqual(point, recovery.steady[0])
       assert.equal(point.pending, false)
       assert.equal(point.fences, 0)
-      assert.equal(point.textures, 3)
+      assert.equal(point.textures, 4)
     }
     for (const [index, receipt] of recovery.receipts.entries()) {
       assert.equal(receipt.type, 'closed')
@@ -1264,6 +1307,140 @@ try {
     fixtureSha256: colorFrames.fixtures.map(({ bytes }) => sha256(Uint8Array.from(bytes)))
   }, null, 2) + '\n')
   console.log('PASS browser native color: 14 exact RGBA fixtures and packaged playback, key, pause, resume and restart')
+
+  const transitionRequests = requests.length
+  await visit('freej-live/examples/transition.html?renderer=' + colorRenderer, '#play')
+  const transition = await evaluate(`(${exerciseTransitionSequence})(${JSON.stringify(assetPath('player.mjs'))},
+    ${JSON.stringify(assetPath('examples/transition.js'))}, ${JSON.stringify(colorRenderer)})`)
+  for (const {mode, outputs, displayed, result} of transition.demo) {
+    assert.equal(result.renderer.selected, colorRenderer, mode)
+    assert.equal(result.completed, 6)
+    assert.equal(result.written, 6)
+    assert.equal(result.displayed, 6)
+    assert.deepEqual(outputs.map(({index, seconds}) => [index, seconds]),
+      Array.from({length: 6}, (_, i) => [i, i / 4]))
+    assert.ok(new Set(outputs.map(({sha256}) => sha256)).size >= 4, 'indexed transition must advance')
+    assert.equal(displayed, outputs.at(-1).sha256, 'opaque canvas must show the final input observation')
+  }
+  assert.deepEqual(transition.demo[0].outputs, transition.demo[1].outputs)
+  for (const [i, pixel] of [[36, 108, 165, 255], [120, 83, 92, 255], [204, 57, 18, 255]].entries())
+    assert.deepEqual(Buffer.from(transition.exact[i], 'base64'), Buffer.from(Array.from({length: 128}, () => pixel).flat()))
+  for (const [i, pixel] of [[36, 108, 165, 255], [204, 57, 18, 255], [204, 57, 18, 255]].entries())
+    assert.deepEqual(Buffer.from(transition.masked[i], 'base64'), Buffer.from(Array.from({length: 128}, () => pixel).flat()))
+  assert.equal(transition.written, 1)
+  assert.match(transition.error.message, /wrong number of input layers/)
+  assert.equal(transition.error.progress.completed, 1)
+  assert.equal(transition.error.progress.displayed, 1)
+  assert.equal(transition.error.progress.frameStats.latest.counts.transition_passes, 0)
+  if (webglRequired) {
+    for (const [stats, downloads, composed] of [
+      ...transition.demo.map(({result}) => [result.frameStats, 1, true]),
+      [transition.preview.frameStats, 0, true], [transition.short.frameStats, 1, false]
+    ]) {
+      for (const {counts} of stats.frames) {
+        assert.equal(counts.scene_calls, 1)
+        assert.equal(counts.transition_passes, 1)
+        assert.equal(counts.upload_calls, 2, 'retain the earlier source used for both transition and over')
+        assert.equal(counts.upload_bytes, 2 * (composed ? 320 * 192 * 4 : 16 * 8 * 4))
+        assert.equal(counts.color_passes, Number(composed))
+        assert.equal(counts.composition_passes, Number(composed))
+        assert.equal(counts.draw_passes, composed ? 4 : 2)
+        assert.equal(counts.download_calls, downloads)
+        assert.equal(counts.wasm_output_copy_calls, 0)
+        assert.equal(counts.fallbacks, 0)
+      }
+    }
+    for (const {counts} of transition.matte.frameStats.frames) {
+      assert.equal(counts.transition_passes, 1)
+      assert.equal(counts.upload_calls, 3)
+      assert.equal(counts.draw_passes, 2)
+      assert.equal(counts.download_calls, 1)
+      assert.equal(counts.wasm_output_copy_calls, 0)
+      assert.equal(counts.fallbacks, 0)
+    }
+  }
+  console.log('PASS packaged transition: exact indexed live/render observations and prepublication matte rejection')
+
+  const position = await evaluate(`(() => {
+    const rect = document.querySelector('#output').getBoundingClientRect();
+    return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, width: rect.width,
+      scroll: document.documentElement.scrollWidth, viewport: document.documentElement.clientWidth};
+  })()`)
+  assert.notEqual(position.width, 320, 'the pointer targets a CSS-scaled canvas')
+  assert.equal(position.scroll, position.viewport, 'controls must fit the viewport')
+  const {x, y} = position
+  const canvasClick = async () => {
+    await call('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', clickCount: 1})
+    await call('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', clickCount: 1})
+  }
+  const modeLabel = () => evaluate("document.querySelector('#mode').value")
+  const queuedClicks = () => evaluate("window.transitionPlaybackProbe.clicks")
+  await evaluate(`(${installTransitionPlaybackProbe})()`)
+  await colorClick('play')
+  await until(() => evaluate('window.transitionPlaybackProbe.loading'))
+  assert.equal(await colorStatus(), 'Loading')
+  await canvasClick()
+  assert.equal(await modeLabel(), 'Wipe from right', 'the label follows an accepted startup click')
+  assert.equal((await queuedClicks()).length, 0)
+  await evaluate('window.transitionPlaybackProbe.release()')
+  await until(async () => await colorStatus() === 'Playing')
+  const [startupClick] = await queuedClicks()
+  assert.equal((await queuedClicks()).length, 1, 'a startup click must be sent to the scene exactly once')
+  assert.ok(Math.abs(startupClick.x - 160) < 1 && Math.abs(startupClick.y - 96) < 1)
+  await screenshot('transition-playing')
+  await canvasClick()
+  await until(async () => await modeLabel() === 'Wipe from top')
+  for (let i = 0; i < 2; ++i) await colorClick('next')
+  assert.equal(await evaluate("document.querySelector('#mode').value"), 'Luma matte')
+  await delay(350)
+  await colorClick('pause')
+  assert.equal(await colorStatus(), 'Paused')
+  const pausedClicks = (await queuedClicks()).length
+  await canvasClick()
+  assert.equal(await modeLabel(), 'Luma matte')
+  assert.equal((await queuedClicks()).length, pausedClicks)
+  const frozenTransition = await evaluate("document.querySelector('#output').toDataURL()")
+  await delay(120)
+  assert.equal(await evaluate("document.querySelector('#output').toDataURL()"), frozenTransition)
+  await screenshot('transition-matte-paused')
+  await colorClick('play')
+  await until(async () => await colorStatus() === 'Playing')
+  await until(async () => await evaluate("document.querySelector('#output').toDataURL()") !== frozenTransition)
+  assert.equal((await queuedClicks()).length, 4)
+  await evaluate('window.transitionPlaybackProbe.fail()')
+  await until(async () => await colorStatus() === 'Transition worker failed')
+  assert.equal(await modeLabel(), 'Wipe from left', 'a terminated session resets the selection')
+  if (viewport) assert.ok(await evaluate("document.querySelector('#status').getBoundingClientRect().bottom <= innerHeight"))
+  else await evaluate("document.querySelector('#status').scrollIntoView({block: 'end'})")
+  await screenshot('transition-error')
+  await colorClick('play')
+  await until(async () => await colorStatus() === 'Playing')
+  assert.equal(await modeLabel(), 'Wipe from left')
+  await colorClick('stop')
+  assert.equal(await colorStatus(), 'Stopped')
+  await colorClick('play')
+  await until(async () => await colorStatus() === 'Playing')
+  assert.equal(await evaluate("document.querySelector('#mode').value"), 'Wipe from left')
+  await screenshot('transition-restarted')
+  await colorClick('stop')
+  await evaluate('window.transitionPlaybackProbe.restore()')
+  await evaluate(`window.TransitionTestWorker = Worker;
+    window.Worker = class { constructor() { throw Error('Transition worker unavailable'); } };`)
+  try {
+    await colorClick('play')
+    const expected = webglRequired ? 'FreeJ worker could not start.' : 'Transition worker unavailable'
+    await until(async () => await colorStatus() === expected)
+    if (viewport) assert.ok(await evaluate("document.querySelector('#status').getBoundingClientRect().bottom <= innerHeight"))
+    else await evaluate("document.querySelector('#status').scrollIntoView({block: 'end'})")
+    await screenshot('transition-start-error')
+  } finally { await evaluate('window.Worker = window.TransitionTestWorker') }
+  const versionedTransition = [...new Set([...requests.slice(transitionRequests), ...await pageResources()])]
+  for (const file of ['examples/transition.js', 'player.mjs'])
+    assert.ok(versionedTransition.includes(assetPath(file)), 'missing fingerprinted transition request for ' + file)
+  if (screenshots) await writeFile(join(screenshots, 'transition.json'), JSON.stringify({
+    renderer: colorRenderer, position, startupClick, versionedTransition, ...transition
+  }, null, 2) + '\n')
+  console.log('PASS transition demo controls: pointer, mode, CSS scale, pause/resume, restart and visible error')
 } finally {
   socket?.close()
   if (browser.exitCode === null && browser.pid) {

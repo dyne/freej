@@ -9,6 +9,7 @@ import { cpuReferences, deliveryScene, sha256, verifyDeliveryFrame, verifyRefere
 import { expectTraffic } from './frame-traffic.mjs'
 import { createFrameStats } from '../frame-stats.mjs'
 import { testNativeColor } from './color-reference.mjs'
+import { testNativeTransition } from './transition-reference.mjs'
 
 const root = resolve(process.argv[2])
 const { createSceneRuntime } = await import(pathToFileURL(join(root, 'scene-runtime.mjs')))
@@ -17,6 +18,7 @@ const makeRuntime = async options =>
   createSceneRuntime(module, new WASI({ version: 'preview1', args: [], env: {} }), options)
 
 testNativeColor(test, makeRuntime, () => readFile(join(root, 'examples/color.js'), 'utf8'))
+testNativeTransition(test, makeRuntime)
 
 const runtime = await makeRuntime()
 const effects = runtime.effects()

@@ -36,29 +36,15 @@ std::vector<std::uint32_t> transition_scalar(const TransitionPlan &plan) {
   if(!verified || verified.width!=plan.width || verified.height!=plan.height || verified.progress!=plan.progress)return {};
   const auto &a=plan.input.first->pixels,&b=plan.input.second->pixels;
   if(!plan.progress)return a;
-  if(plan.progress==65536)return b;
+  if(plan.progress==freej_ops::transition_end)return b;
+  const auto operation=freej_ops::Operation(int(freej_ops::Operation::crossfade)+int(plan.input.kind));
+  const auto *matte=plan.input.matte ? plan.input.matte->pixels.data() : nullptr;
   std::vector<std::uint32_t> result(a.size());
   for(unsigned y=0;y<plan.height;++y)for(unsigned x=0;x<plan.width;++x) {
-    auto i=std::size_t(y)*plan.width+x;
-    if(plan.input.kind==Transition::crossfade) {
-      for(unsigned shift:{0,8,16,24}) {
-        const auto first=(a[i]>>shift)&255,second=(b[i]>>shift)&255;
-        result[i]|=((first*(65536-plan.progress)+second*plan.progress+32768)>>16)<<shift;
-      }
-    } else {
-      bool second=false;
-      if(plan.input.kind==Transition::luma_matte) {
-        const auto word=plan.input.matte->pixels[i];
-        const auto luma=(77*((word>>16)&255)+150*((word>>8)&255)+29*(word&255)+128)>>8;
-        second=luma*256<=plan.progress;
-      } else {
-        const bool horizontal=plan.input.kind==Transition::wipe_left || plan.input.kind==Transition::wipe_right;
-        auto extent=horizontal?plan.width:plan.height,coordinate=horizontal?x:y;
-        if(plan.input.kind==Transition::wipe_right || plan.input.kind==Transition::wipe_down)coordinate=extent-1-coordinate;
-        second=coordinate*65536<plan.progress*extent;
-      }
-      result[i]=second?b[i]:a[i];
-    }
-  }return result;
+    const auto i=std::size_t(y)*plan.width+x;
+    result[i]=freej_ops::transition_pixel(operation,plan.progress,plan.width,plan.height,x,y,
+                                         a[i],b[i],matte?matte[i]:0);
+  }
+  return result;
 }
 }

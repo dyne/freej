@@ -49,7 +49,7 @@
   },
   "fixtures": {
     "color": { "file": "tests/gpu/color.py", "sha256": "f19d5719fdb0705d63a9f4e665d0e50665edd91229c0a5792f0e065a7a98c0b2" },
-    "transition": { "file": "tests/gpu/transition.py", "sha256": "e1aa18ad7cb7c8cc4afc02b4b85596fe6e1bf039f18de4a71323b923b0247199" },
+    "transition": { "file": "tests/gpu/transition.py", "sha256": "79dd1fdb8007bf55a41109fb926072b2cf1dfe24cd1524cd24de80db00df5d3e" },
     "spatial": { "file": "tests/gpu/spatial.py", "sha256": "2b96c5720cddefd86da5b5c120ae9065f3865a82860807be086225b14adfcb7a" },
     "fusion": { "file": "tests/gpu/fusion.py", "sha256": "70504456c2549fd0806889e973d8d80c79ce3fb5770c11292a7707cf202772a5" },
     "wasm_cpu": { "file": "website/live/tests/cpu-reference.json", "sha256": "b7293665099962b3f3fedcb30c8d18af385710a076e62680b7bb4a90b519b988" },

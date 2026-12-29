@@ -28,7 +28,7 @@ def run(driver,name,control):
     if p.returncode==77 and not forced:sys.exit(77)
     if p.returncode:raise RuntimeError(f'{name} exit{p.returncode}; {target}/driver.log')
     result=json.loads((target/'results.json').read_text());data=(target/'frames.rgba').read_bytes()
-    if result['frames']!=288 or len(result['rejected'])!=15 or not result['pluginCPU']:raise RuntimeError('coverage')
+    if result['frames']!=432 or len(result['rejected'])!=15 or not result['pluginCPU']:raise RuntimeError('coverage')
     if name!='scalar' and result['cache']!={'firstEpochBuilds':1,'totalBuilds':2,'epochChanges':1,'workerRejected':True}:raise RuntimeError('cache lifecycle')
     if trace.read_text().splitlines()!=['transition-fixture '+x for x in ('init','construct','update2','destruct','deinit')]:raise RuntimeError('plugin lifecycle/update count')
     return target,result,data
@@ -43,7 +43,8 @@ def pixel(x,y,ident):
 target,result,expected=run(scalar,'scalar','normal')
 reference=bytearray();matteControls={key:0 for key in ('swap-rb','green-only','no-weights','exclusive')}
 for case in result['cases']:
-    w,h,kind,tick=case['width'],case['height'],case['kind'],case['tick'];p=min(tick,16)*4096
+    w,h,kind,tick=case['width'],case['height'],case['kind'],case['tick'];p=max(0,min(tick,16))*4096
+    if case['progress']!=p:raise RuntimeError(f'supplied clock progress for tick {tick}')
     for y in range(h):
         for x in range(w):
             a=pixel(x,y,int(case['reverse']));b=pixel(x,y,1-int(case['reverse']))
@@ -82,4 +83,4 @@ if gpu:
         (target/'verified.json').write_text(json.dumps(dict(failures=failures,cases=details,sha256=hashlib.sha256(actual).hexdigest()),indent=2)+'\n')
         if (control=='normal')==bool(failures):raise RuntimeError(f'{control} mismatched {len(failures)} cases; {target}')
         if control!='normal':(target/'frames.rgba').unlink()
-print(f'PASS transition:288 exact scalar cases,15 invalid inputs,real CPU mixer trace'+(';288 Vulkan comparisons,4 semantic mutations and device-bound pipeline reuse/retry' if gpu else '')+f'; {out}')
+print(f'PASS transition:432 exact scalar cases,15 invalid inputs,real CPU mixer trace'+(';432 Vulkan comparisons,4 semantic mutations and device-bound pipeline reuse/retry' if gpu else '')+f'; {out}')

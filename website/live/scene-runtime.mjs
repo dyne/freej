@@ -14,6 +14,7 @@ const shell = String.raw`
   const renderOver = globalThis.__freejOver;
   const renderBlend = globalThis.__freejBlend;
   const renderColor = globalThis.__freejColor;
+  const renderTransition = globalThis.__freejTransition;
   delete globalThis.__freejVectorApi;
   delete globalThis.__freejInstallRender;
   delete globalThis.__freejVector;
@@ -21,6 +22,7 @@ const shell = String.raw`
   delete globalThis.__freejOver;
   delete globalThis.__freejBlend;
   delete globalThis.__freejColor;
+  delete globalThis.__freejTransition;
   const createSvg = globalThis.__freejSvgCreate;
   const accessSvg = globalThis.__freejSvgAccess;
   const renderSvg = globalThis.__freejSvgNode;
@@ -179,6 +181,20 @@ installRender(function(time, width, height, input) {
       if (prototype !== objectPrototype && prototype !== null)
         throw TypeError("expected native color controls object");
       return layer(renderColor(mode, id, entries(controls)));
+    },
+    transition(mode, first, second, controls = {}) {
+      const a = layerId(first), b = layerId(second);
+      const prototype = controls && typeof controls === "object" ? getPrototypeOf(controls) : undefined;
+      if (prototype !== objectPrototype && prototype !== null)
+        throw TypeError("expected native transition controls object");
+      let start = 0, duration = 1, matte;
+      for (const [name, value] of entries(controls)) {
+        if (name === "start") start = value;
+        else if (name === "duration") duration = value;
+        else if (name === "matte") matte = layerId(value);
+        else throw TypeError("invalid native transition controls");
+      }
+      return layer(renderTransition(mode, a, b, matte, start, duration));
     }
   });
   try { return layerId(globalThis.scene(frame, time)); } finally { live = false; }

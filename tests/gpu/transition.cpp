@@ -1,5 +1,6 @@
 #include "gpu/transition.h"
 #include "replay_fixture.h"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -46,12 +47,12 @@ int main(int argc,char **argv) {
 #endif
     for(int w:{1,17,31})for(bool reverse:{false,true})
     for(auto kind:{Transition::crossfade,Transition::wipe_left,Transition::wipe_right,Transition::wipe_up,Transition::wipe_down,Transition::luma_matte})
-    for(std::int64_t tick:{0,1,7,8,9,15,16,17}) {
+    for(std::int64_t tick:{-1,0,1,7,8,9,15,16,17,8,8,0}) {
       TransitionInput input;input.kind=kind;input.first=image(w,7,reverse?1:0);input.second=image(w,7,reverse?0:1);
       if(kind==Transition::luma_matte)input.matte=image(w,7,2);
       input.start=std::chrono::nanoseconds(101);input.duration=std::chrono::nanoseconds(16);input.clock=std::chrono::nanoseconds(101+tick);
       auto plan=plan_transition(input);require(bool(plan),plan.reason);
-      require(plan.progress==unsigned(tick>=16?65536:tick*4096),"exact supplied clock");
+      require(plan.progress==unsigned(std::clamp<std::int64_t>(tick,0,16)*4096),"exact supplied clock");
       if(control=="clock")input.clock=std::chrono::nanoseconds(109);
       if(control=="order")std::swap(input.first,input.second);
       if(control=="direction" && kind==Transition::wipe_left)input.kind=Transition::wipe_right;
@@ -65,8 +66,8 @@ int main(int argc,char **argv) {
       for(auto word:transition_scalar(chosen))for(int shift:{16,8,0,24})bytes.push_back(word>>shift);
 #endif
       // Endpoint bytes are checked independently of either kernel's math.
-      if(control=="normal" && (tick==0 || tick>=16)) {
-        std::vector<unsigned char> endpoint;auto source=tick==0?input.first:input.second;
+      if(control=="normal" && (tick<=0 || tick>=16)) {
+        std::vector<unsigned char> endpoint;auto source=tick<=0?input.first:input.second;
         for(auto word:source->pixels)for(int shift:{16,8,0,24})endpoint.push_back(word>>shift);
         require(bytes==endpoint,"endpoint/hidden-RGB mismatch");
       }
