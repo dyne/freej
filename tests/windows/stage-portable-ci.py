@@ -11,9 +11,20 @@ import sys
 import xml.etree.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[2]
-EXPECTED_TESTS = {'mixer-portable', 'windows-libraries', 'windows-decoder', 'windows-engine-probe',
-                  'windows-playback', 'windows-mix', 'windows-bundle', 'windows-show', 'windows-frei0r-dll',
-                  'gpu-platforms-windows', 'gpu-platforms-windows-smoke', 'windows-powershell-help', 'windows-artwork', 'image-analysis'}
+EXPECTED_TESTS = {
+    'mixer-portable', 'windows-libraries', 'windows-decoder', 'windows-engine-probe',
+    'windows-playback', 'windows-mix', 'windows-bundle', 'windows-show', 'windows-frei0r-dll',
+    'gpu-platforms-windows', 'gpu-platforms-windows-smoke', 'windows-powershell-help',
+    'windows-artwork', 'image-analysis', 'windows-live-cli',
+    'frame-diagnostics-disabled', 'frame-diagnostics-wide', 'frame-diagnostics-paths',
+    *(f'windows-live-pacing-{case}' for case in (
+        'rate-1', 'rate-24', 'rate-30', 'rate-60', 'rate-120', 'rate-240', 'work', 'present',
+        'overruns', 'jitter', 'drift', 'resets', 'boundaries', 'fractional-boundaries',
+        'midnight', 'legacy', 'invalid')),
+    *(f'windows-live-step-{case}' for case in (
+        'work', 'present', 'rates', 'lifecycle', 'cancel', 'exceptions', 'primary-clock', 'counts', 'options')),
+    *(f'windows-live-pacing-double-{case}' for case in ('boundaries', 'fractional-boundaries', 'drift')),
+}
 
 
 def sha(path):
