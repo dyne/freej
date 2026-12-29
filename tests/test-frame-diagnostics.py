@@ -123,6 +123,9 @@ class Diagnostics(unittest.TestCase):
             data.insert(-1, span)
         mutate('orphan', orphan)
         mutate('missing-renderer', lambda d: d[0].pop('renderer'))
+        mutate('unsupported-draw-count', lambda d: d[-1]['backend_work'].update(draw_passes=1))
+        mutate('negative-source-frame', lambda d: next(r for r in d if r['type'] == 'span').update(source_frame=-1))
+        mutate('fabricated-native-call', lambda d: next(r for r in d if r['type'] == 'span')['counts'].update(calls=1))
         mutate('termination', lambda d: d[-1].update(termination='unknown-value'))
         def reattribute(data):
             frame = next(r for r in data if r['type'] == 'frame' and r['id'] == 1)
@@ -176,6 +179,45 @@ class Diagnostics(unittest.TestCase):
         self.run_command([freej, '--frame-stats=' + str(trace), *command])
         result = parser.validate(trace)
         self.assertEqual(len(result['frames']), 4)
+
+    def test_indexed_traffic_monitor_modes(self):
+        command = self.script()
+        ffmpeg = os.environ.get('FREEJ_DIAGNOSTICS_FFMPEG') or shutil.which('ffmpeg')
+        ffprobe = os.environ.get('FREEJ_DIAGNOSTICS_FFPROBE') or shutil.which('ffprobe')
+        self.assertTrue(ffmpeg and ffprobe, 'FFmpeg fixture prerequisites')
+        reference = None
+        for mode in ('off', 'render', 'live'):
+            with self.subTest(mode=mode):
+                trace = self.root / (mode + '.jsonl')
+                self.run_command([freej, '--frame-stats=' + str(trace), *command, '--monitor', mode])
+                pixels = self.run_command([ffmpeg, '-v', 'error', '-i', str(self.output),
+                                           '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '1', '-']).stdout
+                timestamps = self.run_command([ffprobe, '-v', 'error', '-show_entries', 'frame=pts_time',
+                                               '-of', 'csv=p=0', str(self.output)]).stdout.splitlines()
+                self.assertEqual(timestamps, [b'0.000000', b'0.033000', b'0.067000'])
+                self.assertEqual(len(pixels), 3 * 16 * 16 * 3)
+                self.output.unlink()
+                if mode == 'off':
+                    reference = pixels
+                else:
+                    self.assertEqual(pixels, reference)
+                result = parser.validate(trace)
+                spans = result['spans']
+                def charged(stage):
+                    return [(span['source_frame'], span['counts']['calls'], span['counts']['bytes'])
+                            for span in spans if span['stage'] == stage and span['counts']['calls'] is not None]
+                expected_payload = [(i, 1, 16 * 16 * 4) for i in range(3)]
+                self.assertEqual(charged('writer'), expected_payload)
+                self.assertEqual([entry for entry in charged('pack') if entry[0] is not None], expected_payload)
+                if configuration.platform == 'Linux' and has_cairo:
+                    # Three vector publications and three immutable viewport copies.
+                    self.assertEqual([entry for entry in charged('pack') if entry[0] is None],
+                                     [(None, 1, 16 * 16 * 4)] * 6)
+                self.assertEqual(charged('transfer'), [] if mode == 'off' else expected_payload)
+                self.assertEqual(charged('present'), [] if mode == 'off' else [(i, 1, None) for i in range(3)])
+                backend = result['summary']['backend_work']
+                expected_backend = None if configuration.renderer == 'unverified' else 0
+                self.assertTrue(all(value == expected_backend for value in backend.values()), backend)
 
     def test_callback_causal_handoff(self):
         self.script(callback=True); trace = self.root / 'callback-causal.jsonl'
@@ -346,7 +388,7 @@ class Diagnostics(unittest.TestCase):
 
 
 unit = ['test_synthetic_trace_and_negative_controls', 'test_disabled_allocation_and_wide_options', 'test_parser_corruptions', 'test_failed_write', 'test_synthetic_overflow']
-show = ['test_export_pixels_stdout_and_stages', 'test_callback_export', 'test_callback_causal_handoff', 'test_live_run_returns_and_present', 'test_filter_scale_and_gradient', 'test_options_collisions_and_existing_files', 'test_relative_alias_collision', 'test_live_input_and_recording_path_selectors', 'test_unrelated_values_and_option_terminator', 'test_error_and_real_overflow', 'test_early_cli_exits', 'test_interrupt']
+show = ['test_export_pixels_stdout_and_stages', 'test_callback_export', 'test_indexed_traffic_monitor_modes', 'test_callback_causal_handoff', 'test_live_run_returns_and_present', 'test_filter_scale_and_gradient', 'test_options_collisions_and_existing_files', 'test_relative_alias_collision', 'test_live_input_and_recording_path_selectors', 'test_unrelated_values_and_option_terminator', 'test_error_and_real_overflow', 'test_early_cli_exits', 'test_interrupt']
 suite = unittest.TestSuite(Diagnostics(name) for name in (unit if section == 'unit' else show))
 result = unittest.TextTestRunner(verbosity=2).run(suite)
 sys.exit(not result.wasSuccessful())

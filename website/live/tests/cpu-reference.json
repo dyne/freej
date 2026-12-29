@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "baseline": "714164a50beb51cba2b0148a94848ad26cd6ad82",
+  "wasmSha256": "f98ccbb5666ca7b003b6605945d6c7246ac8c1b772ad4e48c42e88873bdaee9d",
+  "scenes": {
+    "mixed": {
+      "width": 16,
+      "height": 16,
+      "sourceSha256": "6bf2d31d5fdd6c8f56fa4fd7438d42ac5760857b21dc7393a42b571414a53e9f",
+      "ticks": [
+        [0, [], "c675f1e391be9294c0bc20ee5408c9351765f7f840f9bf749e88ebb0ab3bd00f"],
+        [1, [], "0697e75d3dbe89baf2cc77c0a06ee7df64c334d41a6bf418876ebd1503637a3f"],
+        [2, [], "c443d753da9c015411fe6e6f58e17d5af93ef72fc89dd0aef1a3dd7b40059f80"],
+        [0, [], "c675f1e391be9294c0bc20ee5408c9351765f7f840f9bf749e88ebb0ab3bd00f"]
+      ]
+    },
+    "vector": {
+      "width": 8,
+      "height": 8,
+      "sourceSha256": "426437443370688dc8a3216145a3895914e29e6623e92c19d6a0a65d1508d98e",
+      "ticks": [[0, [], "a9f66aefaaed420625da688c7d09e2d8ca49150030184afc4d17cce04e55182d"]]
+    },
+    "bolt": {
+      "width": 320,
+      "height": 192,
+      "sourceSha256": "329ac59305abdf14bed0b94180ab2d2ba6b14eeb04200f5b893b76a632536ba6",
+      "ticks": [
+        [0, [], "2fd8d9eea8726a50db9faa7b0a3c28a5eb641e4a63ea51b189394b78b2e9fcdb"],
+        [0.5, [], "b7f142ce25dda42d8bf3d336396759d228da4c932ed1afdc697d93e6725a86e1"],
+        [0, [{"type":"click","x":268,"y":96}], "8bd5aaecfbf2f27ee8fa961df0cb5445afe07103ff1a7e6684fb9b8e98a162d8"],
+        [0, [{"type":"click","x":268,"y":96}], "2fd8d9eea8726a50db9faa7b0a3c28a5eb641e4a63ea51b189394b78b2e9fcdb"]
+      ]
+    },
+    "emblem": {
+      "width": 160,
+      "height": 120,
+      "sourceSha256": "632a24226be554c24b9436c55186cf60779e84ca15cc02e1c069ac1d9840ac62",
+      "ticks": [
+        [1.7, [], "96a0ce187ccf5e888fdf66aa164e618cb1514258c301334c075db2e6eb3d75bc"],
+        [4.5, [], "4ad2ae5af927d5007aee725225326d9d8da902c8aeb0b4046061706142545788"],
+        [7.5, [], "dcedcab575873ca182fc31418d02370ce7ce55b857fb525b41155360cb8f1289"],
+        [10.7, [], "96a0ce187ccf5e888fdf66aa164e618cb1514258c301334c075db2e6eb3d75bc"]
+      ]
+    }
+  }
+}

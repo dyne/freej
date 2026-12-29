@@ -76,8 +76,8 @@ public:
         {
           observation::Phase copying(observation::Stage::pack);
           copying.count(observation::Counter::allocations,1);
-          copying.count(observation::Counter::bytes,bytes);
           std::memcpy(pixels_.get(),output,bytes);
+          copying.payload(bytes);
         }
         key_=key;
       }

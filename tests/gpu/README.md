@@ -157,6 +157,35 @@ Golden input rows also detect changes to the generator or source strides.
 Run with `ctest --test-dir BUILD --no-tests=error --output-on-failure -R
 '^(gpu-reference-(replay|mutation)|mixer-reference|movie-replay-test)$'`.
 
+## CPU scene and delivery references
+
+The scene reference starts at FreeJ `714164a50beb51cba2b0148a94848ad26cd6ad82`
+with SpiderMonkey 161.0.1 and the locked repository SDKs. The web fixture
+records the baseline WASM and packaged source digests, dimensions, ordered
+ticks in seconds, pointer events and SHA-256 of every top-first straight
+RGBA8 frame. Each pass starts a fresh scene. Tests execute the published Node
+runtime and the browser's production CPU worker before the Canvas 2D
+compositor. Canvas display and pointer mapping have separate browser checks.
+
+| Fixture | Routes and expected output |
+|---|---|
+| Integer vector placement | Linux and portable Windows host bindings and WASI share the independent per-pixel rectangle/background oracle. The browser worker also checks its exact frame. |
+| Mixed frei0r chain | Node and the browser worker exercise generator, vector, straight source-over, invert and mixer at ordered ticks. Independent pixel anchors and full-frame hashes pin the output. Native SDL layer blends have their own `mixer-reference` and `gpu-cpu-reference` contracts. |
+| Bolt and washer | Node and the browser worker run the packaged retained SVG at rest, rotated, recolored and restored. Native SVG document and animation tests have their own fixture and do not establish browser coverage. |
+| Liquid emblem | The native script host observes eight fixed time/filter revisions via `picture_sample`, including filter attachment and removal. Node and the browser worker run the packaged WASI chain over four fixed times. All three routes share golden bytes at the matched time/filter states. The extra native attachment states exercise the native layer lifecycle only. |
+| Two outputs | Both WASI hosts exercise the indexed `renderFrames` display and recording callbacks in render and live modes. The oracle checks every byte, index and exact `index / 60` timestamp. Presentation mutates its copy while the writer still receives the intended bytes. Browser callback coverage uses the WASI runtime API. Native multi-window GPU and file recording remain separate tests. |
+
+The Node suite flips a red bit and an alpha bit, reverses asymmetric rows and
+shifts a timestamp in separate controls. Each must fail the same check as the
+unmodified reference. Golden captures have no update mode. From the repository
+root, run `node website/live/tests/runtime.mjs PACKAGE` and
+`node website/live/tests/browser.mjs website/.vitepress/dist /freej/` after
+building the site with the same package at `website/public/freej-live`.
+For browser screenshot evidence,
+set `FREEJ_BROWSER_VIEWPORT` to a value such as `390x844@2/150` (CSS width
+and height, DPR, font percentage) and set `FREEJ_BROWSER_SCREENSHOTS` to the
+destination directory.
+
 ## Live stacks and software editor
 
 `transition-scalar` is available with GPU OFF and with BUNDLE/strict profiles;

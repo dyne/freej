@@ -14,14 +14,21 @@ function expectedFrame(time) {
         (pixels[i * 4 + 1] << 8) | pixels[i * 4 + 2]);
 }
 
-function waitForFrame(expected, passes) {
+function waitForFrame(expected, seconds, passes) {
     const mask = passes % 2 ? 0x00ffffff : 0;
     const deadline = Date.now() + 3000;
     while (Date.now() < deadline) {
         try {
             const {pixels} = picture_sample(layer, 0);
             if (pixels.length === expected.length &&
-                pixels.every((pixel, i) => (pixel >>> 0) === ((expected[i] ^ mask) >>> 0))) return;
+                pixels.every((pixel, i) => (pixel >>> 0) === ((expected[i] ^ mask) >>> 0))) {
+                // picture_sample exposes AARRGGBB words. Emit top-first straight
+                // RGBA bytes, including hidden RGB, for the independent host test.
+                const rgba = Array.from(pixels, pixel =>
+                    ((pixel << 8 | pixel >>> 24) >>> 0).toString(16).padStart(8, "0")).join("");
+                echo("RGBA " + seconds + " " + passes + " " + rgba);
+                return;
+            }
         } catch (e) {
             if (!String(e).includes("no published frame")) throw e;
         }
@@ -31,25 +38,25 @@ function waitForFrame(expected, passes) {
 }
 
 const first = expectedFrame(1.7);
-waitForFrame(first, 0);
+waitForFrame(first, 1.7, 0);
 layer.add_filter(filters[0]);
-waitForFrame(first, 1);
+waitForFrame(first, 1.7, 1);
 layer.add_filter(filters[1]);
-waitForFrame(first, 2);
+waitForFrame(first, 1.7, 2);
 
 const second = expectedFrame(4.5);
 if (!second.some((pixel, i) => pixel !== first[i])) throw Error("emblem did not morph");
-waitForFrame(second, 2);
+waitForFrame(second, 4.5, 2);
 layer.rem_filter(filters[0]);
-waitForFrame(second, 1);
+waitForFrame(second, 4.5, 1);
 layer.rem_filter(filters[1]);
-waitForFrame(second, 0);
+waitForFrame(second, 4.5, 0);
 
 const third = expectedFrame(7.5);
 if (!third.some((pixel, i) => pixel !== second[i])) throw Error("third contour did not change");
-waitForFrame(third, 0);
+waitForFrame(third, 7.5, 0);
 const repeat = expectedFrame(10.7);
 if (!repeat.every((pixel, i) => pixel === first[i])) throw Error("loop did not repeat");
-waitForFrame(repeat, 0);
+waitForFrame(repeat, 10.7, 0);
 echo("PASS liquid emblem morph, loop and filter attachment/removal");
 quit();

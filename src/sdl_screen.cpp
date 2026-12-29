@@ -29,6 +29,7 @@
 #include <blitter.h>
 #include <linklist.h>
 #include <sdl_screen.h>
+#include "engine/frame_diagnostics.h"
 
 #include <SDL_imageFilter.h>
 #include <SDL_rotozoom.h>
@@ -245,7 +246,11 @@ void SdlScreen::show() {
     SDL_SetError("GPU presentation while a viewport surface is locked");
     viewport_error(present_failure_,"present GPU canvas");return;
   }
+  namespace observation = freej_engine::observation;
+  const auto parent = observation::parent;
   on_sdl_video_thread([&] {
+    std::optional<observation::Binding> binding;
+    if (parent.owner) binding.emplace(parent);
     const auto record_failure=[&](const char *operation) {
       viewport_error(present_failure_,operation);
       try {freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::failure,
@@ -270,13 +275,23 @@ void SdlScreen::show() {
       return;
     }
     auto *target = SDL_GetWindowSurface(window);
-    if (!target)
+    if (!target) {
       record_failure("get window surface");
-    else if (!SDL_BlitSurfaceScaled(sdl_screen, nullptr, target, nullptr, SDL_SCALEMODE_NEAREST))
-      record_failure("copy frame to window");
-    else if (!SDL_UpdateWindowSurface(window))
+      return;
+    }
+    {
+      observation::Phase copying(observation::Stage::transfer);
+      if (!SDL_BlitSurfaceScaled(sdl_screen, nullptr, target, nullptr, SDL_SCALEMODE_NEAREST)) {
+        record_failure("copy frame to window");
+        return;
+      }
+      copying.payload(std::uint64_t(target->w) * target->h * SDL_BYTESPERPIXEL(target->format));
+    }
+    observation::Phase presenting(observation::Stage::present);
+    if (!SDL_UpdateWindowSurface(window))
       record_failure("update window surface");
     else {
+      presenting.count(observation::Counter::calls, 1);
       present_failure_.recovered("Presenting viewport", name);
       freej_engine::live_viewport(*this,freej_engine::LiveViewportOp::presented_cpu);
     }

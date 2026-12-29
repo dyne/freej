@@ -46,17 +46,20 @@ class Phase {
     if (ledger && !thread_lane) thread_lane = next_lane.fetch_add(1);
     return thread_lane;
   }
-  Phase(Ledger *ledger, Stage stage) : scope_(ledger, stage, lane(ledger), parent) {
+  Phase(Ledger *ledger, Stage stage, FrameWork work)
+    : scope_(ledger, stage, lane(ledger), parent, work) {
     if (scope_.token().owner) parent = scope_.token();
   }
 public:
-  explicit Phase(Stage stage, bool enabled = true)
-    : Phase(enabled ? active.load() : nullptr, stage) {}
+  explicit Phase(Stage stage, bool enabled = true) : Phase(stage, {}, enabled) {}
+  Phase(Stage stage, FrameWork work, bool enabled = true)
+    : Phase(enabled ? active.load() : nullptr, stage, work) {}
   ~Phase() { finish(); }
   Phase(const Phase &) = delete;
   void finish() { scope_.finish(); parent = previous_; }
   Token token() const { return scope_.token(); }
   void count(Counter counter, std::uint64_t value) { scope_.count(counter, value); }
+  void payload(std::uint64_t bytes) { scope_.payload(bytes); }
 };
 inline void returned() { if (auto *ledger = active.load()) ledger->returned(); }
 // Test entry points opt into this factory; production CLI builds never call it.
@@ -81,7 +84,7 @@ inline void emit(Ledger &ledger, FILE *file, int status, const char *renderer, c
     std::fputc('}', file);
   };
   auto counts = [&](const Counts &values) {
-    constexpr const char *names[]{"allocations", "bytes", "misses"};
+    constexpr const char *names[]{"allocations", "bytes", "misses", "calls"};
     std::fputc('{', file);
     for (unsigned i = 0; i < unsigned(Counter::count); ++i) {
       std::fprintf(file, "%s\"%s\":", i ? "," : "", names[i]);
@@ -121,6 +124,8 @@ inline void emit(Ledger &ledger, FILE *file, int status, const char *renderer, c
     std::fputs(",\"begin_order\":", file); number(span.begin_order);
     std::fputs(",\"end_order\":", file);
     if (span.ended) number(span.end_order); else std::fputs("null", file);
+    std::fputs(",\"source_frame\":", file);
+    if (span.source_frame) number(*span.source_frame); else std::fputs("null", file);
     std::fputs(",\"counts\":", file); counts(span.counts); std::fputs("}\n", file);
   }
   std::fprintf(file, "{\"type\":\"summary\",\"version\":1,\"status\":%d,\"termination\":\"%s\",\"retained_samples\":", status, termination); number(retained);
@@ -131,7 +136,14 @@ inline void emit(Ledger &ledger, FILE *file, int status, const char *renderer, c
   std::fputs(",\"dropped_spans_in_retained_samples\":", file); number(dropped_spans);
   std::fputs(",\"exclusive_ns\":", file); times(total);
   std::fputs(",\"gpu_execution_ns\":null,\"gpu_memory_bytes\":null,\"gpu_submit_ns\":null,"
-    "\"gpu_completion_ns\":null,\"gpu_sync_ns\":null,\"gpu_transfer_bytes\":null}\n", file);
+    "\"gpu_completion_ns\":null,\"gpu_sync_ns\":null,\"gpu_transfer_bytes\":null", file);
+  const std::string_view route(renderer);
+  // These builds cannot submit work to FreeJ's GPU backend. A build with
+  // the backend enabled needs observations from that backend itself.
+  const char *gpu_count = route == "cpu-fallback-compiled-out" || route == "cpu-fallback-windows-profile" ? "0" : "null";
+  std::fprintf(file, ",\"backend_work\":{\"draw_passes\":%s,\"upload_calls\":%s,\"upload_bytes\":%s,"
+    "\"download_calls\":%s,\"download_bytes\":%s,\"texture_bytes\":%s,\"fallbacks\":%s}}\n",
+    gpu_count, gpu_count, gpu_count, gpu_count, gpu_count, gpu_count, gpu_count);
   if (std::ferror(file) || std::fflush(file)) throw std::runtime_error("cannot write frame diagnostics");
 }
 

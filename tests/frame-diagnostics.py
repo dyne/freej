@@ -42,14 +42,14 @@ def _balances(records):
             end = frame['end_ns'] if span['end_ns'] is None else min(frame['end_ns'], max(frame['begin_ns'], span['end_ns']))
             inclusive[span['stage']] += end - start
         require(inclusive == frame['inclusive_ns'], 'inclusive clipping mismatch')
-        counts = dict.fromkeys(['allocations', 'bytes', 'misses'])
+        counts = dict.fromkeys(key for key in frame['counts'] if key != 'overflow')
         counter_overflow = False
         for span in spans:
             if span['frame'] != frame['id']:
                 continue
             counter_overflow |= span['counts']['overflow']
             for key in counts:
-                value = span['counts'][key]
+                value = span['counts'].get(key)
                 if value is not None:
                     require(type(value) is int and 0 <= value < 2**64, 'invalid counter value')
                     amount = (counts[key] or 0) + value
@@ -98,11 +98,19 @@ def validate(path):
     def uint(value, label):
         require(type(value) is int and 0 <= value < 2**64, 'invalid ' + label)
     def counters(value):
-        require(type(value) is dict and set(value) == {'allocations', 'bytes', 'misses', 'overflow'}, 'counter inventory')
+        legacy = {'allocations', 'bytes', 'misses', 'overflow'}
+        require(type(value) is dict and set(value) in (legacy, legacy | {'calls'}), 'counter inventory')
         require(type(value['overflow']) is bool, 'counter overflow flag')
-        for key in ['allocations', 'bytes', 'misses']:
+        for key in value.keys() - {'overflow'}:
             if value[key] is not None:
                 uint(value[key], key)
+    if 'backend_work' in summary:
+        work = summary['backend_work']
+        expected = 0 if header['renderer'] in ['cpu-fallback-compiled-out', 'cpu-fallback-windows-profile'] else None
+        require(type(work) is dict and set(work) == {'draw_passes', 'upload_calls', 'upload_bytes',
+                'download_calls', 'download_bytes', 'texture_bytes', 'fallbacks'}, 'backend work inventory')
+        require(all(type(value) is type(expected) and value == expected for value in work.values()),
+                'unsupported backend work claim')
     def times(value):
         require(type(value) is dict and set(value) == set(STAGES), 'stage inventory')
         for amount in value.values():
@@ -145,6 +153,10 @@ def validate(path):
         require(0 <= span['parent'] < i and span['lane'] > 0 and span['begin_order'] > 0, 'span parent/lane/order')
         require(span.get('stage') in STAGES, 'unknown span stage')
         counters(span.get('counts'))
+        if span['frame'] < len(frames):
+            require(span['counts'].keys() == frames[span['frame']]['counts'].keys(), 'counter schema mismatch')
+        if span.get('source_frame') is not None:
+            uint(span['source_frame'], 'source frame identity')
         position(span['frame'], span['begin_ns'])
         require(all(k in span for k in ['end_ns', 'end_frame', 'end_order']), 'missing span completion fields')
         end = [span[k] for k in ['end_ns', 'end_frame', 'end_order']]

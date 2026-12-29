@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace freej_engine::observation {
@@ -21,11 +22,15 @@ inline constexpr const char *stage_names[] = {
   "conversion", "pack", "filter", "scale", "blend", "writer", "present", "intentional_wait",
   "cpu_submit", "completion", "sync", "transfer", "unobserved"
 };
-enum class Counter : unsigned { allocations, bytes, misses, count };
+enum class Counter : unsigned { allocations, bytes, misses, calls, count };
 struct Count { std::uint64_t value = 0; bool observed = false; bool overflow = false; };
 using Counts = std::array<Count, unsigned(Counter::count)>;
 using Times = std::array<std::uint64_t, unsigned(Stage::count)>;
 using Lane = std::uint32_t;
+struct FrameWork {
+  std::optional<std::uint64_t> source_frame;
+  std::optional<std::uint64_t> payload_bytes;
+};
 
 /// A borrowed monotonic nanosecond clock. Its state must outlive the ledger.
 struct Clock {
@@ -53,6 +58,7 @@ struct SpanRecord {
   // Logical order disambiguates operations sharing one clock tick. end_frame
   // belongs to the cleanup event, which may occur after the origin return.
   std::uint64_t end_frame = 0, begin_order = 0, end_order = 0;
+  std::optional<std::uint64_t> source_frame{};
 };
 struct FrameRecord {
   std::uint64_t id = 0, begin = 0, end = 0, dropped_spans = 0, invalid = 0;
@@ -97,6 +103,11 @@ class Ledger {
       count.value = std::numeric_limits<std::uint64_t>::max(); count.overflow = true;
     } else count.value += value;
   }
+  SpanRecord *countable(Token token) {
+    if (finished_ || !token.id || token.owner != this || token.id > span_count_) return nullptr;
+    auto &span = spans_[token.id - 1];
+    return !span.ended && span.frame == current_.id ? &span : nullptr;
+  }
 public:
   explicit Ledger(std::size_t max_spans, std::size_t max_frames, Clock clock = {})
     : clock_(clock), spans_(max_spans), frames_(max_frames) {
@@ -108,7 +119,7 @@ public:
 
   /// Parent/child nesting is explicit, including a blocked caller's queued work.
   /// Independent overlapping lanes remain ambiguous rather than double billed.
-  Token begin(Stage stage, Lane lane, Token parent = {}) {
+  Token begin(Stage stage, Lane lane, Token parent = {}, FrameWork work = {}) {
     std::lock_guard lock(mutex_);
     if (finished_) return {};
     const auto now = stamp();
@@ -121,6 +132,11 @@ public:
     const auto id = ++span_count_;
     spans_[id - 1] = {id, parent.id, current_.id, now, 0, lane, stage, false, {}};
     spans_[id - 1].begin_order = ++sequence_;
+    spans_[id - 1].source_frame = work.source_frame;
+    if (work.payload_bytes) {
+      add(spans_[id - 1].counts[unsigned(Counter::calls)], 1);
+      add(spans_[id - 1].counts[unsigned(Counter::bytes)], *work.payload_bytes);
+    }
     return {this, id};
   }
   void end(Token token) {
@@ -135,11 +151,15 @@ public:
   /// No observation remains unknown, including a counter value of zero.
   void count(Token token, Counter which, std::uint64_t value) {
     std::lock_guard lock(mutex_);
-    if (finished_ || !token.id || token.owner != this || token.id > span_count_ ||
-        unsigned(which) >= unsigned(Counter::count)) return;
-    auto &span = spans_[token.id - 1];
-    if (span.ended || span.frame != current_.id) return;
-    add(span.counts[unsigned(which)], value);
+    if (unsigned(which) >= unsigned(Counter::count)) return;
+    if (auto *span = countable(token)) add(span->counts[unsigned(which)], value);
+  }
+  void payload(Token token, std::uint64_t bytes) {
+    std::lock_guard lock(mutex_);
+    if (auto *span = countable(token)) {
+      add(span->counts[unsigned(Counter::calls)], 1);
+      add(span->counts[unsigned(Counter::bytes)], bytes);
+    }
   }
   /// Call on the script caller at the synchronous run return, after any future
   /// has completed. Calling on the event worker before that handoff is wrong.
@@ -242,8 +262,8 @@ public:
 class Scope {
   Token token_;
 public:
-  Scope(Ledger *ledger, Stage stage, Lane lane, Token parent = {})
-    : token_(ledger ? ledger->begin(stage, lane, parent) : Token{}) {}
+  Scope(Ledger *ledger, Stage stage, Lane lane, Token parent = {}, FrameWork work = {})
+    : token_(ledger ? ledger->begin(stage, lane, parent, work) : Token{}) {}
   ~Scope() { finish(); }
   Scope(const Scope &) = delete;
   Scope &operator=(const Scope &) = delete;
@@ -251,6 +271,7 @@ public:
   void count(Counter which, std::uint64_t value) {
     if (token_.owner) token_.owner->count(token_, which, value);
   }
+  void payload(std::uint64_t bytes) { if (token_.owner) token_.owner->payload(token_, bytes); }
   void finish() {
     if (token_.owner) token_.owner->end(token_);
     token_ = {};
