@@ -109,8 +109,8 @@ extern "C" cairo_pattern_t *__wrap_cairo_pattern_create_radial(double a,double b
 
 // Capture the native composition before the preview sheet scales it. The tap
 // is inert unless an explicitly selected cue and output directory are supplied.
-extern "C" void __real__ZN13freej_windows10ShowWriter5writeER11SDL_Surfacei(void *,SDL_Surface &,int);
-extern "C" void __wrap__ZN13freej_windows10ShowWriter5writeER11SDL_Surfacei(void *writer,SDL_Surface &surface,int index) {
+extern "C" void __real__ZN10freej_show10ShowWriter5writeER11SDL_Surfacei(void *,SDL_Surface &,int);
+extern "C" void __wrap__ZN10freej_show10ShowWriter5writeER11SDL_Surfacei(void *writer,SDL_Surface &surface,int index) {
     const auto *selected=std::getenv("FREEJ_DRAWING_CUES");
     const auto *directory=std::getenv("FREEJ_DRAWING_CUE_DIRECTORY");
     bool capture=false;
@@ -134,7 +134,12 @@ extern "C" void __wrap__ZN13freej_windows10ShowWriter5writeER11SDL_Surfacei(void
         const auto closed=std::fclose(file);
         if(written!=rgba.size() || closed)throw std::runtime_error("test cue write");
     }
-    __real__ZN13freej_windows10ShowWriter5writeER11SDL_Surfacei(writer,surface,index);
+    __real__ZN10freej_show10ShowWriter5writeER11SDL_Surfacei(writer,surface,index);
+    if (!index && std::getenv("FREEJ_TEST_CLOSE_MONITOR")) {
+        SDL_Event quit{};
+        quit.type = SDL_EVENT_QUIT;
+        if (!SDL_PushEvent(&quit)) throw std::runtime_error("queue monitor close");
+    }
 }
 
 std::vector<Plugger::DllInfo> Plugger::dll_inventory() { return {}; }

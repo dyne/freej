@@ -1,10 +1,11 @@
 #pragma once
-#include "live_pacing.h"
+#include "../engine/live_pacing.h"
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace freej_windows {
+using freej_engine::LivePacing;
 struct PacingOptions {
   std::vector<wchar_t *> arguments;
   LivePacing mode = LivePacing::deadline;
@@ -27,7 +28,7 @@ inline PacingOptions pacing_options(int argc, wchar_t **argv) {
     // including the show/export/GPU arguments subsequently parsed by main.
     int values = value == L"--size" ? 2 :
       (value == L"-j" || value == L"--show" || value == L"-o" || value == L"--output" ||
-       value == L"--fps" || value == L"--frames" || value == L"--duration" || value == L"--gpu") ? 1 : 0;
+       value == L"--fps" || value == L"--frames" || value == L"--record-show" || value == L"--monitor" || value == L"--duration" || value == L"--gpu") ? 1 : 0;
     if (values) {
       result.arguments.push_back(argv[i]);
       while (values-- && i + 1 < argc) result.arguments.push_back(argv[++i]);

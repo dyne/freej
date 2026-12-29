@@ -26,7 +26,7 @@ inline GpuOptions gpu_options(int argc, wchar_t** argv) {
     };
     for (int i = 1; i < argc; ++i) {
         const std::wstring_view value(argv[i]);
-        if (value == L"-j" || value == L"--show") {
+        if (value == L"-j" || value == L"--show" || value == L"--record-show" || value == L"--monitor") {
             result.arguments.push_back(argv[i]);
             if (i + 1 < argc) result.arguments.push_back(argv[++i]);
         } else if (value == L"--gpu-info") {

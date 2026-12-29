@@ -1,5 +1,10 @@
 #include "show_export.h"
-#include "../preview_sheet.h"
+#include "preview_sheet.h"
+#include "engine/frame_diagnostics.h"
+#include <layout_fit.h>
+#include <climits>
+#include <cmath>
+#include <algorithm>
 #include <SDL3_image/SDL_image.h>
 
 #include <SDL3/SDL.h>
@@ -17,7 +22,7 @@ extern "C" {
 #include <stdexcept>
 #include <system_error>
 
-namespace freej_windows {
+namespace freej_show {
 namespace {
 
 void require(int code, const char *operation) {
@@ -95,7 +100,7 @@ ShowWriter::ShowWriter(const ShowExport &options) : state_(std::make_unique<Stat
   out.codec->width = options.width;
   out.codec->height = options.height;
   out.codec->pix_fmt = AV_PIX_FMT_BGRA;
-  out.codec->time_base = {options.fps_den, options.fps_num};
+  out.codec->time_base = options.realtime ? AVRational{1, 1000} : AVRational{options.fps_den, options.fps_num};
   out.codec->framerate = {options.fps_num, options.fps_den};
   out.codec->thread_count = 1;
   if (out.mux->oformat->flags & AVFMT_GLOBALHEADER) out.codec->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
@@ -121,12 +126,14 @@ void ShowWriter::write(SDL_Surface &canvas, int index) {
     if (out.sheet->wants(index)) out.sheet->capture(canvas.pixels, canvas.pitch);
     return;
   }
+  if (canvas.w != out.frame->width || canvas.h != out.frame->height)
+    throw std::runtime_error("recording canvas dimensions changed");
   require(av_frame_make_writable(out.frame), "make show frame writable");
   if (!SDL_ConvertPixels(canvas.w, canvas.h, canvas.format, canvas.pixels, canvas.pitch,
                          SDL_PIXELFORMAT_BGRA32, out.frame->data[0], out.frame->linesize[0]))
     throw std::runtime_error(std::string("convert show frame: ") + SDL_GetError());
   out.frame->pts = index;
-  out.frame->duration = 1;
+  out.frame->duration = av_rescale_q(1, av_inv_q(out.codec->framerate), out.codec->time_base);
   out.encode(out.frame);
 }
 
@@ -148,6 +155,102 @@ void ShowWriter::finish() {
 #else
   std::filesystem::create_hard_link(out.temporary, out.destination);
 #endif
+}
+
+MonitorMode monitor_mode(std::string_view value) {
+  if (value == "off") return MonitorMode::off;
+  if (value == "render") return MonitorMode::render;
+  if (value == "live") return MonitorMode::live;
+  throw std::invalid_argument("--monitor expects off, render or live");
+}
+
+Monitor::Monitor(MonitorMode mode, int width, int height, double fps) {
+  if (mode == MonitorMode::off) return;
+  if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
+  window_ = SDL_CreateWindow("FreeJ render", width, height, SDL_WINDOW_RESIZABLE);
+  if (!window_) {
+    const std::string message = SDL_GetError();
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    throw std::runtime_error(message);
+  }
+  if (mode == MonitorMode::live) fps_ = fps;
+}
+
+Monitor::~Monitor() {
+  if (!window_) return;
+  SDL_DestroyWindow(window_);
+  SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
+
+void Monitor::present(SDL_Surface &canvas, std::int64_t index) {
+  if (!window_) return;
+  using Clock = std::chrono::steady_clock;
+  if (!index && fps_) start_ = Clock::now();
+  for (;;) {
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+      if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
+          event.window.windowID == SDL_GetWindowID(window_))) {
+        // Closing the monitor detaches just the display. Finish the file.
+        SDL_DestroyWindow(window_);
+        window_ = nullptr;
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        return;
+      }
+    }
+    if (!fps_ || Clock::now() - start_ >= std::chrono::duration<double>(index / fps_)) break;
+    SDL_Delay(1);
+  }
+  freej_engine::observation::Phase presenting(freej_engine::observation::Stage::present);
+  present_canvas(*window_, canvas);
+}
+
+Presentation present_canvas(SDL_Window &window, SDL_Surface &canvas) {
+  auto *screen = SDL_GetWindowSurface(&window);
+  if (!screen) throw std::runtime_error(SDL_GetError());
+  Presentation result{screen->w, screen->h, {0, 0, screen->w, screen->h}};
+  auto &destination = result.destination;
+  contain_layout_rect(destination, canvas.w, canvas.h);
+  if (!SDL_ClearSurface(screen, 0, 0, 0, 1) ||
+      !SDL_BlitSurfaceScaled(&canvas, nullptr, screen, &destination, SDL_SCALEMODE_NEAREST) ||
+      !SDL_UpdateWindowSurface(&window)) throw std::runtime_error(SDL_GetError());
+  return result;
+}
+
+LiveRecording::LiveRecording(std::filesystem::path destination)
+    : path_(std::filesystem::absolute(destination)) {
+  if (path_.extension() != ".mkv" && path_.extension() != ".MKV")
+    throw std::invalid_argument("--record-show requires a new .mkv file");
+  if (std::filesystem::exists(path_)) throw std::runtime_error("show output already exists");
+}
+
+void LiveRecording::capture(SDL_Surface &canvas, double fps) {
+  using Clock = std::chrono::steady_clock;
+  if (failed_) throw std::runtime_error("live recording previously failed");
+  failed_ = true;
+  const auto now = Clock::now();
+  freej_engine::observation::Phase writing(freej_engine::observation::Stage::writer);
+  if (!writer_) {
+    ShowExport options;
+    options.destination = path_;
+    options.width = canvas.w;
+    options.height = canvas.h;
+    options.fps_num = int(std::round(std::clamp(fps, 1.0, 1000.0) * 1000));
+    options.fps_den = 1000;
+    options.realtime = true;
+    writer_ = std::make_unique<ShowWriter>(options);
+    start_ = now;
+  }
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - start_).count();
+  if (ms > INT_MAX || last_ == INT_MAX) throw std::runtime_error("live recording timestamp overflow");
+  last_ = std::max(last_ + 1, int(ms));
+  writer_->write(canvas, last_);
+  failed_ = false;
+}
+
+void LiveRecording::finish() {
+  if (failed_ || !writer_) throw std::runtime_error("no complete live recording to publish");
+  writer_->finish();
 }
 
 }

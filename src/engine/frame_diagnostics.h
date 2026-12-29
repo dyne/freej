@@ -220,11 +220,11 @@ void protect_command_paths(int argc, Char **argv, const std::filesystem::path &d
   for (int i = 1; i < argc; ++i) {
     const View option(argv[i]);
     if (equal(option, "--")) break;
-    if (equal(option, "-j") || equal(option, "--show") || equal(option, "-o") || equal(option, "--output")) {
+    if (equal(option, "-j") || equal(option, "--record-show") || equal(option, "--show") || equal(option, "-o") || equal(option, "--output")) {
       if (i + 1 < argc) protect_path(destination, std::filesystem::path(argv[++i]));
     } else if (equal(option, "--size")) i += std::min(2, argc - i - 1);
     else if (equal(option, "--fps") || equal(option, "--duration") || equal(option, "--frames") ||
-             equal(option, "--frame") || equal(option, "--preset") || equal(option, "--gpu")) {
+             equal(option, "--frame") || equal(option, "--monitor") || equal(option, "--preset") || equal(option, "--gpu")) {
       if (i + 1 < argc) ++i;
     }
   }

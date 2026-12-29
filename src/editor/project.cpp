@@ -414,7 +414,7 @@ Preview an edit
 Export and check a delivery
   freej edit render --preset list [--json]
       Lists presets, installed encoder availability, and the show and project defaults.
-  freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--preset reference|ffv1-flac|webm-quality|webm-sdr] -o FILE [--json]
+  freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--monitor off|render|live] [--preset reference|ffv1-flac|webm-quality|webm-sdr] -o FILE [--json]
   freej edit frame --show SHOW.js --size W H --fps FPS --frame N -o FILE [--json]
   freej edit render PROJECT -o FILE [--layout NAME] [--preset reference|ffv1-flac|webm-quality|webm-sdr] [--json]
   freej edit verify PROJECT OUTPUT [--layout NAME] [--target technical|web] [--allow-scripts] [--json]

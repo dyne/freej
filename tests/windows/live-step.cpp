@@ -5,8 +5,8 @@
 #include <vector>
 
 using namespace std::chrono_literals;
-using freej_windows::LivePacing;
-using freej_windows::LiveStep;
+using freej_engine::LivePacing;
+using freej_engine::LiveStep;
 using Tick = LiveStep::Tick;
 namespace {
 void require(bool ok, const char *why) { if (!ok) throw std::runtime_error(why); }

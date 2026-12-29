@@ -1,4 +1,5 @@
 #include "show.h"
+#include "../show_export.h"
 #include "sheet.h"
 #include "layout.h"
 #include "local_write.h"
@@ -57,6 +58,7 @@ struct ShowOptions {
   freej_preview::Frames frames;
   DeliveryPreset preset=default_show_delivery();
   bool list_presets=false;
+  freej_show::MonitorMode monitor=freej_show::MonitorMode::off;
 };
 
 ShowOptions show_options(int argc,char **argv) {
@@ -81,6 +83,10 @@ ShowOptions show_options(int argc,char **argv) {
       options.width=int(width); options.height=int(height);
     } else if (option=="--fps") options.cadence=show_time_argument(value,"/fps");
     else if (option=="--duration" && !still && !preview) options.duration=show_time_argument(value,"/duration");
+    else if (option=="--monitor" && !still && !preview) {
+      try { options.monitor=freej_show::monitor_mode(value); }
+      catch (const std::invalid_argument &e) { invalid("/monitor",e.what()); }
+    }
     else if (option=="--frames" && preview) options.frames=preview_frames(value);
     else if (option=="--frame" && still) options.frame=unsigned_argument(value,"/frame");
     else if (option=="--preset" && !still && !preview && !value.empty()) {
@@ -349,7 +355,9 @@ Json show_command(int argc,char **argv) {
   project.width=options.width; project.height=options.height;
   project.cadence=options.cadence; project.finish=options.duration;
   Context context;
-  add_offscreen_viewport(context,options.width,options.height);
+  auto *canvas=add_offscreen_viewport(context,options.width,options.height);
+  freej_show::Monitor monitor(options.monitor,options.width,options.height,
+                              double(options.cadence.num)/options.cadence.den);
   context.poll_events=false;
   context.show_fps_num=options.cadence.num;
   context.show_fps_den=options.cadence.den;
@@ -366,6 +374,8 @@ Json show_command(int argc,char **argv) {
   };
   context.show_frame_output=[&](ViewPort &view) {
     check_interrupt();
+    if (options.monitor!=freej_show::MonitorMode::off)
+      monitor.present(*canvas->sdl_screen,context.show_frame);
     if (sheet && !sheet->wants(context.show_frame)) return;
     if (options.frame && context.show_frame!=*options.frame) return;
     freej_engine::FrameAccess::capture(view,true);

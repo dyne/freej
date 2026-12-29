@@ -1392,7 +1392,7 @@ if(FREEJ_WITH_CAIRO)
         # Exercise the real Windows JS host with the native SDK/ABI. This does
         # not validate Win32, native Windows delivery or display performance.
         set(windows_drawing_sources windows/main.cpp windows/playback.cpp windows/artwork.cpp
-            windows/drawing_js.cpp windows/show_export.cpp preview_sheet.cpp vector_painter.cpp
+            windows/drawing_js.cpp show_export.cpp preview_sheet.cpp vector_painter.cpp
             geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp layer_js.cpp filter_js.cpp
             script_values.cpp show_contract.cpp image_analysis.cpp image_analysis_js.cpp static_loader.cpp)
         list(TRANSFORM windows_drawing_sources PREPEND "${PROJECT_SOURCE_DIR}/src/")
@@ -1429,7 +1429,7 @@ if(FREEJ_WITH_CAIRO)
             "LINKER:--wrap=cairo_paint" "LINKER:--wrap=cairo_fill" "LINKER:--wrap=cairo_stroke"
             "LINKER:--wrap=cairo_paint_with_alpha" "LINKER:--wrap=cairo_pattern_create_linear"
             "LINKER:--wrap=cairo_pattern_create_radial"
-            "LINKER:--wrap=_ZN13freej_windows10ShowWriter5writeER11SDL_Surfacei")
+            "LINKER:--wrap=_ZN10freej_show10ShowWriter5writeER11SDL_Surfacei")
         add_test(NAME windows-drawing-atomic COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/windows/drawing.py" "$<TARGET_FILE:windows-drawing-driver>"
             "${CMAKE_CURRENT_BINARY_DIR}/windows-drawing-atomic")
@@ -1438,6 +1438,10 @@ if(FREEJ_WITH_CAIRO)
             "${CMAKE_CURRENT_SOURCE_DIR}/windows/drawing-parity.py"
             "$<TARGET_FILE:freej>" "$<TARGET_FILE:windows-drawing-driver>")
         set_tests_properties(vector-drawing-host-parity PROPERTIES TIMEOUT 60)
+        add_test(NAME show-output-parity COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/windows/show-outputs.py"
+            "$<TARGET_FILE:freej>" "$<TARGET_FILE:windows-drawing-driver>")
+        set_tests_properties(show-output-parity PROPERTIES TIMEOUT 90)
         add_test(NAME windows-drawing-work COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/windows/drawing-work.py" "$<TARGET_FILE:windows-drawing-driver>"
             "${CMAKE_CURRENT_BINARY_DIR}/windows-drawing-work")

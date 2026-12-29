@@ -6,7 +6,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace freej_windows {
+namespace freej_engine {
 enum class LivePacing { deadline, legacy };
 // Private live single-step policy. The host supplies monotonic timestamps and
 // performs interruptible waits; this helper neither sleeps nor advances JS or

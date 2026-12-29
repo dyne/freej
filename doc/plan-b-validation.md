@@ -178,8 +178,11 @@ still need the gates in [composition](plan-b-composition.md),
 
 | Behavior | Default / selector | Rollback or exclusion |
 |---|---|---|
-| Windows live single-step pacing | Deadline; `--pacing=deadline` explicitly | `--pacing=legacy` restores rounded post-work sleep for compensating scripts; selector is Windows-specific |
-| Linux scheduling, positive Windows durations, indexed exports | Existing behavior | Pacing selector does not alter these clocks |
+| Windows live single-step pacing | Deadline by default | `--pacing=legacy` restores rounded post-work sleep for compensating scripts |
+| Linux live single-step pacing | Legacy by default | `--pacing=deadline` opts into the shared clock for live `run(0)` |
+| Live show recording on both hosts | Disabled | Add `--record-show NEW.mkv` before `-j` to timestamp each presented canvas |
+| Indexed show export | Headless by default | `--monitor render` or `--monitor live` adds a display without changing sample indices |
+| Positive durations and indexed exports | Existing behavior | The live pacing selector does not alter these clocks |
 | Frame diagnostics | Disabled; `--frame-stats=NEW_FILE`, optional `--frame-stats-limit=N` before the command | Omit both flags; buffers never overwrite an existing file |
 | Linux audited still reuse | Automatic only for the exact audited archive, private immutable source and single eligible zero-parameter effect | No public cache-disable selector; any unaudited archive/provider remains ordinary execution, not a benchmark substitute |
 | Windows clear-first scratch | First operation chooses preparation; first whole-surface clear omits copy | No public selector; eager source is a separately built diagnostic control, not a shipping mode |

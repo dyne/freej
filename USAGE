@@ -9,6 +9,17 @@ Live performance
   and run ../../bin/freej -s 960x540 -j transition-show.js.
   See doc/scripting-contracts.md and doc/editor-demo/layouts/README.md.
 
+Show outputs on Linux and Windows
+  freej --pacing=deadline --record-show take.mkv -j show.js
+  freej edit render --show show.js --size 960 540 --fps 30 --duration 10 --monitor live -o master.mkv
+
+  The first command plays and captures the live canvas with elapsed timestamps.
+  The second writes all 300 frames in order and displays them at up to 30 fps.
+  Use --monitor render to watch at render speed or omit --monitor for headless
+  output. Choose a new filename for each take. Live capture is video only.
+  WebAssembly hosts can pass write and present together to runtime.renderFrames.
+  See website/live/README.md for the JavaScript interface.
+
 Post-production
   freej edit --help
   freej edit capabilities --json

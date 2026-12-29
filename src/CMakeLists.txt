@@ -39,7 +39,7 @@ if(FREEJ_WINDOWS_LITE)
     target_link_libraries(freej_filters PUBLIC freej_dependencies)
     add_executable(freej windows/main.cpp windows/playback.cpp windows/artwork.cpp windows/drawing_js.cpp
         image_analysis.cpp image_analysis_js.cpp
-        windows/show_export.cpp preview_sheet.cpp vector_painter.cpp geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp
+        show_export.cpp preview_sheet.cpp vector_painter.cpp geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp
         layer_js.cpp filter_js.cpp script_values.cpp show_contract.cpp
         "${CMAKE_CURRENT_BINARY_DIR}/freej-version.rc")
     target_link_libraries(freej PRIVATE freej_movie_decoder freej_mixer freej_media_dependencies freej_filters freej_mozjs)
@@ -97,7 +97,7 @@ else()
 endif()
 
 add_library(libfreej ${engine_library_type}
-    context.cpp layer.cpp screen.cpp geometry.cpp editor/show.cpp
+    context.cpp layer.cpp screen.cpp geometry.cpp editor/show.cpp show_export.cpp
     engine/frame_step.cpp engine/frame_tick.cpp engine/frame_storage.cpp engine/composition_tick.cpp engine/playback.cpp engine/filter_chain.cpp
     fps.cpp blitter.cpp linear_blits.cpp iterator.cpp linklist.cpp
     jsync.cpp closure.cpp callback.cpp

@@ -56,6 +56,8 @@
 #include <factory.h>
 
 #include "engine/frame_step.h"
+#include "engine/live_show.h"
+#include <sdl_screen.h>
 #include "editor/show.h"
 #include "engine/frame_storage.h"
 #include "engine/live_viewport.h"
@@ -334,6 +336,12 @@ void Context::cafudda(double secs) {
     script_thread::on_owner([&] { script_thread::on_host([&] { cafudda(secs); }); });
     return;
   }
+  auto *primary = !show_frame_output && screens.len() == 1 ? screens.begin() : nullptr;
+  auto live = primary ? freej_engine::FrameAccess::live_show(*primary) : nullptr;
+  const bool deadline = live && live->deadline && secs == 0;
+  if (deadline)
+    live->clock.configure(double(show_fps_num) / show_fps_den, live->now());
+  else if (live) live->clock.reset();
   const bool callback_show=js && js->has_show_callback();
   if (callback_show) {
     show_in_callback=true;
@@ -369,10 +377,14 @@ void Context::cafudda(double secs) {
   }
   freej_engine::FrameHost host{
     {},
-    [](ViewPort &screen) {
+    [this](ViewPort &screen) {
       freej_engine::FrameAccess::capture(screen);
       screen.show();
       freej_engine::live_viewport(screen,freej_engine::LiveViewportOp::check);
+      if (auto &session=freej_engine::FrameAccess::live_show(screen); session && session->recording) {
+        auto &display=dynamic_cast<SdlScreen &>(screen);
+        session->recording->capture(*display.sdl_screen,double(show_fps_num) / show_fps_den);
+      }
     },
     [] {
       timeval now;
@@ -388,7 +400,8 @@ void Context::cafudda(double secs) {
   if (callback_show)
     for (auto *viewport=screens.begin();viewport;viewport=static_cast<ViewPort *>(viewport->next))
       sample_layers(*viewport);
-  fps.calc_at(freej_engine::step_frame(*this, host));
+  const auto completed=freej_engine::step_frame(*this,host);
+  if (!deadline) fps.calc_at(completed);
   if (show_soundtrack) {
     try { show_soundtrack->play_frame(show_frame, show_fps_num, show_fps_den); }
     catch (const std::exception &failure) {
@@ -402,7 +415,10 @@ void Context::cafudda(double secs) {
 #endif
   {
     freej_engine::observation::Phase waiting(freej_engine::observation::Stage::intentional_wait);
-    fps.delay();
+    if (deadline) {
+      while (!quit && live->clock.budget(live->now()).count()>0) SDL_Delay(1);
+      live->clock.released(live->now());
+    } else fps.delay();
   }
 }
 
