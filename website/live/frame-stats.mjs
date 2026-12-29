@@ -29,16 +29,19 @@ export function createFrameStats(limit, route) {
   const pending = new Set()
   let latest = null, overflow = false
   const add = (sample, name, amount = 1) => {
-    if (addFrameCount(sample.counts, name, amount)) sample.overflow = true
+    if (sample && addFrameCount(sample.counts, name, amount)) sample.overflow = true
     if (addFrameCount(totals, name, amount)) overflow = true
   }
   return {
-    begin(index, seconds) {
+    begin(index, seconds, setupCounts) {
       const id = tally.observed_frames
       // A saturated identity remains unknown rather than aliasing a frame.
       const saturated = addFrameCount(tally, 'observed_frames', 1)
       overflow ||= saturated
-      const sample = { id: saturated ? null : id, index, seconds, counts: emptyCounts(), overflow: false }
+      // Setup work already contributes to the lifetime totals before a frame
+      // exists. Attribute it to the first requested frame without adding again.
+      const sample = { id: saturated ? null : id, index, seconds,
+        counts: Object.assign(emptyCounts(), setupCounts), overflow: false }
       pending.add(sample)
       return sample
     },

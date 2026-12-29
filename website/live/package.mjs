@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +14,12 @@ const outdir = resolve(output)
 const shaderOperations = await readShaderOperations()
 await mkdir(outdir, { recursive: true })
 const wasm = await readFile(input)
+const assets = {}
+const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+const assetURL = (name, relative = name) => relative + '?v=' + assets[name]
+async function stamp(name) {
+  assets[name] = hash(await readFile(join(outdir, name)))
+}
 const module = await WebAssembly.compile(wasm)
 const runtime = await createSceneRuntime(module, new WASI({ version: 'preview1', args: [], env: {} }))
 const effects = runtime.effects()
@@ -20,18 +27,31 @@ if (effects.length !== 172 || new Set(effects.map(effect => effect.id)).size !==
     ['facebl0r', 'facedetect', 'shadert0y'].some(id => effects.some(effect => effect.id === id)))
   throw new Error('Unexpected CPU frei0r inventory.')
 
-await build({
-  entryPoints: ['player', 'worker', 'scene-runtime', 'shader-operations'].map(name => join(source, name + '.mjs')),
+const buildOptions = {
   outdir,
   outExtension: { '.js': '.mjs' },
   bundle: true,
   format: 'esm',
   platform: 'browser',
   legalComments: 'eof',
-  logLevel: 'warning',
-  define: { FREEJ_SHADER_OPERATIONS: JSON.stringify(shaderOperations) }
-})
+  logLevel: 'warning'
+}
+const entryPoints = names => names.map(name => join(source, name + '.mjs'))
 await writeFile(join(outdir, 'freej-web.wasm'), wasm)
+assets['freej-web.wasm'] = hash(wasm)
+await build({
+  ...buildOptions,
+  entryPoints: entryPoints(['worker']),
+  define: { FREEJ_WASM_URL: JSON.stringify('./' + assetURL('freej-web.wasm')) }
+})
+await stamp('worker.mjs')
+await build({
+  ...buildOptions,
+  entryPoints: entryPoints(['player', 'scene-runtime', 'shader-operations']),
+  define: { FREEJ_WORKER_URL: JSON.stringify('./' + assetURL('worker.mjs')),
+    FREEJ_SHADER_OPERATIONS: JSON.stringify(shaderOperations) }
+})
+for (const name of ['player.mjs', 'scene-runtime.mjs', 'shader-operations.mjs']) await stamp(name)
 await cp(join(source, 'examples'), join(outdir, 'examples'), { recursive: true })
 const artwork = await readFile(join(source, 'examples/bolt-washer.svg'), 'utf8')
 const svgScene = await readFile(join(source, 'examples/retained-svg.js'), 'utf8')
@@ -51,6 +71,30 @@ function scene(frame, seconds) {
     return output;
 }
 `)
+for (const name of ['scene.js', 'retained-svg.js', 'liquid-emblem.js']) await stamp('examples/' + name)
+
+async function versionExample(name, references) {
+  const file = 'examples/' + name
+  let html = await readFile(join(outdir, file), 'utf8')
+  for (const [from, to] of Object.entries(references)) {
+    if (!html.includes(from)) throw new Error('Missing package asset reference in ' + name + ': ' + from)
+    html = html.replaceAll(from, to)
+  }
+  await writeFile(join(outdir, file), html)
+  await stamp(file)
+}
+
+const playerURL = '../' + assetURL('player.mjs')
+await versionExample('player-example.mjs', { '../player.mjs': playerURL })
+await versionExample('index.html', {
+  './player-example.mjs': assetURL('examples/player-example.mjs', './player-example.mjs'),
+  './scene.js': assetURL('examples/scene.js', './scene.js')
+})
+await versionExample('controls.html', { '../player.mjs': playerURL })
+await versionExample('svg.html', {
+  '../player.mjs': playerURL,
+  './retained-svg.js': assetURL('examples/retained-svg.js', './retained-svg.js')
+})
 const cell = value => String(value).replaceAll('|', '\\|').replace(/\s+/g, ' ')
 const registry = effects.map(effect => {
   const title = '### `' + effect.id + '` · ' + cell(effect.name)
@@ -70,3 +114,6 @@ for (const name of ['LICENSE-APACHE', 'LICENSE-MIT']) {
   await cp(join(source, '../node_modules/@bjorn3/browser_wasi_shim', name),
            join(outdir, 'browser_wasi_shim-' + basename(name)))
 }
+for (const name of ['README.md', 'effects.json', 'COPYING', 'svg-reference.md', 'browser_wasi_shim-LICENSE-APACHE',
+  'browser_wasi_shim-LICENSE-MIT', 'examples/bolt-washer.svg', 'examples/render-node.mjs']) await stamp(name)
+await writeFile(join(outdir, 'deployment.json'), JSON.stringify({ version: 1, assets }, null, 2) + '\n')

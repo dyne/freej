@@ -43,6 +43,7 @@
   const status = get('status')
   const player = createFreejPlayer(get('output'), get('scene'), {
     pointer: true,
+    renderer: new URLSearchParams(location.search).get('renderer') === 'webgl2' ? 'webgl2' : 'cpu',
     duration: 3,
     loop: get('loop').checked,
     onFrame() { status.value = 'Playing' },

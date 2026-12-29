@@ -9,17 +9,39 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { cpuReferences, deliveryScene, sha256, verifyDeliveryFrame, verifyReferenceFrame } from './cpu-reference.mjs'
 import { expectTraffic } from './frame-traffic.mjs'
 import { drawCheckerFixtures } from './browser-shader.mjs'
+import { exerciseAutomaticSelection, exerciseWorkerDisplay } from './browser-display.mjs'
 
 const root = resolve(process.argv[2])
 const base = process.argv[3] ?? '/freej/'
+const flags = process.argv.slice(4)
+const webglRequired = flags.includes('--webgl-required')
+const disableWebgl = flags.includes('--disable-webgl')
+const breakShader = flags.includes('--break-presentation-shader')
+if (flags.some(flag => !['--webgl-required', '--disable-webgl', '--break-presentation-shader'].includes(flag)) ||
+    (disableWebgl || breakShader) && !webglRequired || disableWebgl && breakShader)
+  throw Error('Usage: browser.mjs SITE_DIRECTORY [BASE [--webgl-required [--disable-webgl | --break-presentation-shader]]]')
 const screenshots = process.env.FREEJ_BROWSER_SCREENSHOTS
 const viewport = process.env.FREEJ_BROWSER_VIEWPORT
-const shaderContract = process.env.FREEJ_BROWSER_SHADER_CONTRACT === '1'
+const shaderContract = !disableWebgl && (webglRequired || process.env.FREEJ_BROWSER_SHADER_CONTRACT === '1')
+const rendererSelection = webglRequired || process.env.FREEJ_BROWSER_RENDERER_SELECTION === '1'
+const { version, assets } = JSON.parse(await readFile(join(root, 'freej-live', 'deployment.json'), 'utf8'))
+assert.equal(version, 1)
+const assetPath = file => base + 'freej-live/' + file + '?v=' + assets[file]
+const requests = []
+let brokenWorker
+if (breakShader) {
+  const worker = await readFile(join(root, 'freej-live', 'worker.mjs'), 'utf8')
+  const valid = 'pixel = texture(frameTexture, uv);'
+  assert.equal(worker.split(valid).length, 2, 'The broken-program control must mutate exactly one presentation shader')
+  brokenWorker = worker.replace(valid, 'pixel = freej_broken_shader(frameTexture, uv);')
+}
 const references = await cpuReferences(name => readFile(join(root, 'freej-live', 'examples', name), 'utf8'))
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm',
                 '.html': 'text/html', '.css': 'text/css', '.svg': 'image/svg+xml' }
 const server = createServer(async (req, res) => {
-  const path = new URL(req.url, 'http://localhost').pathname
+  const url = new URL(req.url, 'http://localhost')
+  const path = url.pathname
+  requests.push(path + url.search)
   if (path === base + 'freej-live/examples/redirect.js') {
     res.writeHead(302, { Location: './scene.js' }).end()
     return
@@ -28,8 +50,14 @@ const server = createServer(async (req, res) => {
   const file = resolve(root, rest.endsWith('/') ? rest + 'index.html' : rest)
   if (rest && file.startsWith(root + sep)) {
     try {
-      const body = await readFile(file)
-      res.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream' })
+      const body = brokenWorker && rest === 'freej-live/worker.mjs' ? brokenWorker : await readFile(file)
+      const versioned = rest.startsWith('freej-live/') && url.searchParams.has('v')
+      if (versioned && url.searchParams.get('v') !== assets[rest.slice('freej-live/'.length)]) {
+        res.writeHead(404).end()
+        return
+      }
+      res.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream',
+        'Cache-Control': versioned && !brokenWorker ? 'public, max-age=31536000, immutable' : 'no-store' })
       res.end(body)
       return
     } catch (error) {
@@ -44,6 +72,7 @@ const origin = 'http://127.0.0.1:' + server.address().port
 const profile = await mkdtemp(join(tmpdir(), 'freej-chrome-'))
 const browser = spawn(process.env.CHROME_BIN ?? 'google-chrome', [
   '--headless', ...(shaderContract ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu']),
+  ...(rendererSelection && !shaderContract ? ['--disable-software-rasterizer'] : []),
   '--disable-dev-shm-usage', '--no-first-run',
   '--user-data-dir=' + profile, '--remote-debugging-port=0', 'about:blank'
 ], { stdio: ['ignore', 'ignore', 'pipe'] })
@@ -103,7 +132,7 @@ try {
   async function visit(path, selector) {
     await call('Page.navigate', { url: origin + base + path })
     await until(() => evaluate(`document.readyState === 'complete' &&
-       location.pathname === ${JSON.stringify(base + path)} &&
+       location.pathname + location.search === ${JSON.stringify(base + path)} &&
        !!document.querySelector(${JSON.stringify(selector)})`).catch(() => false))
     if (viewport) {
       const observed = await evaluate(`(() => {
@@ -129,11 +158,214 @@ try {
   }
   if (screenshots) await mkdir(screenshots, { recursive: true })
 
+  if (rendererSelection) {
+    const requestStart = requests.length
+    const example = 'freej-live/examples/'
+    const button = 'button[data-play="inline"]'
+    const start = () => evaluate(`document.querySelector(${JSON.stringify(button)}).click()`)
+    const status = () => evaluate(`document.querySelector('#inline-status').textContent`)
+    const selected = () => until(async () => {
+      const current = await status()
+      return current && current !== 'Loading' && current
+    })
+    await visit(example + '?renderer=auto', button)
+    await start()
+    const autoStatus = await selected()
+    assert.match(autoStatus, /^Playing on CPU\./)
+    const background = `Array.from(document.querySelector('#inline-output').getContext('2d')
+      .getImageData(0,0,1,1).data)`
+    assert.deepEqual(await evaluate(background), [20, 29, 42, 255])
+    await screenshot('renderer-auto-fallback')
+    console.log('PASS browser renderer selection: automatic CPU fallback with a visible diagnostic')
+    const auto = await evaluate(`(${exerciseAutomaticSelection})(${JSON.stringify(assetPath('player.mjs'))})`)
+    for (const selection of [auto.firstSelection, auto.secondSelection]) {
+      assert.equal(selection.selected, 'cpu')
+      assert.equal(selection.message, auto.firstSelection.message)
+    }
+    const fallback = auto.firstSelection.code === 'webgl2-unqualified' ? 0 : 1
+    assert.deepEqual(auto.first.frames.map(frame => frame.counts.fallbacks), [fallback, 0],
+      'each failed automatic selection must report one fallback, independent of CPU frame count')
+    assert.deepEqual(auto.restarted.frames.map(frame => frame.counts.fallbacks), [fallback, 0, fallback, 0])
+    assert.equal(auto.first.totals.fallbacks, fallback)
+    assert.equal(auto.restarted.totals.fallbacks, 2 * fallback)
+    assert.equal(auto.restarted.totals.texture_bytes, 0)
+    assert.equal(auto.restarted.totals.upload_bytes, 0)
+
+    await visit(example + '?renderer=webgl2', button)
+    // The caller can already own this context. Probing and drawing stay private.
+    assert.equal(await evaluate(`Boolean(document.querySelector('#inline-output').getContext('2d'))`), true)
+    await evaluate(`(() => {
+      const NativeWorker = globalThis.Worker;
+      window.rendererReceipts = [];
+      globalThis.Worker = class extends NativeWorker {
+        constructor(...args) {
+          super(...args);
+          const receipt = { selection: null, firstFrame: null };
+          window.rendererReceipts.push(receipt);
+          this.addEventListener('message', ({ data }) => {
+            if (data.type === 'renderer') receipt.selection = data;
+            if (data.type === 'frame' && !receipt.firstFrame) {
+              receipt.firstFrame = { bitmap: data.bitmap instanceof ImageBitmap,
+                width: data.bitmap?.width, height: data.bitmap?.height, bytes: data.pixels?.byteLength ?? 0 };
+            }
+          });
+        }
+      };
+    })()`)
+    const original = await evaluate(`document.querySelector('#inline-output').toDataURL()`)
+    await start()
+    const forcedStatus = await selected()
+    const presented = forcedStatus === 'Playing with WebGL 2 presentation'
+    if (presented) {
+      assert.equal(shaderContract && !breakShader, true, 'disabled WebGL or a broken shader cannot present')
+      assert.match(autoStatus, /not qualified/)
+      assert.deepEqual(await evaluate(background), [20, 29, 42, 255])
+      await screenshot('renderer-webgl2')
+      await start()
+      assert.equal(await status(), 'Stopped')
+      await start()
+      assert.equal(await selected(), forcedStatus)
+      assert.deepEqual(await evaluate(background), [20, 29, 42, 255])
+      console.log('PASS browser renderer selection: real worker WebGL 2 draw and restart on an existing 2D canvas')
+    } else {
+      assert.equal(await evaluate(`document.querySelector('#inline-output').toDataURL()`), original)
+      await screenshot('renderer-webgl2-rejected')
+    }
+    const receipts = await evaluate('window.rendererReceipts')
+    assert.equal(receipts.length, presented ? 2 : 1)
+    for (const { selection, firstFrame } of receipts) {
+      if (presented) {
+        assert.deepEqual(selection, { type: 'renderer', selected: 'webgl2', probeDraws: 1 })
+        assert.deepEqual(firstFrame, { bitmap: true, width: 320, height: 192, bytes: 0 })
+      } else {
+        if (selection) {
+          assert.equal(selection.selected, null)
+          assert.equal(selection.probeDraws, 0)
+          assert.equal(selection.message, forcedStatus)
+        }
+        assert.equal(firstFrame, null)
+      }
+    }
+    const packageRequests = requests.slice(requestStart)
+    for (const asset of ['examples/player-example.mjs', 'player.mjs', 'worker.mjs', 'freej-web.wasm'])
+      assert.ok(packageRequests.includes(assetPath(asset)), 'missing fingerprinted example request for ' + asset)
+    if (screenshots) await writeFile(join(screenshots, 'renderer-selection.json'),
+      JSON.stringify({ autoStatus, forcedStatus, receipts, packageRequests, auto }, null, 2) + '\n')
+    if (!presented) {
+      const code = receipts[0].selection?.code ?? 'worker-unavailable'
+      if (webglRequired) {
+        await evaluate(`(async () => {
+          const { playFreej } = await import(${JSON.stringify(assetPath('player.mjs'))});
+          return await new Promise((resolve, reject) => {
+            const player = playFreej(document.querySelector('#inline-output'), document.querySelector('#inline'), {
+              renderer: 'cpu',
+              onError: reject,
+              onFrame() {
+                player.stop();
+                document.querySelector('#inline-status').textContent = 'Recovered with CPU presentation';
+                resolve(true);
+              }
+            });
+          });
+        })()`)
+        assert.deepEqual(await evaluate(background), [20, 29, 42, 255])
+        await screenshot('renderer-recovered')
+        throw Error('WebGL-required presentation failed [' + code + ']: ' + forcedStatus)
+      }
+      assert.equal(shaderContract, false)
+      assert.equal(code, 'webgl2-unavailable')
+      assert.match(autoStatus, /unavailable/)
+      console.log('PASS browser renderer selection: disabled WebGL 2 rejects a forced request without presenting')
+    }
+  }
+
   await visit('freej-live/examples/', 'button[data-play]')
+  const displayURL = assetPath('player.mjs')
+  const displayEvidence = webglRequired ?
+    await evaluate(`(${exerciseWorkerDisplay})(${JSON.stringify(displayURL)})`) : null
+  if (displayEvidence) {
+    const evidence = displayEvidence
+    if (screenshots) await writeFile(join(screenshots, 'renderer-display.json'), JSON.stringify(evidence, null, 2) + '\n')
+    assert.deepEqual(evidence.snapshots.map(({ size }) => size), [8, 1024])
+    for (const { size, cpu, gpu, frames } of evidence.snapshots) {
+      assert.deepEqual(cpu.logical, [size, size])
+      assert.deepEqual(gpu.logical, cpu.logical)
+      assert.deepEqual(gpu.css, [120, 120])
+      assert.deepEqual(gpu.after, gpu.before)
+      assert.equal(gpu.status.selected, 'webgl2')
+      assert.equal(gpu.status.opaqueBrowserCopies, 'unknown')
+      assert.equal(gpu.stats.route, 'webgl2-presentation-worker')
+      assert.equal(cpu.stats.route, 'canvas2d-cpu-worker')
+      const bytes = size * size * 4
+      assert.equal(gpu.stats.totals.texture_bytes, bytes, 'logical scene texture storage is charged once per allocation')
+      assert.equal(gpu.stats.totals.upload_bytes, bytes * 3)
+      assert.equal(frames.length, 3)
+      for (const [index, frame] of frames.entries()) {
+        assert.equal(frame.gl.upload.wasmView, true, 'upload must point into the live WASM memory')
+        assert.deepEqual(frame.difference, null, 'transparent surface pixels at ' + size + ', frame ' + index)
+        assert.deepEqual(frame.opaqueDifference, null, 'pixels over opaque background at ' + size + ', frame ' + index)
+        assert.equal(frame.gl.upload.bytes, bytes)
+        assert.equal(frame.gl.uploads, index + 2)
+        assert.equal(frame.gl.draws, index + 2)
+        assert.equal(frame.gl.shaderCompiles, 2)
+        assert.equal(frame.gl.links, 1)
+        assert.equal(frame.gl.allocations, 2)
+        assert.equal(frame.gl.readbacks, 0)
+        expectTraffic(gpu.stats.frames[index].counts, {
+          scene_calls: 1, upload_calls: 1, upload_bytes: bytes, draw_passes: 1,
+          texture_bytes: index === 0 ? bytes : 0,
+          worker_transfer_calls: 1, present_calls: 1, present_bytes: bytes
+        })
+        expectTraffic(cpu.stats.frames[index].counts, {
+          scene_calls: 1, wasm_output_copy_calls: 1, wasm_output_copy_bytes: bytes,
+          worker_transfer_calls: 1, worker_transfer_bytes: bytes, present_calls: 1, present_bytes: bytes
+        })
+      }
+      assert.deepEqual(frames[1].markers.slice(0, 4), [
+        [255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255]
+      ])
+      assert.equal(frames[1].markers[4][3], 127)
+      assert.deepEqual(frames[1].markers[5], [0, 0, 0, 0])
+      assert.deepEqual(frames[2].gl.upload.firstPixel, [24, 112, 170, 0])
+      assert.deepEqual(frames[2].markers, Array(6).fill([0, 0, 0, 0]))
+    }
+    console.log('PASS browser worker scoped WASM upload, one draw per tick, exact RGBA8 and opaque composite at 8 and 1024')
+  }
+  if (displayEvidence) {
+    const { playback, failed, bitmaps } = displayEvidence
+    assert.equal(playback.firstHeld, 1)
+    assert.equal(playback.secondHeld, 1)
+    assert.equal(playback.afterPause.frames, 0)
+    assert.deepEqual(playback.afterPause.pixel, [0, 0, 0, 0])
+    assert.equal(playback.afterPause.closed, true)
+    assert.equal(playback.afterPause.latest.outcome, 'dropped')
+    assert.equal(playback.afterPause.latest.counts.scene_calls, 1)
+    assert.equal(playback.afterPause.latest.counts.texture_bytes, 256)
+    assert.equal(playback.afterPause.latest.counts.present_calls, 0)
+    assert.deepEqual(playback.resumed, [255, 0, 0, 255])
+    assert.deepEqual(playback.afterStop.pixel, [24, 41, 64, 255])
+    assert.equal(playback.afterStop.latest.outcome, 'cancelled')
+    assert.equal(playback.afterStop.frames, 1)
+    assert.equal(playback.afterStop.oldClosed, true)
+    assert.equal(playback.afterStop.oldWorkerTerminated, true)
+    assert.deepEqual(playback.replay,
+      { pixel: [255, 0, 255, 255], seconds: 0, textureBytes: 256, totalTextureBytes: 512 })
+    assert.equal(playback.loop.length, 12)
+    assert.ok(playback.loop.every(seconds => 0 <= seconds && seconds < 0.11))
+    assert.ok(playback.loop.some((seconds, index, times) => index > 0 && seconds < times[index - 1]))
+    assert.ok(bitmaps.total >= 20)
+    assert.equal(bitmaps.unclosed, 0)
+    assert.deepEqual({ ...failed, stats: undefined }, { code: 'canvas-present', cause: 'injected 2D presentation failure',
+      frames: 0, stats: undefined, closed: true, workerTerminated: true })
+    assert.equal(failed.stats.latest.outcome, 'failed')
+    assert.equal(failed.stats.latest.counts.scene_calls, 1)
+    assert.equal(failed.stats.latest.counts.present_calls, 0)
+    console.log('PASS browser worker bitmap cleanup after pause, stop, replacement, replay, loop and presentation failure')
+  }
   if (shaderContract) {
     const bytes = await readFile(new URL('../../../tests/gpu/shader-checker.json', import.meta.url))
     const fixtures = JSON.parse(bytes)
-    const path = base + 'freej-live/shader-operations.mjs'
+    const path = assetPath('shader-operations.mjs')
     const evidence = await evaluate(`(${drawCheckerFixtures})(${JSON.stringify(path)},${JSON.stringify(fixtures)})`)
     assert.equal(evidence.fixtureSha256, sha256(bytes))
     assert.match(evidence.renderer, /SwiftShader/i)
@@ -175,26 +407,43 @@ try {
     const {playFreej} = await import('../player.mjs');
     return await new Promise(resolve => playFreej(
       document.querySelector('#external-output'), {url:'http://example.invalid/scene.js'},
-      {onError: error => resolve(error.message)}));
+      {renderer: ${JSON.stringify(webglRequired ? 'webgl2' : 'cpu')}, onError: error => resolve(error.message)}));
   })()`), /same origin/)
   assert.equal(await evaluate(`(async () => {
     const {playFreej} = await import('../player.mjs');
     return await new Promise((resolve, reject) => {
       const instance = playFreej(document.querySelector('#external-output'), {url:'./redirect.js'}, {
+        renderer: ${JSON.stringify(webglRequired ? 'webgl2' : 'cpu')},
         onFrame() { instance.stop(); resolve(true) },
         onError: reject
       });
     });
   })()`), true)
 
+  const guideRequests = requests.length
   await visit('guide/browser.html', '.live-demo button')
   await evaluate(`document.querySelector('.live-demo button').click()`)
   await until(() => evaluate(`document.querySelector('.live-demo [role=status]').textContent === 'Playing'`))
   assert.equal(await evaluate(`document.querySelector('.live-demo canvas').getContext('2d').getImageData(0,0,1,1).data[3]`), 255)
+  // Resource Timing also reports page requests satisfied from the module or
+  // HTTP cache. The server records the shared worker's transitive fetches.
+  const guideResources = await evaluate(`performance.getEntriesByType('resource').map(({ name }) => {
+    const url = new URL(name);
+    return url.pathname + url.search;
+  })`)
+  const versionedGuide = [...new Set([...requests.slice(guideRequests), ...guideResources])]
+  if (screenshots) await writeFile(join(screenshots, 'deployment-requests.json'),
+    JSON.stringify({ guide: versionedGuide.filter(url => url.includes('?v=')),
+      transitive: [...new Set(requests.filter(url => url.includes('?v=')))] }, null, 2) + '\n')
+  for (const asset of ['player.mjs', 'examples/liquid-emblem.js'])
+    assert.ok(versionedGuide.includes(assetPath(asset)), 'missing fingerprinted guide request for ' + asset)
+  for (const asset of ['worker.mjs', 'freej-web.wasm'])
+    assert.ok(requests.includes(assetPath(asset)), 'missing fingerprinted transitive request for ' + asset)
+  console.log('PASS browser versioned guide, player, worker, scene and WASI fetches under the deployment subpath')
   await screenshot('player')
   console.log('PASS browser canvas, inline script, same-origin script file, cross-origin rejection and VitePress demo')
 
-  await visit('freej-live/examples/controls.html', '#play')
+  await visit('freej-live/examples/controls.html' + (webglRequired ? '?renderer=webgl2' : ''), '#play')
   assert.equal(await evaluate(`document.querySelector('#status').value`), 'Ready')
   await evaluate(`document.querySelector('#play').click()`)
   await until(() => evaluate(`document.querySelector('#status').value === 'Playing'`))
@@ -216,6 +465,7 @@ try {
   const touch = await point(240, 144)
   await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [touch] })
   await until(async () => await colorAt(240, 144) === '242,157,84,255')
+  await screenshot('controls-touch')
   await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   await until(async () => await colorAt(240, 144) === '55,200,188,255')
   await evaluate(`document.querySelector('#center').click()`)

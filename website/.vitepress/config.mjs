@@ -1,4 +1,14 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vitepress'
+
+let liveAssets = {}
+try {
+  const metadata = JSON.parse(readFileSync(new URL('../public/freej-live/deployment.json', import.meta.url), 'utf8'))
+  if (metadata.version !== 1 || !metadata.assets) throw new Error('Invalid FreeJ live deployment manifest.')
+  liveAssets = metadata.assets
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error
+}
 
 const guide = [
   { text: 'Install the mixer', link: '/guide/start' },
@@ -14,7 +24,7 @@ export default defineConfig({
   description: 'A live video editor and compositor from Dyne.org, with tools for post-production mixing and titling.',
   base: process.env.BASE_PATH || '/',
   srcExclude: ['README.md', 'vendor/**', 'live/**'],
-  vite: { ssr: { noExternal: ['@dyne/vite-theme'] } },
+  vite: { define: { FREEJ_LIVE_ASSETS: JSON.stringify(liveAssets) }, ssr: { noExternal: ['@dyne/vite-theme'] } },
   themeConfig: {
     logo: '/dyne-mark.svg',
     nav: [
