@@ -11,6 +11,8 @@ on:
       - 'tests/mozjs_wasi_sdk.py'
       - 'tests/mozjs-inputs.sh'
       - 'tests/mozjs_sdk.py'
+      - 'tests/mozjs-probe/lean.options'
+      - 'tests/mozjs-probe/no-wasm.patch'
       - 'tests/mozjs-probe/engine.lock'
       - 'tests/mozjs-probe/wasi.lock'
       - 'tests/native-ci.lock'
@@ -49,7 +51,7 @@ jobs:
       - name: Provision SDK producer tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends autotools-dev build-essential ca-certificates ccache clang cmake curl gh git lld llvm m4 make meson ninja-build pkgconf python3 xz-utils
+          apt-get install -y --no-install-recommends autotools-dev build-essential ca-certificates ccache clang cmake curl gh git lld llvm m4 make meson ninja-build patch pkgconf python3 xz-utils
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false

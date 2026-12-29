@@ -5,10 +5,15 @@
 Both Linux profiles use SpiderMonkey from Firefox Release 161.0.1. Show files
 and commands submitted through the native API can use `let` and `const`,
 destructuring, arrow functions, template literals, optional chaining, nullish coalescing,
-`BigInt`, `Intl` and Promises. FreeJ supplies the host functions and
+`BigInt` and Promises. FreeJ supplies the host functions and
 objects. Browser and Node APIs such as `document`, `fetch`, `setTimeout`,
 `require` and `process` are outside the embedding. Show files are classic
 scripts; load shared definitions with `include(path)`.
+
+The bundled Linux, Windows and browser engines omit `Intl` and `WebAssembly`.
+Use explicit formatting for dates and numbers in portable shows. The browser
+still runs FreeJ as WebAssembly. A show cannot compile or load another
+WebAssembly module through SpiderMonkey. System-provided engines can differ.
 
 Use `freej -j show.js` or pass a positional `.js` file. FreeJ evaluates
 `include` in the current realm, looking first

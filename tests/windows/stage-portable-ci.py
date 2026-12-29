@@ -75,7 +75,9 @@ def verify_stages(mozjs, frei0r, cache):
     assert len(omissions) == 12
     return dict(mozjs=dict(source_sha256=expected_sha, archive_sha256=sha(archive),
                           provenance_sha256=sha(meta / 'provenance.json'), config_sha256=sha(meta / 'config.status.json'),
-                          patch_sha256=sha(REPO / 'tests/windows/spidermonkey-ucrt64.patch')),
+                          patch_sha256=sha(REPO / 'tests/windows/spidermonkey-ucrt64.patch'),
+                          lean_options_sha256=sha(REPO / 'tests/mozjs-probe/lean.options'),
+                          no_wasm_patch_sha256=sha(REPO / 'tests/mozjs-probe/no-wasm.patch')),
                 frei0r=dict(source=pin, provenance_sha256=sha(frei0r / 'provenance.json'),
                             manifest_sha256=sha(frei0r / 'manifest.json'), inventory_sha256=sha(frei0r / 'plugins.json'),
                             omissions_sha256=sha(frei0r / 'omissions.json'), plugins=len(ids), omissions=len(omissions),

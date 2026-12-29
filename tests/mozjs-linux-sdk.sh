@@ -111,6 +111,7 @@ if [[ $prepare_only == 1 ]]; then
     exit 0
 fi
 patch --batch --forward -d "$work/$firefox" -p1 < "$recipe/mozjs-probe/native-stack-static.patch"
+patch --batch --forward -d "$work/$firefox" -p1 < "$recipe/mozjs-probe/no-wasm.patch"
 if [[ $profile == musl ]]; then
     for engine_patch in alpine-standalone-cargo-linker.patch standalone-static-libstdcxx.patch; do
         patch --batch --forward -d "$work/$firefox" -p1 < "$inputs/$engine_patch"
@@ -118,10 +119,12 @@ if [[ $profile == musl ]]; then
     exec bash "$recipe/mozjs-musl-build.sh" "$work/$firefox" "$work" "$jobs"
 fi
 
-configure=(--disable-bootstrap --disable-tests --disable-jemalloc --disable-debug-symbols)
+mapfile -t lean < "$recipe/mozjs-probe/lean.options"
+configure=(--disable-bootstrap --disable-tests --disable-jemalloc "${lean[@]}")
 if compiler_cache=$(command -v ccache); then
     configure+=("--with-ccache=$compiler_cache")
 fi
 cd -- "$work/obj"
 "$work/$firefox/js/src/configure" "${configure[@]}"
 make -j"$jobs"
+LD_LIBRARY_PATH="$PWD/dist/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" dist/bin/js "$recipe/mozjs-probe/smoke.js"

@@ -290,7 +290,10 @@ values in substs (JS_STANDALONE is serialized as the string "1"). It must
 report JS_STANDALONE, MOZILLA_VERSION=161.0.1, OS_TARGET=WINNT and RUST_TARGET
 x86_64-pc-windows-gnullvm for the UCRT64 ABI, or x86_64-pc-windows-msvc for
 the MSVC ABI, and must not enable MOZ_SHARED_JS or MOZ_MEMORY. Configure JS
-with --disable-jemalloc for the shared UCRT allocator. The source stamp must match
+with --disable-jemalloc for the shared UCRT allocator. Apply
+tests/mozjs-probe/no-wasm.patch alongside the UCRT64 patch and append each
+line in tests/mozjs-probe/lean.options as a configure argument. The Windows
+probe checks that Intl and WebAssembly are absent. The source stamp must match
 the engine lock. The bundle stage keeps its existing root provenance.json,
 with files mapping stage-relative files to measured SHA256 values. It
 provides include/frei0r.h and include/frei0r/bundle.h, both in its files map,

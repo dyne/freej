@@ -192,6 +192,7 @@ def stage(a):
     # Keep the large build configuration out of the runtime; bind it by digest.
     static_inputs = {'mozjs-config.status.json': sha(mozmeta / 'config.status.json')}
     for relative in ['tests/mozjs-probe/engine.lock', 'tests/musl-inputs.lock',
+                     'tests/mozjs-probe/lean.options', 'tests/mozjs-probe/no-wasm.patch',
                      'tests/windows/spidermonkey-ucrt64.patch', 'tests/windows/frei0r-init.patch']:
         source = a.repo / relative
         shutil.copyfile(source, provenance / source.name)

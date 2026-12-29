@@ -1,7 +1,9 @@
-// Exercise the interpreter and bundled internationalization data.
-const formatter = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1 });
-if (formatter.format(1234.5) !== "1,234.5") {
-    throw new Error("Unexpected Intl output");
+// Run in a fresh SpiderMonkey realm, before any application code.
+if (typeof Intl !== "undefined" || typeof WebAssembly !== "undefined") {
+    throw new Error("Unexpected Intl or WebAssembly support");
+}
+if ("Grüße".toUpperCase() !== "GRÜSSE" || 6n * 7n !== 42n) {
+    throw new Error("Core JavaScript smoke test failed");
 }
 Array.from({ length: 7 }, (_, index) => index * 2)
     .reduce((sum, value) => sum + value, 0);

@@ -101,12 +101,12 @@ if ($UseStagedEngines) {
     $firefox = Get-EngineInput $firefoxPattern
     New-Item -ItemType Directory -Path $source, $obj | Out-Null
     & $tar -xf $firefox.FullName -C $source --strip-components=1
-    $patch = "$PSScriptRoot/spidermonkey-ucrt64.patch"
+    $patches = @("$PSScriptRoot/spidermonkey-ucrt64.patch", "$repo/tests/mozjs-probe/no-wasm.patch")
     $oldCeiling = $env:GIT_CEILING_DIRECTORIES
     $env:GIT_CEILING_DIRECTORIES = $workPath
     try {
-        & $git -c core.autocrlf=false -C $source apply --unidiff-zero --check $patch
-        & $git -c core.autocrlf=false -C $source apply --unidiff-zero $patch
+        & $git -c core.autocrlf=false -C $source apply --unidiff-zero --check @patches
+        & $git -c core.autocrlf=false -C $source apply --unidiff-zero @patches
     } finally {
         $env:GIT_CEILING_DIRECTORIES = $oldCeiling
     }
@@ -133,6 +133,7 @@ if ($UseStagedEngines) {
     $configure = @('--enable-project=js', '--host=x86_64-w64-windows-msvc',
         '--target=x86_64-w64-windows-gnu', '--disable-bootstrap', '--disable-tests',
         '--disable-jemalloc', '--build-backends=RecursiveMake')
+    $configure += Get-Content -LiteralPath "$repo/tests/mozjs-probe/lean.options"
     Push-Location $obj
     try {
         & $python "$source/configure.py" @configure

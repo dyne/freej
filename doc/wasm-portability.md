@@ -188,6 +188,12 @@ GitHub CLI with attestation support:
 python3 -B tests/mozjs_wasi_sdk.py fetch /path/to/new/mozjs-wasi
 ```
 
+When a recipe has no published release yet, `fetch` exits with status 3.
+`scripts/prepare-wasi-web.sh` then builds from the locked sources and tests
+the relocated SDK. A failed download, attestation or manifest check stops
+the build. FreeJ itself runs as WebAssembly while the embedded JavaScript
+engine omits the `WebAssembly` and `Intl` globals.
+
 A Linux x86-64 producer can recreate the SDK with the pinned inputs:
 
 ```sh

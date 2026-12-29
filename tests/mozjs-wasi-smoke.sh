@@ -77,7 +77,10 @@ import { WASI } from 'node:wasi';
 const module = await WebAssembly.compile(await readFile(process.argv[2]));
 const wasi = new WASI({
   version: 'preview1',
-  args: ['js.wasm', '-e', 'if ([1, 2, 3].map(x => x * 2).join() !== "2,4,6") quit(1)'],
+  args: ['js.wasm', '-e', `
+    if (typeof Intl !== "undefined" || typeof WebAssembly !== "undefined") quit(1);
+    if ([1, 2, 3].map(x => x * 2).join() !== "2,4,6") quit(1);
+  `],
 });
 process.exitCode = wasi.start(await WebAssembly.instantiate(module, wasi.getImportObject()));
 JS
