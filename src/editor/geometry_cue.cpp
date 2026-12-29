@@ -1,4 +1,5 @@
 #include "geometry_cue.h"
+#include "../engine/vector_diagnostics.h"
 #include "local_write.h"
 #include "media.h"
 #include "review_inputs.h"
@@ -190,7 +191,7 @@ bool GeometryCue::paint_vector(std::size_t frame, std::size_t layer, VectorPaint
   const auto &program = vector_frames.at(frame * layers() + layer);
   for (std::size_t i = 0; i < program.size(); ++i) {
     if (check && i % 64 == 0) check();
-    if (!painter.apply(program[i])) return false;
+    if (!freej_engine::observation::apply_vector_command(painter, program[i])) return false;
   }
   return painter.complete();
 }

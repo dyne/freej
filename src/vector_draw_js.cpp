@@ -4,7 +4,7 @@
 
 #include "editor/geometry_cue.h"
 #include "geo_path_js.h"
-#include "vector_painter.h"
+#include "engine/vector_diagnostics.h"
 #include "vector_effect_group.h"
 #include <cairo_layer.h>
 #include <js/Promise.h>
@@ -88,7 +88,8 @@ bool dash_pattern(JSContext *cx, JS::HandleValue value, std::vector<double> &das
 }
 
 bool apply(DrawingScope &scope, const VectorCommand &command) {
-  return scope.prepare(command.op == VectorOp::clear) && scope.painter->apply(command);
+  return scope.prepare(command.op == VectorOp::clear) &&
+    freej_engine::observation::apply_vector_command(*scope.painter, command);
 }
 
 template<VectorOp op>

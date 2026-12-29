@@ -1,5 +1,6 @@
 #include "artwork.h"
 #include "../engine/frame_diagnostics.h"
+#include "../engine/vector_diagnostics.h"
 #include "rgba_pixels.h"
 #include "svg_pixels.h"
 #include <filesystem>
@@ -88,7 +89,7 @@ void Drawing::print(std::string_view input) {
   auto surface = create_surface(bounds.width, bounds.height);
   VectorPainter painter(surface.get());
   select_font(painter.context(), font, font_size);
-  painter.apply({VectorOp::color, {static_cast<double>(ink)}, 1});
+  freej_engine::observation::apply_vector_command(painter, {VectorOp::color, {static_cast<double>(ink)}, 1});
   cairo_move_to(painter.context(), -bounds.left, bounds.baseline);
   cairo_show_text(painter.context(), text.c_str());
   if (!painter.ok()) throw std::runtime_error("cannot draw text");
