@@ -207,6 +207,38 @@ function scene(frame, mode) {
   } finally { runtime.close() }
 })
 
+test('native color records quantized unary nodes and replays one evaluated revision', async () => {
+  const runtime = await open(`
+let calls = 0;
+function scene(frame, time) {
+  if (++calls !== time + 1) throw Error("duplicate scene evaluation");
+  const a = frame.vector(g => g.clear(0x336699ff));
+  const b = frame.color("native:brightness", a, {amount: -0.5});
+  const c = frame.color("native:chroma-key", b, {key: [0, 0, 26/255], threshold: 1/255, softness: 2/255});
+  return time === 0 ? c : frame.filter(c, "invert0r");
+}
+`)
+  try {
+    const next = frameGraph.get(runtime)
+    const first = next(0, [], (graph, bgra, pixels) => {
+      assert.deepEqual(graph.nodes.slice(1), [
+        { kind: 'color', source: 1, controls: [0, -127, 0, 0, 0, 255, 0] },
+        { kind: 'color', source: 2, controls: [3, 0, 1, 2, 0, 0, 26] }
+      ])
+      assert.deepEqual(firstPixel(bgra(1)), [153, 102, 51, 255])
+      assert.throws(() => bgra(2), /CPU source/)
+      assert.deepEqual(firstPixel(pixels()), [0, 0, 26, 0])
+    })
+    assert.deepEqual(firstPixel(first()), [0, 0, 26, 0])
+    next(1, [], (graph, bgra, pixels) => {
+      assert.equal(graph.nodes[graph.output - 2].kind, 'source', 'the frei0r input was materialized before its update')
+      assert.equal(graph.nodes[graph.output - 1].kind, 'source')
+      assert.deepEqual(firstPixel(pixels()), [255, 255, 229, 0])
+    })
+    assert.throws(() => first(), /stale|revision|outside/i)
+  } finally { runtime.close() }
+})
+
 test('built-in blends reject unsupported modes and controls synchronously before publication', async () => {
   const runtime = await open(`
 let incorrectlyReturned = false;
@@ -403,6 +435,7 @@ test('malformed descriptors are rejected before invoking the renderer', async t 
 function scene(frame, seconds) {
   const a = frame.vector(g => g.clear(0x123456ff));
   const b = frame.vector(g => g.clear(0xff0000ff));
+  if (seconds >= 4) return frame.color('native:chroma-key', b, { key: [1, 0, 0] });
   return seconds >= 3 ? frame.blend('add', b, a, 128, [1, 1, 5, 5]) : frame.over(a, b, 0.5);
 }
 `)
@@ -437,5 +470,14 @@ function scene(frame, seconds) {
     mutate = undefined
     next(3, [], draw)
     assert.equal(draws, 3)
+    for (const corruption of [word(0, 2), word(24, 0), word(24, 3), word(25, 4),
+      word(26, 256), word(27, 256), word(28, 256), word(29, 256), word(30, 256), word(31, 256)]) {
+      mutate = corruption
+      assert.throws(() => next(4, [], draw), /Invalid WASI frame graph descriptor/)
+    }
+    assert.equal(draws, 3)
+    mutate = undefined
+    next(4, [], draw)
+    assert.equal(draws, 4)
   } finally { runtime.close() }
 })

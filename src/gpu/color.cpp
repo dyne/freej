@@ -1,7 +1,6 @@
 #include "color.h"
 #include "../engine/portable_operations.h"
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 
 namespace freej_gpu {
@@ -26,29 +25,7 @@ std::vector<std::uint32_t> color_scalar(const ColorPlan &plan) {
   const auto verified=plan_color(plan.input);
   if(!verified || verified.width!=plan.width || verified.height!=plan.height || verified.uniform!=plan.uniform)return {};
   auto result=plan.input.frame->pixels;
-  // floor((n+128)/256), including negative values; never signed-shift negatives.
-  auto rounded=[](int n){n+=128;return n>=0?n/256:-((-n+255)/256);};
-  for(auto &word:result) {
-    int rgb[]={int((word>>16)&255),int((word>>8)&255),int(word&255)};
-    int alpha=word>>24;
-    const int amount=plan.uniform[1];
-    if(plan.input.kind==Color::chroma_key) {
-      int distance=0;
-      for(int c=0;c<3;++c)distance=std::max(distance,std::abs(rgb[c]-plan.uniform[4+c]));
-      int coverage=distance<=plan.uniform[2]?0:255;
-      if(plan.uniform[3] && distance>plan.uniform[2])
-        coverage=std::min(255,((distance-plan.uniform[2])*255+plan.uniform[3]/2)/plan.uniform[3]);
-      alpha=(alpha*coverage+127)/255;
-    } else {
-      const int luma=(77*rgb[0]+150*rgb[1]+29*rgb[2]+128)/256;
-      for(auto &c:rgb) {
-        if(plan.input.kind==Color::brightness)c+=amount;
-        else if(plan.input.kind==Color::contrast)c=128+rounded((c-128)*amount);
-        else c=luma+rounded((c-luma)*amount);
-        c=std::clamp(c,0,255);
-      }
-    }
-    word=(std::uint32_t(alpha)<<24)|(rgb[0]<<16)|(rgb[1]<<8)|rgb[2];
-  }return result;
+  for(auto &word:result) word=freej_ops::color_pixel(word,plan.uniform);
+  return result;
 }
 }

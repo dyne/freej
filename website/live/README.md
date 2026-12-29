@@ -123,13 +123,13 @@ window.addEventListener("pagehide", () => player.stop(), {once: true});
 WebGL 2 uses a private canvas in the worker and presents to the caller's
 existing 2D context, or opens one after selection. Each tick evaluates the
 scene once and runs frei0r calls in script order. The worker validates a
-frame-local graph of CPU sources and `frame.over` operations, uploads each
-referenced source once, and composites into straight-alpha integer textures.
-Both `frame.over` and the four built-in `frame.blend` modes can stay on the device.
+frame-local graph, uploads each referenced CPU source once, and runs
+`frame.over`, `frame.blend` and `frame.color` in straight-alpha integer textures.
+Each color operation rounds to bytes before the next operation samples it.
 The final texture goes directly to a separate display pass. If the scene
 exceeds the worker's 32 MiB logical texture budget, WASI materializes the
 same evaluated frame for presentation. Try
-`examples/?renderer=webgl2` or `examples/?renderer=auto`.
+`examples/color.html?renderer=webgl2` or `examples/?renderer=auto`.
 
 A forced `webgl2` request reports a failed probe via `onError` without playing
 a CPU frame. `auto` chooses CPU when the probe fails or the renderer is
@@ -154,7 +154,7 @@ A supplied 2D context may already be bound. The player restores its drawing
 properties after each frame, and the canvas clip needs to cover the full frame.
 Scale the canvas with CSS to change its on-page size while keeping the scene's
 logical resolution. The optional frame counters report uploads, composition
-passes, total draws, allocated texture bytes, peak texture storage, fallbacks,
+passes, `color_passes`, total draws, allocated texture bytes, peak texture storage, fallbacks,
 worker bitmap transfer and logical canvas presentation. Bitmap transfer byte
 counts remain unknown because the browser manages its internal copies.
 
@@ -226,6 +226,7 @@ that frame. The first playback frame has time 0. A layer covers
 | `frame.mix(id, layers, controls = {})` | A new layer produced by a two- or three-input frei0r mixer. The input array supplies the plug-in's input order. |
 | `frame.over(background, foreground, opacity = 1)` | A new layer with source-over alpha compositing. Opacity is in `[0, 1]`. |
 | `frame.blend(mode, source, destination, opacity = 255, clip)` | A new layer using one of the explicit LINEAR byte operations below. Opacity is an integer in `[0, 255]`. |
+| `frame.color(mode, layer, controls = {})` | A new layer using one of the native straight-RGBA8 color operations below. |
 
 `frame.blend` accepts `add` (saturated addition), `subtract` (source minus
 destination, clamped to zero), `difference` (absolute difference), and
@@ -235,6 +236,37 @@ the destination after the operation saturates. If supplied, `clip` is
 `[x, y, width, height]` in canvas pixels using signed 32-bit integers and
 nonnegative dimensions. Pixels outside the clipped rectangle keep the
 destination's bytes. Other mode names raise a scene error.
+
+`frame.color` uses the same operation IDs and control defaults as native
+Picture operations. Each call starts with its mode's defaults.
+
+| Mode | Controls |
+| --- | --- |
+| `native:brightness` | `amount` in `[-1, 1]`, default `0`. Adds a signed byte offset to each RGB channel. |
+| `native:contrast` | `amount` in `[0, 2]`, default `1`. Scales RGB around byte value 128. |
+| `native:saturation` | `amount` in `[0, 2]`, default `1`. Scales RGB around integer luma. |
+| `native:chroma-key` | `key` is an RGB array of three numbers in `[0, 1]`, default `[0, 1, 0]`. `threshold` and `softness` are both in `[0, 1]` and default to `0`. |
+
+Controls must be finite numbers in range. Brightness, contrast and saturation
+clamp the resulting RGB channels to bytes and preserve alpha. Chroma key uses
+the largest channel distance from the quantized RGB key. Pixels at or below
+the threshold become transparent, and softness ramps the existing alpha back
+to its full value above the threshold. The key preserves RGB even when the
+resulting alpha is zero.
+
+```js
+const cutout = frame.color('native:chroma-key', input, {
+  key: [0, 1, 0], threshold: 0.08, softness: 0.19
+});
+const graded = frame.color('native:brightness', cutout, { amount: 0.10 });
+return frame.over(background, graded);
+```
+
+`frame.filter(layer, 'brightness', {p1: 0.5})` and
+`frame.mix('saturation', [first, second])` still use their frei0r providers.
+Try the packaged <a href="./examples/color.html">color and key example</a>, or render
+the same scene from the package directory with
+`node examples/render-node.mjs examples/color.js color.rgba`.
 
 Layer handles are valid for their current frame. The same effect in the same
 call slot retains its state between frames. Controls left out of later frames

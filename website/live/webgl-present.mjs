@@ -151,9 +151,9 @@ export function probeWebglPresenter(width, height) {
         counts.texture_bytes += resizeTarget(sceneWidth, sceneHeight)
       }
       const plan = planComposition(graph)
-      // For a source or a single composition, avoid a synchronous full-frame
-      // read and channel conversion. The CPU result can serve both outputs.
-      const useCpu = observation && plan.passes < 2
+      // For a source or a single over/blend, the CPU result can serve both
+      // outputs. With a resident color pass, observe its final texture.
+      const useCpu = observation && plan.passes < 2 && !plan.colorPasses
       const texture = useCpu ? null : compositor.render(graph, bgra, counts, plan)
       if (texture) draw(texture, true, counts)
       else {

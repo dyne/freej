@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -147,6 +148,38 @@ inline bool color_controls(Operation operation, double amount, const std::array<
   uniform = {mode, brightness ? byte(amount) : int(std::floor(amount * 256 + 0.5)),
              byte(threshold), byte(softness), byte(key[0]), byte(key[1]), byte(key[2]), 0};
   return true;
+}
+
+// Evaluate one straight ARGB word using the controls produced by color_controls.
+inline std::uint32_t color_pixel(std::uint32_t word, const std::array<int, 8> &uniform) {
+  const auto operation = Operation(int(Operation::brightness) + uniform[0]);
+  int rgb[] = {int((word >> 16) & 255), int((word >> 8) & 255), int(word & 255)};
+  int alpha = word >> 24;
+  if (operation == Operation::chroma_key) {
+    int distance = 0;
+    for (unsigned c = 0; c < 3; ++c)
+      distance = std::max(distance, std::abs(rgb[c] - uniform[4+c]));
+    const int threshold = uniform[2], softness = uniform[3];
+    int coverage = distance <= threshold ? 0 : 255;
+    if (softness && distance > threshold)
+      coverage = std::min(255, ((distance - threshold) * 255 + softness / 2) / softness);
+    alpha = (alpha * coverage + 127) / 255;
+  } else {
+    // floor((n + 128) / 256) with defined behavior for negative values.
+    const auto rounded = [](int n) {
+      n += 128;
+      return n >= 0 ? n / 256 : -((-n + 255) / 256);
+    };
+    const int luma = (77 * rgb[0] + 150 * rgb[1] + 29 * rgb[2] + 128) / 256;
+    const int amount = uniform[1];
+    for (auto &c : rgb) {
+      if (operation == Operation::brightness) c += amount;
+      else if (operation == Operation::contrast) c = 128 + rounded((c - 128) * amount);
+      else c = luma + rounded((c - luma) * amount);
+      c = std::clamp(c, 0, 255);
+    }
+  }
+  return (std::uint32_t(alpha) << 24) | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
 }
 
 inline constexpr bool transition_progress(std::int64_t clock, std::int64_t start, std::int64_t duration,

@@ -13,12 +13,14 @@ const shell = String.raw`
   const renderEffect = globalThis.__freejEffect;
   const renderOver = globalThis.__freejOver;
   const renderBlend = globalThis.__freejBlend;
+  const renderColor = globalThis.__freejColor;
   delete globalThis.__freejVectorApi;
   delete globalThis.__freejInstallRender;
   delete globalThis.__freejVector;
   delete globalThis.__freejEffect;
   delete globalThis.__freejOver;
   delete globalThis.__freejBlend;
+  delete globalThis.__freejColor;
   const createSvg = globalThis.__freejSvgCreate;
   const accessSvg = globalThis.__freejSvgAccess;
   const renderSvg = globalThis.__freejSvgNode;
@@ -117,6 +119,7 @@ const LayerMap = WeakMap;
 const layerGet = Function.call.bind(LayerMap.prototype.get);
 const layerSet = Function.call.bind(LayerMap.prototype.set);
 const freeze = Object.freeze;
+const { entries, getPrototypeOf, prototype: objectPrototype } = Object;
 installRender(function(time, width, height, input) {
   const layers = new LayerMap();
   let live = true;
@@ -169,6 +172,13 @@ installRender(function(time, width, height, input) {
     },
     blend(mode, source, destination, opacity = 255, clip) {
       return layer(renderBlend(mode, layerId(source), layerId(destination), opacity, clip));
+    },
+    color(mode, input, controls = {}) {
+      const id = layerId(input);
+      const prototype = controls && typeof controls === "object" ? getPrototypeOf(controls) : undefined;
+      if (prototype !== objectPrototype && prototype !== null)
+        throw TypeError("expected native color controls object");
+      return layer(renderColor(mode, id, entries(controls)));
     }
   });
   try { return layerId(globalThis.scene(frame, time)); } finally { live = false; }

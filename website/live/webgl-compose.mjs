@@ -48,6 +48,43 @@ void main() {
   }
 }`
 
+// Scene textures store BGRA bytes. Calculate luma and key distance in logical
+// RGB and return BGRA to the next integer pass or final presentation.
+const colorFragment = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D sourceTexture;
+uniform ivec4 modeAmountThresholdSoftness;
+uniform ivec3 keyRgb;
+layout(location = 0) out uvec4 pixel;
+
+int roundedQ8(int n) {
+  int biased = n + 128;
+  return biased >= 0 ? biased / 256 : -((-biased + 255) / 256);
+}
+
+void main() {
+  ivec4 value = ivec4(texelFetch(sourceTexture, ivec2(gl_FragCoord.xy), 0).bgra);
+  ivec4 p = modeAmountThresholdSoftness;
+  if (p.x == 3) {
+    ivec3 delta = abs(value.rgb - keyRgb);
+    int distance = max(delta.r, max(delta.g, delta.b));
+    int coverage = distance <= p.z ? 0 : 255;
+    if (p.w > 0 && distance > p.z) coverage = min(255, ((distance - p.z) * 255 + p.w / 2) / p.w);
+    value.a = (value.a * coverage + 127) / 255;
+  } else {
+    int luma = (77 * value.r + 150 * value.g + 29 * value.b + 128) / 256;
+    for (int c = 0; c < 3; ++c) {
+      if (p.x == 0) value[c] += p.y;
+      else if (p.x == 1) value[c] = 128 + roundedQ8((value[c] - 128) * p.y);
+      else value[c] = luma + roundedQ8((value[c] - luma) * p.y);
+    }
+    value.rgb = clamp(value.rgb, ivec3(0), ivec3(255));
+  }
+  pixel = uvec4(value.bgra);
+}`
+
 // Logical texture bytes. The browser owns its drawing buffer, bitmap and
 // opaque copies, which are outside this pool.
 export const compositionBudget = 32 * 1024 * 1024
@@ -93,7 +130,9 @@ export function requireUniform(gl, program, name) {
 }
 
 function inputs(node) {
-  return node.kind === 'source' ? [] : [node.background, node.foreground]
+  if (node.kind === 'source') return []
+  if (node.kind === 'color') return [node.source]
+  return [node.background, node.foreground]
 }
 
 export function planComposition(graph) {
@@ -104,15 +143,16 @@ export function planComposition(graph) {
     if (uses[id]) for (const input of inputs(nodes[id - 1])) uses[input]++
 
   const remaining = uses.slice()
-  let live = 0, peak = 0, passes = 0
+  let live = 0, peak = 0, passes = 0, colorPasses = 0
   for (let id = 1; id <= output; ++id) {
     if (!uses[id]) continue
     peak = Math.max(peak, ++live)
     const node = nodes[id - 1]
     if (node.kind !== 'source') passes++
+    if (node.kind === 'color') colorPasses++
     for (const input of inputs(node)) if (--remaining[input] === 0) --live
   }
-  return { uses, peak, passes }
+  return { uses, peak, passes, colorPasses }
 }
 
 export function createWebglCompositor(gl, budget = compositionBudget) {
@@ -120,12 +160,14 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
   const alpha = new Uint32Array(256)
   let width = 0, height = 0, bytes = 0
   let program, framebuffer, opacity, blendMode, layerOpacity, clipBounds
+  let colorProgram, colorControls, colorKey
 
   function close() {
     for (const texture of slots.splice(0)) gl.deleteTexture(texture)
     if (framebuffer) gl.deleteFramebuffer(framebuffer)
     if (program) gl.deleteProgram(program)
-    framebuffer = program = null
+    if (colorProgram) gl.deleteProgram(colorProgram)
+    framebuffer = program = colorProgram = null
   }
 
   function makeTexture() {
@@ -209,13 +251,54 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     } finally { gl.bindFramebuffer(gl.FRAMEBUFFER, null) }
   }
 
+  function bindInput(unit, texture) {
+    gl.activeTexture(unit)
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+  }
+
+  function setColor(texture, controls) {
+    if (!colorProgram) {
+      const prepared = createWebglProgram(gl, colorFragment, 'color')
+      try {
+        gl.useProgram(prepared)
+        gl.uniform1i(requireUniform(gl, prepared, 'sourceTexture'), 0)
+        colorControls = requireUniform(gl, prepared, 'modeAmountThresholdSoftness')
+        colorKey = requireUniform(gl, prepared, 'keyRgb')
+        colorProgram = prepared
+      } catch (error) {
+        gl.deleteProgram(prepared)
+        throw error
+      }
+    }
+    gl.useProgram(colorProgram)
+    bindInput(gl.TEXTURE0, texture)
+    const [mode, amount, threshold, softness, red, green, blue] = controls
+    gl.uniform4i(colorControls, mode, amount, threshold, softness)
+    gl.uniform3i(colorKey, red, green, blue)
+  }
+
+  function setComposition(node, background, foreground) {
+    gl.useProgram(program)
+    bindInput(gl.TEXTURE0, background)
+    bindInput(gl.TEXTURE1, foreground)
+    gl.uniform1ui(blendMode, node.kind === 'blend' ? node.mode : 0)
+    if (node.kind === 'blend') {
+      gl.uniform1ui(layerOpacity, node.opacity)
+      gl.uniform4uiv(clipBounds, node.clip)
+    } else {
+      // Math.round on this nonnegative range matches std::lround on the
+      // original binary64 opacity product.
+      for (let a = 0; a < alpha.length; ++a) alpha[a] = Math.round(a * node.opacity)
+      gl.uniform4uiv(opacity, alpha)
+    }
+  }
+
   function render(graph, sourcePixels, counts, { uses, peak } = planComposition(graph)) {
     requireWebgl(graph.width === width && graph.height === height, 'webgl2-limits',
       'The frame graph extent differs from the scene textures.')
     if (peak * bytes > budget) return null
     const available = slots.slice()
     const textures = []
-    gl.useProgram(program)
     gl.viewport(0, 0, width, height)
     try {
       for (let id = 1; id <= graph.output; ++id) {
@@ -234,24 +317,14 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
         }
 
         bindTarget(target)
-        gl.activeTexture(gl.TEXTURE0)
-        gl.bindTexture(gl.TEXTURE_2D, textures[node.background])
-        gl.activeTexture(gl.TEXTURE1)
-        gl.bindTexture(gl.TEXTURE_2D, textures[node.foreground])
-        gl.uniform1ui(blendMode, node.kind === 'blend' ? node.mode : 0)
-        if (node.kind === 'blend') {
-          gl.uniform1ui(layerOpacity, node.opacity)
-          gl.uniform4uiv(clipBounds, node.clip)
-        } else {
-          // Math.round on this nonnegative range matches std::lround on the
-          // original binary64 opacity product.
-          for (let a = 0; a < alpha.length; ++a) alpha[a] = Math.round(a * node.opacity)
-          gl.uniform4uiv(opacity, alpha)
-        }
+        if (node.kind === 'color') setColor(textures[node.source], node.controls)
+        else setComposition(node, textures[node.background], textures[node.foreground])
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
-        counts.composition_passes++
+        if (node.kind === 'color') counts.color_passes++
+        else counts.composition_passes++
         counts.draw_passes++
-        checkWebgl(gl, 'webgl2-draw', 'The WebGL 2 composition draw failed.')
+        checkWebgl(gl, 'webgl2-draw', node.kind === 'color'
+          ? 'The WebGL 2 color draw failed.' : 'The WebGL 2 composition draw failed.')
         // Commands in this context execute in order. A slot only comes back
         // into the pool after its last sampling draw has been submitted.
         for (const input of inputs(node)) if (--uses[input] === 0) {

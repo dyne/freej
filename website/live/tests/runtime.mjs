@@ -8,12 +8,15 @@ import { test } from 'node:test'
 import { cpuReferences, deliveryScene, sha256, verifyDeliveryFrame, verifyReferenceFrame } from './cpu-reference.mjs'
 import { expectTraffic } from './frame-traffic.mjs'
 import { createFrameStats } from '../frame-stats.mjs'
+import { testNativeColor } from './color-reference.mjs'
 
 const root = resolve(process.argv[2])
 const { createSceneRuntime } = await import(pathToFileURL(join(root, 'scene-runtime.mjs')))
 const module = await WebAssembly.compile(await readFile(join(root, 'freej-web.wasm')))
 const makeRuntime = async options =>
   createSceneRuntime(module, new WASI({ version: 'preview1', args: [], env: {} }), options)
+
+testNativeColor(test, makeRuntime, () => readFile(join(root, 'examples/color.js'), 'utf8'))
 
 const runtime = await makeRuntime()
 const effects = runtime.effects()
