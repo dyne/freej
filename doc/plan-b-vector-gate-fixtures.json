@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "width": 47,
+  "height": 31,
+  "alphaCodes": [0, 1, 127, 254, 255],
+  "sourceRGB": [113, 55, 229],
+  "backgrounds": [
+    {"name": "transparent", "rgba": 0},
+    {"name": "black", "rgba": 255},
+    {"name": "white", "rgba": 4294967295},
+    {"name": "asymmetric", "rgba": 826366463},
+    {"name": "translucent", "rgba": 1899488639},
+    {"name": "checker", "checkerRGBA": [34149631, 3875536895], "cell": 4}
+  ],
+  "alphaRects": {"xStart": 1, "xStep": 9, "y": 2, "width": 7, "height": 12},
+  "lights": [
+    {"x": 18.5, "y": 23.25, "radius": 10, "rgb": [255, 172, 71], "alpha": 127},
+    {"x": 28.5, "y": 21.75, "radius": 12, "rgb": [64, 234, 254], "alpha": 127}
+  ],
+  "gradientStops": [0, 0.38, 1],
+  "middleAlphaFactor": 0.32,
+  "negativeControl": "Exchange red and blue in the source paints while preserving every alpha and coordinate.",
+  "boundaryReference": {
+    "name": "fractional-solid-rectangle",
+    "commands": [
+      ["clear", 0],
+      ["color", 1899488639],
+      ["fillRect", 5.25, 4.5, 13.5, 9.25]
+    ],
+    "geometry": {"kind": "rectangle", "x": 5.25, "y": 4.5, "width": 13.5, "height": 9.25},
+    "maskRule": "A unit pixel cell has a strictly positive intersection area smaller than one with the exact rectangle.",
+    "expectedMaskPixels": 44,
+    "maskEncoding": "One byte per pixel in top-to-bottom rows. Zero requires exact equality. One admits at most one code step per channel in the future GPU boundary policy.",
+    "scope": "Independent CPU geometry and comparison-policy fixture only. It is not a full polyline mask generator."
+  },
+  "requiredComparisons": ["straight layer bytes", "premultiplied layer bytes", "actual CPU mixed frame bytes"],
+  "limits": [
+    "CPU validation only. No GPU draw or sampled-target result.",
+    "Cairo clear normalizes zero-alpha RGB. Raw CPU-backed hidden-RGB source interoperability needs its own future fixture.",
+    "The two CPU drawing routes share Cairo. Their equality does not prove a future independent rasterizer."
+  ]
+}
