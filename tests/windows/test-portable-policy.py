@@ -146,7 +146,9 @@ class ArchivePolicy(unittest.TestCase):
         self.assertTrue(download['uses'].startswith('robinraju/release-downloader@'))
         self.assertEqual(download['with']['repository'], 'dyne/frei0r')
         self.assertEqual(download['with']['latest'], 'true')
-        self.assertIn('steps.frei0r-release.outputs.downloaded_files', package['env']['FREEJ_WINDOWS_FREI0R_RELEASE'])
+        # Actions evaluates the package environment even when the download was skipped.
+        self.assertIn("fromJSON(steps.frei0r-release.outputs.downloaded_files || '[]')[0]",
+                      package['env']['FREEJ_WINDOWS_FREI0R_RELEASE'])
         self.assertIn('Get-FileHash -LiteralPath $env:FREEJ_WINDOWS_FREI0R_RELEASE', package['run'])
         self.assertLess(build['steps'].index(download), build['steps'].index(package))
         archive = next(step for step in build['steps'] if step.get('id') == 'archive-upload')

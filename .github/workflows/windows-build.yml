@@ -134,7 +134,7 @@ jobs:
         id: package
         shell: pwsh
         env:
-          FREEJ_WINDOWS_FREI0R_RELEASE: ${{ fromJSON(steps.frei0r-release.outputs.downloaded_files)[0] }}
+          FREEJ_WINDOWS_FREI0R_RELEASE: ${{ fromJSON(steps.frei0r-release.outputs.downloaded_files || '[]')[0] }}
           FREI0R_RELEASE_TAG: ${{ steps.frei0r-release.outputs.tag_name }}
           GH_TOKEN: ${{ github.token }}
           FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
