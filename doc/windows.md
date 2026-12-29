@@ -195,6 +195,14 @@ controls share the native filter host. A filter instance attaches to one layer.
 All layer/filter wrappers remain rooted until the show ends, including after
 an explicit `gc()`.
 
+For whole-frame vector redraws, put `g.clear(0)` first in `draw(g => ...)`.
+Windows prepares private scratch on the first drawing operation and omits the
+old-pixel copy for this whole-surface replacement. Failed callbacks preserve
+the previous picture. Empty callbacks keep the pixels and retain the established
+immediate-painter reset. Straight-alpha conversion still covers every pixel
+after a nonempty publication. See the [drawing work audit](#drawing-work-and-pixel-ownership)
+for ownership, exact rounding and portable correctness checks.
+
 `run()` and `run(0)` present one paced frame, so existing finite frame loops
 make progress. Positive durations on Windows run playback for that many seconds.
 The established Linux `run` callback continues to request one native frame;
@@ -324,3 +332,134 @@ asserting failures; always-run CI steps package the raw captures, reports and
 logs in workspace-relative `linux-same-show-*` / `windows-same-show-*` evidence
 ZIP artifacts, including when the main suite fails. Windows additionally checks BASE-only emitted
 PCM, its master clock, early audio drain and bounded close/error paths.
+
+## Drawing work and pixel ownership
+
+The Windows show host paints into a Cairo ARGB32 image surface. `Drawing::frame`
+in `src/windows/artwork.cpp` converts committed premultiplied pixels to a tight,
+owned straight-alpha buffer. SVG uses its existing retained document renderer;
+text publishes a newly sized Cairo surface. These paths preserve their existing
+pixel and painter semantics.
+
+### Scratch and publication
+
+`draw(g => ...)` creates its target before preparing pixels. Its first drawing
+operation allocates private scratch. Only a first vector `clear` omits the
+previous-surface copy: `vector_clear` resets clipping and paints with SOURCE or
+CLEAR, including translucent clear colors. Transforms do not restrict that
+whole-target paint. Creating a path handle with `g.path()` alone does not prepare
+pixels; the `g.beginPath()` target operation does.
+
+Other first operations keep the copy. This includes state/path operations
+before a later clear and GeometryLayer's no-argument clear, which uses the
+current source and clip. No geometry, font, gradient or opacity simplification
+is involved. Validated callbacks publish once; rejected, incomplete or throwing
+callbacks discard scratch. A caught preparation exception still rejects the
+transaction. Targets expire when their callback returns.
+
+An empty successful callback resets the immediate painter as before, while
+keeping the committed surface and its dirty state. This avoids both scratch
+preparation and a later unnecessary conversion. A nonempty state-only callback
+still publishes and marks pixels dirty. Immediate setters also retain their
+existing dirty behavior.
+
+Windows scratch is newly allocated for callbacks that reach a drawing target
+operation and released or transferred at their end. It is not a cache.
+Linux `CairoLayer::begin_drawing`
+already retains one scratch surface and copies back on publication; its code
+and locking are unchanged. Reusing Windows scratch would require a distinct
+ownership change, validation after failure and dimension changes, and a memory
+policy. That remains an opportunity for separate work.
+
+### Conversion, stride and precision
+
+`dirty_` becomes false only after the complete straight buffer has been filled.
+Repeated `frame()` calls reuse it. Publication and immediate writes invalidate
+it. `straight_.resize()` reuses capacity when possible; a failed growth leaves
+the drawing dirty so a later call can retry. Shrinking retains capacity.
+
+Each source row starts at Cairo's actual stride; each output row is `width * 4`
+bytes. For valid premultiplied channels `c` and alpha `a`, the unchanged integer
+conversion is:
+
+| Alpha | Straight output |
+| --- | --- |
+| 0 | All channels zero, including hidden RGB |
+| 255 | Original packed pixel |
+| 1 through 254 | Each color channel is `(c * 255 + a / 2) / a`, integer division |
+
+`rgba("straight")` copies these pixels into a new owned Uint8Array with explicit
+RGBA channel packing. `rgba("premultiplied")` re-associates that buffer with the
+existing rounded integer formula; it is not a direct exposure of Cairo memory.
+Retained snapshot arrays therefore survive later draws and size changes.
+
+At 1920 × 1200, one tight four-channel store contains 9,216,000 bytes. A
+clear-first callback still allocates its Cairo target, executes the original
+raster operations and converts the full published surface when consumed.
+During a callback the old surface, scratch and any existing straight buffer
+can coexist. At the 4096 × 4096 layer limit three tightly sized stores total
+192 MiB. Retained vector capacity can exceed logical size: the audited
+libstdc++ growth policy can reserve twice the previous element count. Two
+64 MiB Cairo targets plus retained straight capacity can therefore approach
+256 MiB per layer, before contexts, paths, groups, allocator overhead and
+caller-owned snapshots. This implementation-specific payload bound is not
+a process memory cap. All show layers remain rooted until the show ends.
+Conversion diagnostics count processed output bytes and growth attempts;
+they do not report the vector's allocated capacity in bytes.
+
+The audited x86-64 musl Release conversion loop retains variable integer
+division and scalar alpha branches. No SIMD, threading, partial redraw, alpha
+fast-path approximation or compiler-target change was added. This observation
+does not identify the instructions used inside Cairo or its raster libraries.
+
+### Reproduce the portable controls
+
+With an existing configured Linux static build and local SDK, run:
+
+```sh
+cmake --build BUILD --target windows-drawing-driver windows-drawing-conversion-driver
+ctest --test-dir BUILD --no-tests=error --output-on-failure \
+  -R '^windows-drawing-(atomic|work|cues|conversion-(alpha|padded|dirty|allocation|reload))$'
+```
+
+The driver compiles the actual Windows show and drawing sources against the
+Linux SDK. It preserves wide-argument dispatch but stubs Windows DLL/generator
+discovery. It does not validate Win32, Windows ABI, installed delivery or a
+physical display. Its linked Linux registry needs an explicitly labeled
+registration-only adapter for `builtin:` IDs; keep that separate from the
+Linux source-alpha adapter and from an unmodified native Windows show.
+
+The converter controls check alpha 0, 1, 127, 254 and 255 against an independent
+rounding calculation, poisoned row padding, dirty reuse, allocation failure,
+grow/shrink replacement and owned snapshots. SVG reload/close is checked only
+with `FREEJ_WITH_LUNASVG=ON`; the OFF build reports SVG coverage as disabled.
+The JS controls
+compare overlapping radial glows, linear gradients and retained canvas history
+with immediate drawing and retain individual case evidence in the build tree.
+
+Optional test-driver counters use separate files:
+
+| Evidence | Coverage |
+| --- | --- |
+| `FREEJ_DRAWING_COUNTS` | Real fixture image-surface creation attempts, failed creation and surface-source paint copies |
+| `FREEJ_DRAWING_WORK` | Successful fixture surface payloads, retirement and peak live payload; Cairo paint/fill/stroke/paint-with-alpha calls; gradient construction calls |
+| `--frame-stats=NEW_FILE` | Existing bounded dirty-conversion spans, processed output bytes and straight-buffer growth attempts |
+| `FREEJ_DRAWING_CUES` and `FREEJ_DRAWING_CUE_DIRECTORY` | Selected native RGBA compositions at the real writer input, before preview scaling; the directory must already exist |
+
+Fixture size defaults to 13 × 11; the test driver accepts
+`FREEJ_DRAWING_WIDTH`/`FREEJ_DRAWING_HEIGHT` for a separately identified control.
+Tracking is test-only. It excludes other-sized surfaces and internal Cairo,
+allocator and GPU work. Gradient factories are counted across the test process.
+Primitive calls are not covered-pixel counts. Raster stages also contain path
+and state work. Bounded frame diagnostics must report overflow; truncated
+spans cannot establish complete-show conversion totals.
+
+Preview sheets scale their tiles; equality there does not establish native
+pixel parity. The cue-capture control verifies two full 400 × 300 RGBA frames
+independently of its scaled preview tiles. For a full-quality comparison use
+the same inputs and cue indices for an eager-copy control and the changed
+Windows drawing path, retain native writer-input RGBA cues or decode a lossless
+export, and compare every native byte. Keep preview/contact sheets as visual
+navigation and the Linux control independent. A saved copy or allocation is an
+operation-count result; it establishes no frame-rate, completion-time or
+acceleration benefit.

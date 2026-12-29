@@ -54,10 +54,18 @@ CairoSurface Drawing::copy() const {
   return copy;
 }
 
+CairoSurface Drawing::prepare(bool clear_first) const {
+  if (!clear_first) return copy();
+  return create_surface(cairo_image_surface_get_width(published_.get()),
+                        cairo_image_surface_get_height(published_.get()));
+}
+
 void Drawing::publish(CairoSurface surface) {
   painter_.reset();
-  published_ = std::move(surface);
-  dirty_ = true;
+  if (surface) {
+    published_ = std::move(surface);
+    dirty_ = true;
+  }
 }
 
 VectorPainter &Drawing::paint() {

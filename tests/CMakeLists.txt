@@ -1378,6 +1378,71 @@ if(FREEJ_WITH_CAIRO)
     add_test(NAME freej-script-vector-atomic COMMAND freej-script-test vector-atomic)
     set_tests_properties(freej-script-vector-path freej-script-vector-atomic
         PROPERTIES TIMEOUT 20 ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FREEJ_STRICT_STATIC)
+        # Exercise the real Windows JS host with the native SDK/ABI. This does
+        # not validate Win32, native Windows delivery or display performance.
+        set(windows_drawing_sources windows/main.cpp windows/playback.cpp windows/artwork.cpp
+            windows/drawing_js.cpp windows/show_export.cpp preview_sheet.cpp vector_painter.cpp
+            geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp layer_js.cpp filter_js.cpp
+            script_values.cpp show_contract.cpp image_analysis.cpp image_analysis_js.cpp static_loader.cpp)
+        list(TRANSFORM windows_drawing_sources PREPEND "${PROJECT_SOURCE_DIR}/src/")
+        # Match the standalone Windows-lite support graph. Keep the portable
+        # registry on Linux; the driver supplies the unavailable DLL methods.
+        set(windows_drawing_filter_sources plugger.cpp frei0r.cpp filter.cpp filter_instance.cpp
+            parameter.cpp linklist.cpp logging.cpp engine/filter_chain.cpp)
+        list(TRANSFORM windows_drawing_filter_sources PREPEND "${PROJECT_SOURCE_DIR}/src/")
+        add_library(windows-drawing-filters OBJECT ${windows_drawing_filter_sources})
+        target_include_directories(windows-drawing-filters PRIVATE "${PROJECT_BINARY_DIR}"
+            "${PROJECT_SOURCE_DIR}/src/include")
+        target_include_directories(windows-drawing-filters BEFORE PRIVATE "${FREEJ_FREI0R_INCLUDE}")
+        target_link_libraries(windows-drawing-filters PRIVATE freej_dependencies freej_mozjs)
+        add_executable(windows-drawing-driver windows/drawing-driver.cpp ${windows_drawing_sources})
+        if(FREEJ_WITH_LUNASVG)
+            target_sources(windows-drawing-driver PRIVATE "${PROJECT_SOURCE_DIR}/src/lunasvg_layer_js.cpp")
+            target_link_libraries(windows-drawing-driver PRIVATE freej_svg_document)
+        endif()
+        target_include_directories(windows-drawing-driver PRIVATE "${PROJECT_SOURCE_DIR}/src"
+            "${PROJECT_SOURCE_DIR}/src/media" "${PROJECT_SOURCE_DIR}/src/include"
+            "${PROJECT_BINARY_DIR}")
+        target_include_directories(windows-drawing-driver BEFORE PRIVATE "${FREEJ_FREI0R_INCLUDE}")
+        target_compile_definitions(windows-drawing-driver PRIVATE HAVE_WINDOWS=1
+            FREEJ_WINDOWS_SHOW_HOST FREEJ_PLAYBACK_TESTING)
+        target_link_libraries(windows-drawing-driver PRIVATE windows-drawing-filters
+            freej_movie_decoder freej_mixer freej_dependencies
+            "$<LINK_GROUP:RESCAN,freej_mozjs,${FREEJ_MOZJS_SUPPORT},${FREEJ_STATIC_ARCHIVES},${freej_static_link_tail}>")
+        target_link_options(windows-drawing-driver PRIVATE -static -pthread "LINKER:--wrap=dlopen"
+            ${FREI0R_BUNDLE_STATIC_LDFLAGS_OTHER})
+        if(NOT FREEJ_MOZJS_STAGE)
+            target_link_options(windows-drawing-driver PRIVATE "LINKER:--wrap=dlmopen")
+        endif()
+        target_link_options(windows-drawing-driver PRIVATE "LINKER:--wrap=cairo_image_surface_create"
+            "LINKER:--wrap=cairo_paint" "LINKER:--wrap=cairo_fill" "LINKER:--wrap=cairo_stroke"
+            "LINKER:--wrap=cairo_paint_with_alpha" "LINKER:--wrap=cairo_pattern_create_linear"
+            "LINKER:--wrap=cairo_pattern_create_radial"
+            "LINKER:--wrap=_ZN13freej_windows10ShowWriter5writeER11SDL_Surfacei")
+        add_test(NAME windows-drawing-atomic COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/windows/drawing.py" "$<TARGET_FILE:windows-drawing-driver>"
+            "${CMAKE_CURRENT_BINARY_DIR}/windows-drawing-atomic")
+        set_tests_properties(windows-drawing-atomic PROPERTIES TIMEOUT 90)
+        add_test(NAME windows-drawing-work COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/windows/drawing-work.py" "$<TARGET_FILE:windows-drawing-driver>"
+            "${CMAKE_CURRENT_BINARY_DIR}/windows-drawing-work")
+        set_tests_properties(windows-drawing-work PROPERTIES TIMEOUT 60)
+        add_test(NAME windows-drawing-cues COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/windows/drawing-cues.py" "$<TARGET_FILE:windows-drawing-driver>"
+            "${CMAKE_CURRENT_BINARY_DIR}/windows-drawing-cues")
+        set_tests_properties(windows-drawing-cues PROPERTIES TIMEOUT 30)
+        add_executable(windows-drawing-conversion-driver windows/drawing-conversion.cpp
+            "${PROJECT_SOURCE_DIR}/src/windows/artwork.cpp")
+        target_include_directories(windows-drawing-conversion-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        freej_link_static_profile(windows-drawing-conversion-driver)
+        target_link_options(windows-drawing-conversion-driver PRIVATE "LINKER:--wrap=_Znwm")
+        foreach(conversion_case IN ITEMS alpha padded dirty allocation reload)
+            add_test(NAME windows-drawing-conversion-${conversion_case}
+                COMMAND windows-drawing-conversion-driver ${conversion_case})
+            set_tests_properties(windows-drawing-conversion-${conversion_case} PROPERTIES TIMEOUT 20)
+        endforeach()
+    endif()
     if(FREEJ_STRICT_STATIC)
         add_test(NAME freej-script-liquid-emblem COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/show-replay/test-liquid-emblem.py"
