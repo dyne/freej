@@ -1,5 +1,6 @@
 #include "playback.h"
 #include "../engine/frame_diagnostics.h"
+#include "../engine/vector_diagnostics.h"
 #include "movie_decoder.h"
 #include "mixer.h"
 #include "mix.h"
@@ -668,7 +669,8 @@ ShowLayer *ShowHost::create(Artwork kind, int width, int height, const std::stri
     } else {
       layer->drawing = std::make_unique<Drawing>(width, height);
       if (kind == Artwork::geometry)
-        layer->drawing->paint().apply({VectorOp::color, {double(0xffffffffu)}, 1});
+        freej_engine::observation::apply_vector_command(layer->drawing->paint(),
+                                                       {VectorOp::color, {double(0xffffffffu)}, 1});
     }
     result = state_->own(std::move(layer));
   });

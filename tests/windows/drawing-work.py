@@ -59,6 +59,12 @@ for(var i=0;i<3;i++) {
         lines=p.stdout.splitlines();assert len(lines)==4 and lines[-1]==('PASS '+name).encode()
         result['snapshot_sha256']=[hashlib.sha256(x).hexdigest() for x in lines[:3]]
         records=[json.loads(line) for line in (here/'stats.jsonl').read_text().splitlines()]
+        # Both immediate and atomic drawing must time each native command once.
+        # Each gradient has a begin, three stops and a use. Each layer also
+        # issues one initial clear before the six draws.
+        commands=[r['stage'] for r in records if r['type']=='span']
+        expected=(30,14) if name=='linear-gradient' else (60,56)
+        assert (commands.count('gradient'),commands.count('raster'))==expected,name
         spans=[r for r in records if r['type']=='span' and r['stage']=='conversion']
         result['conversion']=dict(calls=len(spans),bytes=sum(r['counts']['bytes'] or 0 for r in spans),
             allocations=sum(r['counts']['allocations'] or 0 for r in spans))

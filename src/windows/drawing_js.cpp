@@ -1,5 +1,6 @@
 #include "artwork.h"
 #include "../engine/frame_diagnostics.h"
+#include "../engine/vector_diagnostics.h"
 #include "show_host.h"
 #include "geo_path_js.h"
 #include "rgba_pixels.h"
@@ -154,7 +155,9 @@ bool vector_operation(JSContext *cx, unsigned argc, JS::Value *vp) {
       }
       // Vector clear resets clipping and uses SOURCE/CLEAR for the whole target,
       // even with translucent ink. All other first operations retain the copy.
-      return target.apply([&](auto &painter) { return painter.apply(command); }, Op == VectorOp::clear);
+      return target.apply([&](auto &painter) {
+        return freej_engine::observation::apply_vector_command(painter, command);
+      }, Op == VectorOp::clear);
     };
     if (!apply()) {
       if (target.scope) target.scope->failed = true;
@@ -217,7 +220,7 @@ bool geometry_operation(JSContext *cx, unsigned argc, JS::Value *vp) {
     if (!target.apply([&](VectorPainter &painter) {
       auto *cr = painter.context();
       cairo_save(cr);
-      if (ink) painter.apply({VectorOp::color, {double(*ink)}, 1});
+      if (ink) freej_engine::observation::apply_vector_command(painter, {VectorOp::color, {double(*ink)}, 1});
       cairo_new_path(cr);
       cairo_set_line_width(cr, 1);
       if constexpr (Kind == Shape::box || Kind == Shape::fill_box || Kind == Shape::pixel) {

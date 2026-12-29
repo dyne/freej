@@ -16,7 +16,7 @@ ENTRIES=[('src/script_thread.cpp','void request(', 'Linux queue wait/work and re
   ('src/filter_instance.cpp','uint32_t *FilterInstance::process_frames_at(', 'Shared Windows frame-filter entry point; not the Linux layer route'),
   ('src/engine/filter_chain.cpp','freej_mixer::Frame FilterChain::process(', 'Shared Windows filter layout/packing boundary'),
   ('src/cairo_layer.cpp','void *CairoLayer::feed()', 'Linux snapshot and straight-alpha conversion payload'),
-  ('src/vector_painter.cpp','bool VectorPainter::apply(', 'Per-command raster/gradient scopes, not a path count'),
+  ('src/vector_painter.cpp','bool VectorPainter::apply(', 'Cairo command timed by the native raster/gradient scope, not a path count'),
   ('src/editor/render.cpp','observation::Phase writing(', 'One writer payload per indexed output'),
   ('src/windows/playback.cpp','void ShowHost::run(', 'Historical Windows live-step source; model applicability checked separately'),
   ('src/windows/drawing_js.cpp','bool draw(', 'Historical Windows scratch-preparation entry; source only'),
