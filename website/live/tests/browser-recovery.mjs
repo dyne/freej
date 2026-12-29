@@ -17,7 +17,11 @@ export async function exerciseRecovery(playerURL, install) {
       const mark = frame.vector(g => {
         g.color(0x65ef807f); g.fillRect(step % 8, 2, 3, 5);
       });
-      return frame.over(frame.over(history, mark, 0.499999999), mark, 0.75);
+      const bright = frame.color("native:brightness", history, { amount: 0.125 });
+      const keyed = frame.color("native:chroma-key", mark, {
+        key: [0.35, 0.85, 0.45], threshold: 0.05, softness: 0.1
+      });
+      return frame.over(frame.over(bright, keyed, 0.499999999), keyed, 0.75);
     }
   `
   const context = new OffscreenCanvas(8, 8).getContext('2d')
@@ -372,7 +376,8 @@ export async function showRecoveredPlayer(playerURL, install) {
     function scene(frame) {
       const base = frame.vector(g => g.clear(++frameIndex === 1 ? 0x112233ff : 0x2a8862ff));
       const ink = frame.vector(g => { g.color(0xffb451ff); g.fillRect(2, 2, 4, 4); });
-      return frame.over(frame.over(base, ink, 0.5), ink, 0.5);
+      const bright = frame.color("native:brightness", base, { amount: 16 / 255 });
+      return frame.over(frame.over(bright, ink, 0.5), ink, 0.5);
     }
   ` }, { renderer: 'webgl2', frameStatsLimit: 2, onError: failed.reject, onFrame() {
     frames++

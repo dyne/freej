@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreeJ color and chroma key</title>
+<style>
+  body { max-width: 46rem; margin: 1rem auto; padding: 0 1rem; font-family: system-ui, sans-serif; }
+  canvas { display: block; width: min(100%, 34rem); height: auto; background: #192940; }
+  button { font: inherit; margin: 0.2rem 0.2rem 0.2rem 0; }
+</style>
+<h1>Color and chroma key</h1>
+<canvas id="output" width="320" height="192" aria-label="Color-graded circles with a green screen key"></canvas>
+<p>
+  <button id="play" type="button">Play / resume</button>
+  <button id="pause" type="button">Pause</button>
+  <button id="stop" type="button">Stop</button>
+  <button id="key" type="button">Toggle green screen key</button>
+</p>
+<p><output id="status">Ready</output></p>
+<script id="scene" type="application/freej+javascript" src="./color.js"></script>
+<script type="module">
+  import { createFreejPlayer } from '../player.mjs'
+
+  const get = id => document.getElementById(id)
+  const status = get('status')
+  const player = createFreejPlayer(get('output'), get('scene'), {
+    pointer: true,
+    renderer: new URLSearchParams(location.search).get('renderer') === 'webgl2' ? 'webgl2' : 'cpu',
+    onFrame() { status.value = 'Playing' },
+    onError(error) { status.value = error.message }
+  })
+  get('play').onclick = () => { status.value = 'Loading'; player.play() }
+  get('pause').onclick = () => { player.pause(); status.value = 'Paused' }
+  get('stop').onclick = () => { player.stop(); status.value = 'Stopped' }
+  get('key').onclick = () => player.sendPointer({ type: 'click', x: 160, y: 96 })
+  window.addEventListener('pagehide', () => player.stop(), { once: true })
+</script>
+</html>

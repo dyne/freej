@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -38,7 +39,7 @@ namespace {
 constexpr uint32_t max_nodes = 16;
 constexpr uint32_t max_source_bytes = 2 * 1024 * 1024;
 // Private little-endian bridge. See website/live/frame-graph.mjs for the reader.
-constexpr uint32_t graph_version = 2;
+constexpr uint32_t graph_version = 3, graph_color = 8;
 constexpr uint32_t graph_header_words = 5, graph_node_words = 9;
 const JSClass global_class = {"FreeJScene", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps};
 
@@ -52,6 +53,7 @@ struct Layer {
   double opacity = 1;
   freej_ops::LinearBlend blend = freej_ops::LinearBlend::none;
   Clip clip;
+  std::optional<std::array<int, 8>> color;
   bool materialized = false;
 };
 
@@ -151,20 +153,25 @@ struct Scene {
   const std::vector<uint32_t> &materialize(uint32_t id) {
     auto &layer = layers[id - 1];
     if (!layer.materialized) {
-      const auto &background = materialize(layer.background);
       const auto &foreground = materialize(layer.foreground);
       layer.pixels.resize(size);
-      std::copy(background.begin(), background.end(), layer.pixels.begin());
-      if (layer.blend == freej_ops::LinearBlend::none) {
-        for (uint32_t i = 0; i < size; ++i)
-          freej_pixels::straight_over(layer.pixels[i], freej_ops::opacity_alpha(foreground[i], layer.opacity));
+      if (layer.color) {
+        std::transform(foreground.begin(), foreground.end(), layer.pixels.begin(),
+                       [&](uint32_t word) { return freej_ops::color_pixel(word, *layer.color); });
       } else {
-        for (uint32_t y = layer.clip.top; y < layer.clip.bottom; ++y)
-          for (uint32_t x = layer.clip.left; x < layer.clip.right; ++x) {
-            const auto i = y * width + x;
-            layer.pixels[i] = freej_ops::linear_blend(layer.blend, foreground[i], background[i],
-                                                      uint8_t(layer.opacity));
-          }
+        const auto &background = materialize(layer.background);
+        std::copy(background.begin(), background.end(), layer.pixels.begin());
+        if (layer.blend == freej_ops::LinearBlend::none) {
+          for (uint32_t i = 0; i < size; ++i)
+            freej_pixels::straight_over(layer.pixels[i], freej_ops::opacity_alpha(foreground[i], layer.opacity));
+        } else {
+          for (uint32_t y = layer.clip.top; y < layer.clip.bottom; ++y)
+            for (uint32_t x = layer.clip.left; x < layer.clip.right; ++x) {
+              const auto i = y * width + x;
+              layer.pixels[i] = freej_ops::linear_blend(layer.blend, foreground[i], background[i],
+                                                        uint8_t(layer.opacity));
+            }
+        }
       }
       layer.materialized = true;
     }
@@ -179,8 +186,10 @@ struct Scene {
     uint32_t reachable = 1u << (rendered - 1);
     for (uint32_t id = rendered; id > 0; --id) {
       const auto &layer = layers[id - 1];
-      if ((reachable & (1u << (id - 1))) && !layer.materialized)
-        reachable |= (1u << (layer.background - 1)) | (1u << (layer.foreground - 1));
+      if ((reachable & (1u << (id - 1))) && !layer.materialized) {
+        reachable |= 1u << (layer.foreground - 1);
+        if (!layer.color) reachable |= 1u << (layer.background - 1);
+      }
     }
 
     std::array<uint32_t, max_nodes> order;
@@ -190,7 +199,7 @@ struct Scene {
       if (!(reachable & (1u << index))) continue;
       order[count++] = index;
       const auto &layer = layers[index];
-      if (!layer.materialized && layer.blend == freej_ops::LinearBlend::none)
+      if (!layer.materialized && !layer.color && layer.blend == freej_ops::LinearBlend::none)
         for (uint32_t a = 0; a < 256; ++a)
           alpha[index][a] = freej_ops::opacity_alpha(a << 24, layer.opacity);
     }
@@ -206,8 +215,12 @@ struct Scene {
             value[index] = layer.pixels[pixel];
             continue;
           }
-          auto background = value[layer.background - 1];
           const auto foreground = value[layer.foreground - 1];
+          if (layer.color) {
+            value[index] = freej_ops::color_pixel(foreground, *layer.color);
+            continue;
+          }
+          auto background = value[layer.background - 1];
           if (layer.blend == freej_ops::LinearBlend::none) {
             const auto adjusted = (foreground & 0x00ffffff) | alpha[index][foreground >> 24];
             freej_pixels::straight_over(background, adjusted);
@@ -241,6 +254,7 @@ struct Scene {
     if (nodes == max_nodes) return nullptr;
     auto &layer = layers[nodes++];
     layer.background = layer.foreground = 0;
+    layer.color.reset();
     layer.materialized = true;
     layer.pixels.resize(size);
     return &layer.pixels;
@@ -255,6 +269,18 @@ struct Scene {
     layer.opacity = opacity;
     layer.blend = blend;
     layer.clip = clip;
+    layer.color.reset();
+    layer.materialized = false;
+    if (!recording) materialize(nodes);
+    return true;
+  }
+
+  bool grade(uint32_t source, const std::array<int, 8> &uniform) {
+    if (nodes == max_nodes) return false;
+    auto &layer = layers[nodes++];
+    layer.background = 0;
+    layer.foreground = source;
+    layer.color = uniform;
     layer.materialized = false;
     if (!recording) materialize(nodes);
     return true;
@@ -270,7 +296,11 @@ struct Scene {
       const auto &layer = layers[i];
       auto *record = descriptor.data() + graph_header_words + i * graph_node_words;
       std::fill_n(record, graph_node_words, 0u);
-      if (!layer.materialized) {
+      if (!layer.materialized && layer.color) {
+        record[0] = graph_color;
+        record[1] = layer.foreground;
+        std::copy_n(layer.color->begin(), 7, record + 2);
+      } else if (!layer.materialized) {
         record[1] = layer.background;
         record[2] = layer.foreground;
         if (layer.blend == freej_ops::LinearBlend::none) {
@@ -583,6 +613,63 @@ bool blend_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   return true;
 }
 
+bool color_parameters(JSContext *cx, freej_ops::Operation operation, JS::HandleValue input,
+                      std::array<int, 8> &uniform) {
+  using freej_ops::Operation;
+  const bool chroma_key = operation == Operation::chroma_key;
+  double amount = operation == Operation::contrast || operation == Operation::saturation ? 1 : 0;
+  double threshold = 0, softness = 0;
+  std::array<double, 3> key{0, 1, 0};
+  JS::RootedObject entries(cx);
+  uint32_t size;
+  if (!list(cx, input, &entries, size) || size > (chroma_key ? 3u : 1u)) return false;
+  for (uint32_t i = 0; i < size; ++i) {
+    JS::RootedObject pair(cx);
+    JS::RootedValue row(cx), label(cx), value(cx);
+    uint32_t count;
+    if (!JS_GetElement(cx, entries, i, &row) || !list(cx, row, &pair, count) || count != 2 ||
+        !JS_GetElement(cx, pair, 0, &label) || !label.isString() ||
+        !JS_GetElement(cx, pair, 1, &value))
+      return false;
+    const auto name = string(cx, label);
+    if (name.size() != JS_GetStringLength(label.toString())) return false;
+    if (chroma_key && name == "key") {
+      JS::RootedObject channels(cx);
+      if (!list(cx, value, &channels, count) || count != key.size()) return false;
+      for (uint32_t c = 0; c < key.size(); ++c)
+        if (!JS_GetElement(cx, channels, c, &value) || !unit(value, key[c])) return false;
+    } else {
+      if (!value.isNumber()) return false;
+      if (!chroma_key && name == "amount") amount = value.toNumber();
+      else if (chroma_key && name == "threshold") threshold = value.toNumber();
+      else if (chroma_key && name == "softness") softness = value.toNumber();
+      else return false;
+    }
+  }
+  return freej_ops::color_controls(operation, amount, key, threshold, softness, uniform);
+}
+
+bool color_node(JSContext *cx, unsigned argc, JS::Value *vp) {
+  using freej_ops::Operation;
+  const auto args = JS::CallArgsFromVp(argc, vp);
+  if (!scene->active || argc != 3)
+    return scene->fail("color needs a native operation, input layer and controls");
+  const auto name = string(cx, args[0]);
+  const auto operation = freej_ops::native_operation(name);
+  if (operation < Operation::brightness || operation > Operation::chroma_key ||
+      name.size() != JS_GetStringLength(args[0].toString()))
+    return scene->fail("unsupported native color operation");
+  const auto source = scene->layer_id(args[1]);
+  if (!source) return scene->fail("invalid color layer");
+  std::array<int, 8> uniform;
+  if (!color_parameters(cx, operation, args[2], uniform))
+    return scene->fail("invalid native color controls");
+  if (!scene->grade(source, uniform))
+    return scene->fail("too many layers and effects in a frame");
+  args.rval().setInt32(scene->nodes);
+  return true;
+}
+
 void json_string(std::string &out, const char *text) {
   out += '"';
   for (const auto *p = reinterpret_cast<const unsigned char *>(text ? text : ""); *p; ++p) {
@@ -627,6 +714,7 @@ extern "C" int freej_init(uint32_t width, uint32_t height) {
          JS_DefineFunction(cx, scene->global, "__freejEffect", effect_node, 4, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejOver", over_node, 3, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejBlend", blend_node, 5, 0) &&
+         JS_DefineFunction(cx, scene->global, "__freejColor", color_node, 3, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgCreate", svg_create, 1, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgAccess", svg_access, 3, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgNode", svg_node, 1, 0);

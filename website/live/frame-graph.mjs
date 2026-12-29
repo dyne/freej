@@ -1,12 +1,14 @@
-// Private WASI frame descriptor, version 2. All words are little-endian u32.
+// Private WASI frame descriptor, version 3. Words are little-endian u32
+// except over opacity (f64) and color amount (i32).
 // Header: version, node count, width, height, output ID (IDs start at 1).
 // Source: 0, offset, length, then zeros (top-down straight BGRA8).
 // Over:   1, background ID, foreground ID, little-endian float64 opacity, then zeros.
 // Blend:  3/4/6/7, destination ID, source ID, byte opacity, 0, left, top, right, bottom.
+// Color:  8, source ID, mode, amount, threshold, softness, key R, key G, key B.
 // Sources are immutable until the next evaluation. Input IDs precede uses.
 export const frameGraph = new WeakMap()
 
-const version = 2
+const version = 3
 const headerBytes = 20
 const nodeBytes = 36
 const maxNodes = 16
@@ -33,29 +35,40 @@ export function readFrameGraph(buffer, offset, width, height) {
     const kind = word(node, 0)
     const first = word(node, 1)
     const second = word(node, 2)
-    const clip = [5, 6, 7, 8].map(index => word(node, index))
+    const tail = [5, 6, 7, 8].map(index => word(node, index))
     if (kind === 0) {
-      if (second !== width * height * 4 || !inRange(first, second) || word(node, 3) || word(node, 4) || clip.some(Boolean) ||
+      if (second !== width * height * 4 || !inRange(first, second) || word(node, 3) || word(node, 4) || tail.some(Boolean) ||
           ranges.some(([start, end]) => first < end && start < first + second))
         throw invalid()
       ranges.push([first, first + second])
       nodes.push(Object.freeze({ kind: 'source', offset: first, length: second }))
+    } else if (kind === 8) {
+      const mode = second
+      const amount = node.getInt32(12, true)
+      const threshold = word(node, 4)
+      const [softness, red, green, blue] = tail
+      if (first < 1 || first >= id || mode > 3 || threshold > 255 || tail.some(value => value > 255) ||
+          amount < (mode === 0 ? -255 : 0) || amount > (mode === 0 ? 255 : 512) ||
+          (mode === 3 ? amount !== 0 : threshold || softness || red || green !== 255 || blue))
+        throw invalid()
+      nodes.push(Object.freeze({ kind: 'color', source: first,
+        controls: Object.freeze([mode, amount, threshold, softness, red, green, blue]) }))
     } else {
       if (first < 1 || first >= id || second < 1 || second >= id)
         throw invalid()
       if (kind === 1) {
         const opacity = node.getFloat64(12, true)
-        if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1 || clip.some(Boolean))
+        if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1 || tail.some(Boolean))
           throw invalid()
         nodes.push(Object.freeze({ kind: 'over', background: first, foreground: second, opacity }))
       } else {
         const opacity = word(node, 3)
-        const [left, top, right, bottom] = clip
+        const [left, top, right, bottom] = tail
         if (![3, 4, 6, 7].includes(kind) || opacity > 255 || word(node, 4) ||
             left > right || top > bottom || right > width || bottom > height)
           throw invalid()
         nodes.push(Object.freeze({ kind: 'blend', background: first, foreground: second,
-          mode: kind, opacity, clip: Object.freeze(clip) }))
+          mode: kind, opacity, clip: Object.freeze(tail) }))
       }
     }
   }
