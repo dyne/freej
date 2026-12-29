@@ -112,11 +112,38 @@ window.addEventListener("pagehide", () => player.stop(), {once: true});
 | `pause()` | Freezes the displayed frame and scene clock. Keeps the worker and scene state for resume. |
 | `stop()` | Releases the worker and resets playback. The last displayed frame stays on the canvas. |
 | `fps` | Target frame rate from 1 to 60. Defaults to 25. |
+| `renderer` | `cpu` (default), `webgl2`, or `auto`. Independent of playback rate and output. |
+| `rendererStatus()` | Snapshot of the requested renderer, selection state, selected renderer, and any diagnostic code and message. |
 | `duration` | A positive duration in seconds. Omit it for continuous playback. |
 | `loop`, `setLoop(enabled)` | Loop across the duration, or let playback end there. Defaults to false. Looping requires a duration. The clock wraps to the start, and scene variables and effect state carry over. |
 | `onFrame(seconds)` | Called after each frame is painted, with the time passed to the scene. |
 | `onEnded()` | Called when a timed scene finishes with looping disabled. |
 | `onError(error)` | Called when scene loading or rendering fails. Defaults to `console.error`. |
+
+WebGL 2 uses a private canvas in the worker to draw the CPU-rendered frame.
+It presents to the caller's existing 2D context, or opens one after selection.
+Scene evaluation and effects still run on the CPU. Try
+`examples/?renderer=webgl2` or `examples/?renderer=auto`.
+
+A forced `webgl2` request reports a failed probe via `onError` without playing
+a CPU frame. `auto` chooses CPU when the probe fails or the renderer is
+unqualified. A successful draw alone does not qualify a renderer, so `auto`
+currently selects CPU. Both CPU and WebGL 2 playback require the module worker.
+Stopping and playing again repeats the selection with the same renderer option.
+
+Give the player the full canvas drawing area when using WebGL 2 presentation.
+A supplied 2D context may already be bound. The player restores its drawing
+properties after each frame, and the canvas clip needs to cover the full frame.
+Scale the canvas with CSS to change its on-page size while keeping the scene's
+logical resolution. The optional frame counters record the CPU texture upload,
+worker bitmap transfer and logical canvas presentation. Bitmap transfer byte
+counts remain unknown because the browser manages its internal copies.
+
+The packaged `deployment.json` records SHA-256 fingerprints of the delivered
+files. Packaged examples and the VitePress demo use the current fingerprint in
+asset URLs. A changed WASI binary changes the worker and player URLs as well.
+Serve these URLs with the query string included in the cache key. The files
+also retain their stable names for existing embedders and Node.
 
 ## Send mouse and touch input
 
@@ -274,6 +301,15 @@ display and encoder internals are outside this accounting. An in-flight worker
 request terminated before delivering a message is cancelled, with no received
 transfer or presentation attributed to it.
 
-The CPU routes record zero GPU draw passes, uploads, downloads, texture bytes
-and renderer fallbacks. Scene seconds identify render input. The counts
-contain no timing or GPU performance measurements.
+The WebGL presenter counts logical RGBA8 scene texture storage once per
+successful allocation. Reusing the texture charges only each frame's upload.
+Totals sum allocations across worker sessions, including restart. They exclude
+the private 2 × 2 probe, other browser resources and unknown browser copies.
+The texture count describes allocated storage, rather than currently resident
+memory or transferred bytes.
+
+Automatic selection counts one fallback if a failed probe selects CPU. A
+successful but unqualified probe and a direct CPU request each count zero
+fallbacks. A worker's setup counts enter the totals as soon as reported and
+appear on its first requested frame if there is one. Scene seconds identify
+render input. The counts contain no timing or GPU performance measurements.

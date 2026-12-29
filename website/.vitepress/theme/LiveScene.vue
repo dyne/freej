@@ -9,6 +9,11 @@ const status = ref('')
 let player
 let attempt = 0
 
+function asset(name) {
+  const hash = FREEJ_LIVE_ASSETS[name]
+  return withBase('/freej-live/' + name) + (hash ? '?v=' + hash : '')
+}
+
 const inline = `
 function scene(frame, time) {
   const shape = frame.vector(g => {
@@ -35,10 +40,10 @@ async function toggle() {
   busy.value = true
   status.value = 'Loading FreeJ'
   try {
-    const { playFreej } = await import(/* @vite-ignore */ withBase('/freej-live/player.mjs'))
+    const { playFreej } = await import(/* @vite-ignore */ asset('player.mjs'))
     if (id !== attempt) return
     const script = source.value === 'emblem'
-      ? { url: withBase('/freej-live/examples/liquid-emblem.js') }
+      ? { url: asset('examples/liquid-emblem.js') }
       : { text: inline }
     player = playFreej(canvas.value, script, {
       onFrame() { if (status.value !== 'Playing') status.value = 'Playing' },

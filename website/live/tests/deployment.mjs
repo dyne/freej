@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+import { sha256 } from './cpu-reference.mjs'
+
+const root = resolve(process.argv[2])
+const load = directory => readFile(join(directory, 'deployment.json'), 'utf8').then(JSON.parse)
+
+async function verify(directory) {
+  const manifest = await load(directory)
+  assert.equal(manifest.version, 1)
+  const { assets } = manifest
+  assert.ok(Object.keys(assets).length >= 15)
+  for (const [file, hash] of Object.entries(assets)) {
+    assert.equal(sha256(await readFile(join(directory, file))), hash, file)
+  }
+  for (const [owner, relative, target] of [
+    ['player.mjs', './worker.mjs', 'worker.mjs'],
+    ['worker.mjs', './freej-web.wasm', 'freej-web.wasm'],
+    ['examples/player-example.mjs', '../player.mjs', 'player.mjs'],
+    ['examples/controls.html', '../player.mjs', 'player.mjs'],
+    ['examples/svg.html', '../player.mjs', 'player.mjs'],
+    ['examples/index.html', './player-example.mjs', 'examples/player-example.mjs'],
+    ['examples/index.html', './scene.js', 'examples/scene.js'],
+    ['examples/svg.html', './retained-svg.js', 'examples/retained-svg.js']
+  ]) {
+    assert.ok(assets[target], target)
+    const text = await readFile(join(directory, owner), 'utf8')
+    assert.ok(text.includes(relative + '?v=' + assets[target]), owner + ' references ' + target)
+  }
+  return assets
+}
+
+test('deployed package hashes match its files and entry points', () => verify(root))
+
+test('changed Wasm bytes invalidate the worker, player and packaged example URLs', async () => {
+  const original = await load(root)
+  const temp = await mkdtemp(join(tmpdir(), 'freej-package-fingerprint-'))
+  const wasm = join(temp, 'changed.wasm')
+  const pkg = join(temp, 'package')
+  // Append a valid custom section with one byte of name and no payload.
+  const bytes = await readFile(join(root, 'freej-web.wasm'))
+  await writeFile(wasm, Buffer.concat([bytes, Buffer.from([0, 2, 1, 120])]))
+  try {
+    execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning',
+      fileURLToPath(new URL('../package.mjs', import.meta.url)), wasm, pkg])
+    const modified = await verify(pkg)
+    for (const file of ['freej-web.wasm', 'worker.mjs', 'player.mjs', 'examples/player-example.mjs',
+      'examples/index.html', 'examples/controls.html', 'examples/svg.html'])
+      assert.notEqual(modified[file], original.assets[file], file)
+    for (const file of ['scene-runtime.mjs', 'shader-operations.mjs', 'examples/scene.js'])
+      assert.equal(modified[file], original.assets[file], file)
+  } finally { await rm(temp, { recursive: true, force: true }) }
+})

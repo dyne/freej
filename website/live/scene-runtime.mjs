@@ -1,5 +1,6 @@
 import { ConsoleStdout, File, OpenFile, WASI } from '@bjorn3/browser_wasi_shim'
 import { createFrameStats } from './frame-stats.mjs'
+import { frameView } from './frame-view.mjs'
 
 // The same scene contract runs in a browser worker and in Node's WASI host.
 const shell = String.raw`
@@ -161,6 +162,11 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
   const wasm = instance.exports
   let size = 0
   let running = false
+  let borrowed = false
+
+  function requireUnborrowed() {
+    if (borrowed) throw new Error('The current frame is still borrowed.')
+  }
 
   function drawFrame(seconds, pointerEvents = [], sample) {
     let offset
@@ -177,9 +183,33 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
       offset = wasm.freej_frame(seconds)
     }
     if (!offset) throw new Error(text(wasm.freej_error()))
-    const pixels = new Uint8ClampedArray(wasm.memory.buffer, offset, size).slice()
+    // Both scene evaluation and packing may grow linear memory.
+    return new Uint8ClampedArray(wasm.memory.buffer, offset, size)
+  }
+
+  function copyFrame(view, sample) {
+    const pixels = view.slice()
     stats?.payload(sample, 'wasm_output_copy', pixels.byteLength)
     return pixels
+  }
+
+  function singleFrame(seconds, pointerEvents, consume) {
+    requireUnborrowed()
+    if (running) throw new Error('A frame sequence is already running.')
+    if (!size) throw new Error('Load a scene before drawing.')
+    if (!Number.isFinite(seconds)) throw new TypeError('Expected a finite scene time.')
+    const sample = stats?.begin(null, seconds)
+    let outcome = 'failed'
+    try {
+      const view = drawFrame(seconds, pointerEvents, sample)
+      borrowed = true
+      const result = consume(view, sample)
+      outcome = 'completed'
+      return result
+    } finally {
+      borrowed = false
+      stats?.finish(sample, outcome)
+    }
   }
 
   function text(offset) {
@@ -187,9 +217,13 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
     return decoder.decode(bytes.subarray(offset, bytes.indexOf(0, offset)))
   }
 
-  return {
-    effects() { return JSON.parse(text(wasm.freej_inventory())) },
+  const runtime = {
+    effects() {
+      requireUnborrowed()
+      return JSON.parse(text(wasm.freej_inventory()))
+    },
     load(source, width, height) {
+      requireUnborrowed()
       if (!Number.isInteger(width) || !Number.isInteger(height) ||
           width < 8 || height < 8 || width > 1024 || height > 1024 ||
           width % 8 || height % 8)
@@ -211,19 +245,11 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
       size = width * height * 4
     },
     frame(seconds, pointerEvents = []) {
-      if (running) throw new Error('A frame sequence is already running.')
-      if (!size) throw new Error('Load a scene before drawing.')
-      if (!Number.isFinite(seconds)) throw new TypeError('Expected a finite scene time.')
-      const sample = stats?.begin(null, seconds)
-      let outcome = 'failed'
-      try {
-        const pixels = drawFrame(seconds, pointerEvents, sample)
-        outcome = 'completed'
-        return pixels
-      } finally { stats?.finish(sample, outcome) }
+      return singleFrame(seconds, pointerEvents, copyFrame)
     },
     frameStats() { return stats?.snapshot() ?? null },
     async renderFrames({ frames, fps, mode = 'render', write, present, signal }) {
+      requireUnborrowed()
       if (!size) throw new Error('Load a scene before drawing.')
       if (running) throw new Error('A frame sequence is already running.')
       if (!Number.isSafeInteger(frames) || frames < 1 || !Number.isFinite(fps) || fps < 1 || fps > 240)
@@ -248,7 +274,7 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
           const sample = stats?.begin(index, seconds)
           let outcome = 'failed'
           try {
-            const pixels = drawFrame(seconds, undefined, sample)
+            const pixels = copyFrame(drawFrame(seconds, undefined, sample), sample)
             if (present) {
               const display = write ? pixels.slice() : pixels
               if (write) stats?.payload(sample, 'display_copy', display.byteLength)
@@ -269,9 +295,17 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
       }
     },
     close() {
+      requireUnborrowed()
       if (running) throw new Error('Abort the frame sequence before closing.')
       wasm.freej_close()
       size = 0
     }
   }
+  frameView.set(runtime, (seconds, pointerEvents, upload) => {
+    singleFrame(seconds, pointerEvents, pixels => {
+      if (upload(pixels) !== undefined)
+        throw new TypeError('The frame upload must complete synchronously without returning a value.')
+    })
+  })
+  return runtime
 }

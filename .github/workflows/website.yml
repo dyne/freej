@@ -2,6 +2,7 @@ name: FreeJ video mixer website
 on:
   pull_request:
     paths:
+      - COPYING
       - install.sh
       - doc/editing-guide.md
       - .agents/skills/freej/references/svg.md
@@ -40,6 +41,7 @@ on:
   push:
     branches: [master]
     paths:
+      - COPYING
       - install.sh
       - doc/editing-guide.md
       - .agents/skills/freej/references/svg.md
@@ -114,7 +116,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends autotools-dev clang lld llvm m4 meson ninja-build patch pkgconf
           bash scripts/prepare-wasi-web.sh "$RUNNER_TEMP/wasi-build" "$RUNNER_TEMP/freej-wasi-web"
           cp -R "$RUNNER_TEMP/freej-wasi-web" website/public/freej-live
-          tag=$(git ls-files -z -- COPYING website/live website/package-lock.json scripts/*-wasi-web.sh \
+          tag=$({
+            sha256sum "$RUNNER_TEMP/freej-wasi-web/deployment.json" | cut -d' ' -f1
+            git ls-files -z -- COPYING website/live website/package-lock.json scripts/*-wasi-web.sh \
             .agents/skills/freej/references/svg.md \
             src/wasm src/vector_painter.* src/geo_path.cpp src/include/geo_path.h src/rgba_pixels.h src/frei0r_pixels.h \
             src/engine/portable_operations.h src/gpu/shaders tools/gpu/shader-operations.mjs \
@@ -123,20 +127,43 @@ jobs:
             .github/workflows/website.yml .github/workflows/mozjs-wasi-sdk.yml \
             tests/*wasi* tests/mozjs-probe/*.lock tests/mozjs-probe/lean.options tests/mozjs-probe/no-wasm.patch tests/mozjs-inputs.sh tests/mozjs_sdk.py \
             tests/native-ci.lock tests/svg/renderer-contract.svg tests/show-replay/*wasi* \
-            tests/show-replay/liquid-emblem*.js | xargs -0 sha256sum | sha256sum | cut -c1-24)
+            tests/show-replay/liquid-emblem*.js | xargs -0 sha256sum
+          } | sha256sum | cut -c1-24)
           echo "tag=freej-wasi-web-$tag" >> "$GITHUB_OUTPUT"
       - run: npm run build
         working-directory: website
         env:
           BASE_PATH: ${{ github.event_name == 'pull_request' && '/freej/' || format('{0}/', steps.pages.outputs.base_path) }}
-      - name: Test the Node ABI and the built website in Chrome
+      - name: Test the Node ABI, deployed assets and CPU browser
         working-directory: website
         env:
           BASE_PATH: ${{ github.event_name == 'pull_request' && '/freej/' || format('{0}/', steps.pages.outputs.base_path) }}
         run: |
           node --disable-warning=ExperimentalWarning live/tests/runtime.mjs "$RUNNER_TEMP/freej-wasi-web"
           node live/tests/shader-operations.mjs "$RUNNER_TEMP/freej-wasi-web"
-          node live/tests/browser.mjs .vitepress/dist "$BASE_PATH"
+          FREEJ_TEST_WASM="$RUNNER_TEMP/freej-wasi-web/freej-web.wasm" \
+            node --test live/tests/renderer-selection.mjs live/tests/frame-view.mjs
+          node live/tests/deployment.mjs .vitepress/dist/freej-live
+          FREEJ_BROWSER_RENDERER_SELECTION=1 node live/tests/browser.mjs .vitepress/dist "$BASE_PATH"
+      - name: Require actual WebGL 2 presentation in Chrome
+        working-directory: website
+        env:
+          BASE_PATH: ${{ github.event_name == 'pull_request' && '/freej/' || format('{0}/', steps.pages.outputs.base_path) }}
+        run: |
+          node live/tests/browser.mjs .vitepress/dist "$BASE_PATH" --webgl-required
+          for control in break-presentation-shader disable-webgl; do
+            case "$control" in
+              break-presentation-shader) code=webgl2-shader ;;
+              disable-webgl) code=webgl2-unavailable ;;
+            esac
+            log="$RUNNER_TEMP/browser-$control.log"
+            if node live/tests/browser.mjs .vitepress/dist "$BASE_PATH" --webgl-required "--$control" >"$log" 2>&1 ||
+                ! grep -Fq "WebGL-required presentation failed [$code]" "$log"; then
+              cat "$log"
+              exit 1
+            fi
+            grep -F "WebGL-required presentation failed [$code]" "$log"
+          done
       - name: Archive the tested web package
         run: tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/freej-wasi-web.tar.gz" freej-wasi-web
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
