@@ -32,6 +32,7 @@
 
 class Filter;
 struct Frei0rFrame;
+namespace freej_engine { class FilterChain; }
 
 class FilterInstance : public Entry {
   friend class Filter;
@@ -86,6 +87,7 @@ class FilterInstance : public Entry {
   uint16_t frame_height_ = 0;
 
   friend class Freior;
+  friend class freej_engine::FilterChain;
   friend class GeneratorLayer;
   friend class ImageLayer;
   void revise_still();
