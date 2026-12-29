@@ -22,6 +22,24 @@ script or local evidence bundle belongs in the source distribution.
 
 ## Status and comparison scope
 
+### Which changes apply on Linux?
+
+Linux reuses eligible still-filter results with the [audited x86_64 musl
+bundle](frei0r-still-audit.md). Both native hosts support frame diagnostics.
+The two Windows changes address differences between the hosts.
+
+- Linux already skips the initial canvas copy when the first drawing command
+  clears the entire canvas. `CairoLayer::publish_drawing` still copies the
+  finished result into the published surface. The Windows change skips the
+  initial copy under the same condition.
+- Linux already accounts for elapsed work in `FPS::calc_at`. Windows live
+  `run(0)` now uses absolute deadlines. The scheduler uses standard C++ and
+  the host waits through SDL. Neither optimization depends on Win32 APIs
+  or a GPU. A Linux timing comparison would need to measure live frame
+  intervals and overruns separately from indexed exports.
+
+### Results
+
 “Tested” means the stated correctness or operation-count lane. “Experimental”
 means existing opt-in functionality outside this installed profile. “Proposed”
 means design only. “Unavailable” means the required run was not performed.
@@ -168,11 +186,22 @@ still need the gates in [composition](plan-b-composition.md),
 | Native GPU selection | `--gpu off` default; `--gpu auto` remains CPU for unqualified classes; explicit `--gpu vulkan` diagnostic opt-in where compiled | `--gpu off`; strict static / WASM / Windows-lite retain compiled-out CPU policy |
 | Automatic hardware eligibility | Empty table | This report supplies no class or promotion |
 
-For source rollback of the CPU implementation, use a separately authorized
-clean checkout and revert the relevant commit, then rebuild and rerun its
-pixel gates: pacing `465fca24780bd0fdb138bd0fad478387756bb263`, still reuse
-`166987903b622fd7b9d45eaf3b17869d42480e79`, or scratch
-`76dfd46592bcbb52e2fad902ec2d5ec3a6547e45`. Do not emulate rollback by lowering
+The evidence retains its original commit IDs. After #66 was squash-merged,
+the following commits in #67 had identical source trees to the originals.
+
+| Change | Original | Rebased on master |
+|---|---|---|
+| Workload controls | `de18332c` | `3d6c4924` |
+| Windows pacing | `465fca24` | `88e8efd4` |
+| Linux still reuse | `16698790` | `ea3e5b71` |
+| Windows scratch copy | `76dfd465` | `d50455b0` |
+| Composition design | `aa5e83d3` | `afb403c3` |
+| Vector design | `95d05b5f` | `9973f73f` |
+| Validation source | `93d20357` | `ff9811f8` |
+
+For source rollback of the CPU implementation, use a clean checkout of
+the PR and revert the relevant rebased commit, then rebuild and rerun its
+pixel gates. Do not emulate rollback by lowering
 resolution, removing effects or changing opacity. Preserve source/SDK identities
 for both sides of any later paired experiment.
 
