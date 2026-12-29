@@ -1,0 +1,262 @@
+export const fullscreenVertex = `#version 300 es
+precision highp float;
+precision highp int;
+void main() {
+  vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+  gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+}`
+
+const overFragment = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D backgroundTexture;
+uniform usampler2D foregroundTexture;
+uniform uvec4 opacityAlpha[64];
+uniform uint blendMode;
+uniform uint layerOpacity;
+uniform uvec4 clipBounds;
+layout(location = 0) out uvec4 pixel;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  uvec4 under = texelFetch(backgroundTexture, at, 0);
+  if (blendMode != 0u &&
+      (any(lessThan(uvec2(at), clipBounds.xy)) || any(greaterThanEqual(uvec2(at), clipBounds.zw)))) {
+    pixel = under;
+    return;
+  }
+  uvec4 over = texelFetch(foregroundTexture, at, 0);
+  if (blendMode != 0u) {
+    uvec4 after = under;
+    if (blendMode == 3u) after = min(over + under, uvec4(255));
+    if (blendMode == 4u) after = max(over, under) - under;
+    if (blendMode == 6u) after = max(over, under) - min(over, under);
+    if (blendMode == 7u) after = min(over * under, uvec4(255));
+    pixel = (after * layerOpacity + under * (255u - layerOpacity) + 127u) / 255u;
+    return;
+  }
+  uint a = opacityAlpha[over.a >> 2u][over.a & 3u];
+  if (a == 0u) {
+    pixel = under;
+  } else if (a == 255u || under.a == 0u) {
+    pixel = uvec4(over.rgb, a);
+  } else {
+    uint b = under.a * (255u - a);
+    uint alpha = a * 255u + b;
+    pixel = uvec4((over.rgb * (a * 255u) + under.rgb * b + alpha / 2u) / alpha,
+                  (alpha + 127u) / 255u);
+  }
+}`
+
+// Logical texture bytes. The browser owns its drawing buffer, bitmap and
+// opaque copies, which are outside this pool.
+export const compositionBudget = 32 * 1024 * 1024
+
+export function requireWebgl(condition, code, message) {
+  if (!condition) throw Object.assign(new Error(message), { code })
+}
+
+export function checkWebgl(gl, code, message) {
+  requireWebgl(!gl.isContextLost(), 'webgl2-context-lost', 'The WebGL 2 scene context is lost.')
+  requireWebgl(gl.getError() === gl.NO_ERROR, code, message)
+}
+
+export function createWebglProgram(gl, fragment, name) {
+  const program = gl.createProgram()
+  requireWebgl(program, 'webgl2-allocation', `Could not allocate the WebGL 2 ${name} program.`)
+  try {
+    for (const [type, source] of [[gl.VERTEX_SHADER, fullscreenVertex], [gl.FRAGMENT_SHADER, fragment]]) {
+      const shader = gl.createShader(type)
+      requireWebgl(shader, 'webgl2-allocation', `Could not allocate the WebGL 2 ${name} shader.`)
+      try {
+        gl.shaderSource(shader, source)
+        gl.compileShader(shader)
+        requireWebgl(gl.getShaderParameter(shader, gl.COMPILE_STATUS), 'webgl2-shader',
+          `Could not compile the WebGL 2 ${name} shader.`)
+        gl.attachShader(program, shader)
+      } finally { gl.deleteShader(shader) }
+    }
+    gl.linkProgram(program)
+    requireWebgl(gl.getProgramParameter(program, gl.LINK_STATUS), 'webgl2-shader',
+      `Could not link the WebGL 2 ${name} program.`)
+    return program
+  } catch (error) {
+    gl.deleteProgram(program)
+    throw error
+  }
+}
+
+export function requireUniform(gl, program, name) {
+  const location = gl.getUniformLocation(program, name)
+  requireWebgl(location !== null, 'webgl2-shader', `Missing WebGL 2 uniform ${name}.`)
+  return location
+}
+
+function inputs(node) {
+  return node.kind === 'source' ? [] : [node.background, node.foreground]
+}
+
+function planComposition(graph) {
+  const { nodes, output } = graph
+  const uses = new Uint8Array(nodes.length + 1)
+  uses[output] = 1 // The final texture stays live through the display draw.
+  for (let id = output; id > 0; --id)
+    if (uses[id]) for (const input of inputs(nodes[id - 1])) uses[input]++
+
+  const remaining = uses.slice()
+  let live = 0, peak = 0
+  for (let id = 1; id <= output; ++id) {
+    if (!uses[id]) continue
+    peak = Math.max(peak, ++live)
+    for (const input of inputs(nodes[id - 1])) if (--remaining[input] === 0) --live
+  }
+  return { uses, peak }
+}
+
+export function createWebglCompositor(gl, budget = compositionBudget) {
+  const slots = []
+  const alpha = new Uint32Array(256)
+  let width = 0, height = 0, bytes = 0
+  let program, framebuffer, opacity, blendMode, layerOpacity, clipBounds
+
+  function close() {
+    for (const texture of slots.splice(0)) gl.deleteTexture(texture)
+    if (framebuffer) gl.deleteFramebuffer(framebuffer)
+    if (program) gl.deleteProgram(program)
+    framebuffer = program = null
+  }
+
+  function makeTexture() {
+    const texture = gl.createTexture()
+    requireWebgl(texture, 'webgl2-allocation', 'Could not allocate a WebGL 2 scene texture.')
+    try {
+      gl.activeTexture(gl.TEXTURE0)
+      gl.bindTexture(gl.TEXTURE_2D, texture)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8UI, width, height)
+      checkWebgl(gl, 'webgl2-format', 'Could not allocate the WebGL 2 RGBA8UI scene texture.')
+    } catch (error) {
+      gl.deleteTexture(texture)
+      throw error
+    }
+    slots.push(texture)
+    return texture
+  }
+
+  function resize(w, h) {
+    const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+    const [maxWidth, maxHeight] = gl.getParameter(gl.MAX_VIEWPORT_DIMS)
+    requireWebgl(Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 &&
+      w <= Math.min(maxTexture, maxWidth) && h <= Math.min(maxTexture, maxHeight) && w * h * 4 <= budget,
+    'webgl2-limits', 'The WebGL 2 limits cannot fit the scene.')
+    for (const texture of slots.splice(0)) gl.deleteTexture(texture)
+    width = w
+    height = h
+    bytes = w * h * 4
+    const texture = makeTexture()
+    try { bindTarget(texture) } finally { gl.bindFramebuffer(gl.FRAMEBUFFER, null) }
+    return bytes
+  }
+
+  function bindTarget(texture) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0)
+    requireWebgl(gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE,
+      'webgl2-format', 'The WebGL 2 RGBA8UI scene framebuffer is incomplete.')
+  }
+
+  function upload(texture, pixels, counts) {
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, pixels)
+    counts.upload_calls++
+    counts.upload_bytes += bytes
+    checkWebgl(gl, 'webgl2-upload', 'The WebGL 2 scene upload failed.')
+  }
+
+  function uploadRgba(pixels, counts) {
+    const texture = slots[0]
+    // Uint8ClampedArray is not an RGBA_INTEGER/UNSIGNED_BYTE upload type.
+    upload(texture, new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength), counts)
+    counts.texture_peak_bytes = slots.length * bytes
+    return texture
+  }
+
+  function render(graph, sourcePixels, counts) {
+    requireWebgl(graph.width === width && graph.height === height, 'webgl2-limits',
+      'The frame graph extent differs from the scene textures.')
+    const { uses, peak } = planComposition(graph)
+    if (peak * bytes > budget) return null
+    const available = slots.slice()
+    const textures = []
+    gl.useProgram(program)
+    gl.viewport(0, 0, width, height)
+    try {
+      for (let id = 1; id <= graph.output; ++id) {
+        if (!uses[id]) continue
+        const node = graph.nodes[id - 1]
+        let target = available.pop()
+        if (!target) {
+          target = makeTexture()
+          counts.texture_bytes += bytes
+        }
+        counts.texture_peak_bytes = slots.length * bytes
+        textures[id] = target
+        if (node.kind === 'source') {
+          upload(target, sourcePixels(id), counts)
+          continue
+        }
+
+        bindTarget(target)
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, textures[node.background])
+        gl.activeTexture(gl.TEXTURE1)
+        gl.bindTexture(gl.TEXTURE_2D, textures[node.foreground])
+        gl.uniform1ui(blendMode, node.kind === 'blend' ? node.mode : 0)
+        if (node.kind === 'blend') {
+          gl.uniform1ui(layerOpacity, node.opacity)
+          gl.uniform4uiv(clipBounds, node.clip)
+        } else {
+          // Math.round on this nonnegative range matches std::lround on the
+          // original binary64 opacity product.
+          for (let a = 0; a < alpha.length; ++a) alpha[a] = Math.round(a * node.opacity)
+          gl.uniform4uiv(opacity, alpha)
+        }
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+        counts.composition_passes++
+        counts.draw_passes++
+        checkWebgl(gl, 'webgl2-draw', 'The WebGL 2 composition draw failed.')
+        // Commands in this context execute in order. A slot only comes back
+        // into the pool after its last sampling draw has been submitted.
+        for (const input of inputs(node)) if (--uses[input] === 0) {
+          available.push(textures[input])
+          textures[input] = null
+        }
+      }
+      return textures[graph.output]
+    } finally { gl.bindFramebuffer(gl.FRAMEBUFFER, null) }
+  }
+
+  try {
+    program = createWebglProgram(gl, overFragment, 'composition')
+    framebuffer = gl.createFramebuffer()
+    requireWebgl(framebuffer, 'webgl2-allocation', 'Could not allocate the WebGL 2 scene framebuffer.')
+    gl.useProgram(program)
+    gl.uniform1i(requireUniform(gl, program, 'backgroundTexture'), 0)
+    gl.uniform1i(requireUniform(gl, program, 'foregroundTexture'), 1)
+    opacity = requireUniform(gl, program, 'opacityAlpha[0]')
+    blendMode = requireUniform(gl, program, 'blendMode')
+    layerOpacity = requireUniform(gl, program, 'layerOpacity')
+    clipBounds = requireUniform(gl, program, 'clipBounds')
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    gl.disable(gl.BLEND)
+    gl.disable(gl.DITHER)
+    return { resize, render, uploadRgba, close, textureBytes: () => slots.length * bytes }
+  } catch (error) {
+    close()
+    throw error
+  }
+}

@@ -120,9 +120,15 @@ window.addEventListener("pagehide", () => player.stop(), {once: true});
 | `onEnded()` | Called when a timed scene finishes with looping disabled. |
 | `onError(error)` | Called when scene loading or rendering fails. Defaults to `console.error`. |
 
-WebGL 2 uses a private canvas in the worker to draw the CPU-rendered frame.
-It presents to the caller's existing 2D context, or opens one after selection.
-Scene evaluation and effects still run on the CPU. Try
+WebGL 2 uses a private canvas in the worker and presents to the caller's
+existing 2D context, or opens one after selection. Each tick evaluates the
+scene once and runs frei0r calls in script order. The worker validates a
+frame-local graph of CPU sources and `frame.over` operations, uploads each
+referenced source once, and composites into straight-alpha integer textures.
+Both `frame.over` and the four built-in `frame.blend` modes can stay on the device.
+The final texture goes directly to a separate display pass. If the scene
+exceeds the worker's 32 MiB logical texture budget, WASI materializes the
+same evaluated frame for presentation. Try
 `examples/?renderer=webgl2` or `examples/?renderer=auto`.
 
 A forced `webgl2` request reports a failed probe via `onError` without playing
@@ -131,11 +137,24 @@ unqualified. A successful draw alone does not qualify a renderer, so `auto`
 currently selects CPU. Both CPU and WebGL 2 playback require the module worker.
 Stopping and playing again repeats the selection with the same renderer option.
 
+A lost context, failed GPU pass or expired GPU fence can send the evaluated
+frame's CPU pixels to the canvas. `rendererStatus().recovery` reports that
+frame's recovery code and message. The selected renderer remains WebGL 2 and
+the next available context epoch rebuilds its programs and textures. Frames
+that cannot be delivered report an error through `onError`. A change to the
+canvas backing width or height ends the current session with
+`canvas-resized`. Call `play()` to start a scene at the new extent.
+An expired fence keeps the previous texture pool retired until its GPU work
+finishes. Playback uses the retained CPU frame inputs while it waits.
+The output storage and transfer buffer are available before GPU submission,
+and recovery writes the result without allocating intermediate frame buffers.
+
 Give the player the full canvas drawing area when using WebGL 2 presentation.
 A supplied 2D context may already be bound. The player restores its drawing
 properties after each frame, and the canvas clip needs to cover the full frame.
 Scale the canvas with CSS to change its on-page size while keeping the scene's
-logical resolution. The optional frame counters record the CPU texture upload,
+logical resolution. The optional frame counters report uploads, composition
+passes, total draws, allocated texture bytes, peak texture storage, fallbacks,
 worker bitmap transfer and logical canvas presentation. Bitmap transfer byte
 counts remain unknown because the browser manages its internal copies.
 
@@ -206,6 +225,16 @@ that frame. The first playback frame has time 0. A layer covers
 | `frame.filter(layer, id, controls = {})` | A new layer with one frei0r filter applied to the input. Leave the call out to remove that pass. |
 | `frame.mix(id, layers, controls = {})` | A new layer produced by a two- or three-input frei0r mixer. The input array supplies the plug-in's input order. |
 | `frame.over(background, foreground, opacity = 1)` | A new layer with source-over alpha compositing. Opacity is in `[0, 1]`. |
+| `frame.blend(mode, source, destination, opacity = 255, clip)` | A new layer using one of the explicit LINEAR byte operations below. Opacity is an integer in `[0, 255]`. |
+
+`frame.blend` accepts `add` (saturated addition), `subtract` (source minus
+destination, clamped to zero), `difference` (absolute difference), and
+`multiply` (saturated byte product). It applies the operation to all four
+straight RGBA channels, including alpha. Opacity fades the result toward
+the destination after the operation saturates. If supplied, `clip` is
+`[x, y, width, height]` in canvas pixels using signed 32-bit integers and
+nonnegative dimensions. Pixels outside the clipped rectangle keep the
+destination's bytes. Other mode names raise a scene error.
 
 Layer handles are valid for their current frame. The same effect in the same
 call slot retains its state between frames. Controls left out of later frames

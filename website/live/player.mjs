@@ -16,13 +16,14 @@ async function sceneSource(scene, signal) {
 
 const pointerActions = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click']
 const maxPointerEvents = 256
+const frameTimeoutMs = 10000
+const closeTimeoutMs = 250
 
 /** Create a stopped player for a scene element, {text}, or same-origin {url}. */
 export function createFreejPlayer(canvas, scene, {
   fps = 25, duration, loop = false, pointer = false, frameStatsLimit = 0, renderer = 'cpu',
   onFrame = () => {}, onEnded = () => {}, onError = console.error
 } = {}) {
-  const { width, height } = canvas
   if (!['cpu', 'webgl2', 'auto'].includes(renderer))
     throw new TypeError('Renderer must be cpu, webgl2, or auto.')
   const stats = createFrameStats(frameStatsLimit,
@@ -32,8 +33,10 @@ export function createFreejPlayer(canvas, scene, {
     context ??= canvas.getContext('2d')
     if (!context) throw Object.assign(new Error('A 2D canvas is required.'), { code: 'canvas-2d-unavailable' })
   }
-  function paintBitmap(bitmap) {
+  function requireLiveCanvas() {
     if (context.isContextLost?.()) throw new Error('The receiving 2D context is lost.')
+  }
+  function paintBitmap(bitmap) {
     context.save()
     try {
       context.resetTransform()
@@ -95,8 +98,9 @@ export function createFreejPlayer(canvas, scene, {
   }
 
   function capturePointer(event) {
-    if (event.type === 'click' && !event.detail) return
+    if (!session || event.type === 'click' && !event.detail) return
     const rect = canvas.getBoundingClientRect()
+    const { width, height } = session
     if (!rect.width || !rect.height) return
     sendPointer({
       type: event.type,
@@ -115,6 +119,9 @@ export function createFreejPlayer(canvas, scene, {
 
   function tick(now) {
     request = null
+    const active = session
+    if (!playing || !active?.ready) return
+    if (canvasResized(active)) { active.fail(resizedError()); return }
     const elapsed = now - (previousTick ?? now)
     previousTick = now
     position += elapsed / 1000
@@ -122,14 +129,22 @@ export function createFreejPlayer(canvas, scene, {
     if (atEnd) position = duration
     else if (loop) position %= duration
     nextFrame ??= now
-    if (!session.pending && (atEnd || now + 1 >= nextFrame)) {
+    if (!active.pending && (atEnd || now + 1 >= nextFrame)) {
       nextFrame += interval * (Math.floor((now + 1 - nextFrame) / interval) + 1)
-      session.pending = { atEnd, seconds: position, version: frameVersion,
-        sample: stats?.begin(null, position, session.setupCounts) }
-      session.setupCounts = null
-      session.worker.postMessage({
-        type: 'frame', seconds: position, pointerEvents: pointerEvents.splice(0)
-      })
+      const frameId = ++active.frameId
+      active.pending = { frameId, atEnd, seconds: position, version: frameVersion,
+        sample: stats?.begin(null, position, active.setupCounts),
+        timer: setTimeout(() => {
+          if (active.pending?.frameId === frameId)
+            active.fail(Object.assign(new Error('The FreeJ worker frame timed out.'), { code: 'frame-timeout' }))
+        }, frameTimeoutMs) }
+      active.setupCounts = null
+      try {
+        active.worker.postMessage({ type: 'frame', frameId, seconds: position, pointerEvents: pointerEvents.splice(0) })
+      } catch (error) {
+        active.fail(error)
+        return
+      }
     }
     schedule()
   }
@@ -147,20 +162,46 @@ export function createFreejPlayer(canvas, scene, {
   function stop() {
     pause()
     if (session) {
-      if (session.pending) stats?.finish(session.pending.sample, 'cancelled')
-      session.abort.abort()
-      session.worker.terminate()
+      const active = session
       session = undefined
+      if (active.pending) {
+        clearTimeout(active.pending.timer)
+        stats?.finish(active.pending.sample, 'cancelled')
+        active.pending = null
+      }
+      active.abort.abort()
+      if (active.ready && active.webgl) {
+        active.closeTimer = setTimeout(active.terminate, closeTimeoutMs)
+        try { active.worker.postMessage({ type: 'close' }) }
+        catch { active.terminate() }
+      } else active.terminate()
     }
     position = 0
     pointerEvents.length = 0
   }
 
+  function canvasResized(active) {
+    return canvas.width !== active.width || canvas.height !== active.height
+  }
+  function resizedError() {
+    return Object.assign(new Error('The FreeJ canvas extent changed; start playback again at the new size.'),
+      { code: 'canvas-resized' })
+  }
+
   function startSession() {
+    const { width, height } = canvas
     const worker = new Worker(workerURL, { type: 'module' })
     const abort = new AbortController()
-    const active = { worker, abort, ready: false, pending: null, setupCounts: stats ? {} : null }
+    const active = { worker, abort, ready: false, webgl: false, pending: null, frameId: 0,
+      width, height, setupCounts: stats ? {} : null, fail, terminate }
     session = active
+    let terminated = false
+    function terminate() {
+      if (terminated) return
+      terminated = true
+      clearTimeout(active.closeTimer)
+      worker.terminate()
+    }
     function countSetup(name, amount) {
       if (!stats || !amount) return
       active.setupCounts[name] = amount
@@ -169,7 +210,8 @@ export function createFreejPlayer(canvas, scene, {
     function fail(error, counts) {
       if (abort.signal.aborted) return
       if (active.pending) {
-        const { sample } = active.pending
+        const { sample, timer } = active.pending
+        clearTimeout(timer)
         if (counts) stats?.merge(sample, counts)
         stats?.finish(sample, 'failed')
         active.pending = null
@@ -180,6 +222,7 @@ export function createFreejPlayer(canvas, scene, {
     worker.onmessage = ({ data }) => {
       if (abort.signal.aborted) {
         data.bitmap?.close()
+        if (data.type === 'closed') active.terminate()
         return
       }
       if (data.type === 'renderer') {
@@ -200,19 +243,27 @@ export function createFreejPlayer(canvas, scene, {
           selected: data.selected, code: data.code, message: data.message,
           probeDraws: data.probeDraws,
           ...(data.selected === 'webgl2' ? { opaqueBrowserCopies: 'unknown' } : {}) }
+        active.webgl = data.selected === 'webgl2'
         if (data.fallback) countSetup('fallbacks', 1)
         loadScene()
       } else if (data.type === 'ready') {
+        if (active.ready) return
         countSetup('texture_bytes', data.textureBytes)
         active.ready = true
         schedule()
       } else if (data.type === 'frame') {
         const frame = active.pending
-        active.pending = null
-        if (!frame) {
+        if (!frame || frame.frameId !== data.frameId) {
           data.bitmap?.close()
           return
         }
+        if (canvasResized(active)) {
+          data.bitmap?.close()
+          fail(resizedError(), data.counts)
+          return
+        }
+        active.pending = null
+        clearTimeout(frame.timer)
         if (stats) {
           stats.merge(frame.sample, data.counts)
           if (data.bitmap) stats.add(frame.sample, 'worker_transfer_calls')
@@ -227,8 +278,10 @@ export function createFreejPlayer(canvas, scene, {
         // Count logical bytes submitted to Canvas. Browser copies are opaque.
         let outcome = 'failed', presentationError
         try {
+          requireLiveCanvas()
           if (data.bitmap) paintBitmap(data.bitmap)
           else context.putImageData(new ImageData(data.pixels, width, height), 0, 0)
+          requireLiveCanvas()
           stats?.payload(frame.sample, 'present', width * height * 4)
           outcome = 'completed'
         } catch (cause) {
@@ -237,6 +290,11 @@ export function createFreejPlayer(canvas, scene, {
         } finally {
           data.bitmap?.close()
           stats?.finish(frame.sample, outcome)
+        }
+        if (data.resources) {
+          const { recovery: _priorRecovery, ...status } = rendererStatus
+          rendererStatus = { ...status, contextEpoch: data.resources.epoch,
+            ...(data.recovery ? { recovery: data.recovery } : {}) }
         }
         if (presentationError) {
           fail(presentationError)
@@ -247,10 +305,15 @@ export function createFreejPlayer(canvas, scene, {
         onFrame(frame.seconds)
         if (ended) onEnded()
       } else if (data.type === 'error') {
+        if (data.frameId !== undefined && data.frameId !== active.pending?.frameId) return
         fail(Object.assign(new Error(data.message), { code: data.code }), data.counts)
       }
     }
     worker.onerror = event => {
+      if (abort.signal.aborted) {
+        if (active.closeTimer) active.terminate()
+        return
+      }
       const error = Object.assign(new Error(event.message || 'FreeJ worker could not start.'),
         { code: active.ready ? 'worker-error' : 'worker-unavailable' })
       if (!active.ready && !abort.signal.aborted) rendererRejected(error)

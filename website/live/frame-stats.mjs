@@ -4,7 +4,8 @@ const payloadOperations = [
 ]
 const countNames = [
   ...payloadOperations.flatMap(name => [name + '_calls', name + '_bytes']),
-  'scene_calls', 'dropped_presentations', 'draw_passes', 'texture_bytes', 'fallbacks'
+  'scene_calls', 'dropped_presentations', 'draw_passes', 'composition_passes',
+  'texture_bytes', 'texture_peak_bytes', 'fallbacks'
 ]
 const emptyCounts = () => Object.fromEntries(countNames.map(name => [name, 0]))
 
@@ -51,7 +52,13 @@ export function createFrameStats(limit, route) {
       add(sample, name + '_bytes', bytes)
     },
     merge(sample, counts) {
-      for (const name of countNames) add(sample, name, counts[name])
+      for (const name of countNames) {
+        const amount = counts[name] ?? 0
+        if (name === 'texture_peak_bytes') {
+          sample.counts[name] = Math.max(sample.counts[name], amount)
+          totals[name] = Math.max(totals[name], amount)
+        } else add(sample, name, amount)
+      }
     },
     finish(sample, outcome) {
       sample.outcome = outcome

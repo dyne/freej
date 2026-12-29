@@ -1,0 +1,445 @@
+// Evaluated by the CLI browser harness. Faults wrap real worker WebGL calls,
+// while the shipped worker receives its normal playback protocol.
+export async function exerciseRecovery(playerURL, install) {
+  const { openWorker, dispose } = install(playerURL)
+  const actors = []
+  const source = `
+    let calls = 0, getters = 0;
+    function scene(frame, seconds) {
+      const step = Math.round(seconds * 60);
+      if (++calls !== step || frame.pointerEvents.length !== 1 || frame.pointerEvents[0].x !== step)
+        throw Error("duplicate scene evaluation or pointer delivery");
+      const base = frame.vector(g => g.clear(0x102000ff + (step % 200) * 256));
+      const history = frame.filter(base, "delay0r", { get p1() {
+        if (++getters !== step) throw Error("duplicate parameter evaluation");
+        return 0.035;
+      } });
+      const mark = frame.vector(g => {
+        g.color(0x65ef807f); g.fillRect(step % 8, 2, 3, 5);
+      });
+      return frame.over(frame.over(history, mark, 0.499999999), mark, 0.75);
+    }
+  `
+  const context = new OffscreenCanvas(8, 8).getContext('2d')
+  const frames = []
+  const stages = [
+    ['before-upload', 'webgl2-context-lost'],
+    ['between-passes', 'webgl2-context-lost'],
+    ['before-publication', 'webgl2-context-lost'],
+    ['draw-error', 'webgl2-draw'],
+    ['fence-timeout', 'webgl2-timeout']
+  ]
+  const client = (name, options) => {
+    const worker = openWorker(options)
+    const queued = [], waiting = []
+    let failure
+    worker.onmessage = ({ data }) => {
+      const i = waiting.findIndex(entry => entry.match(data))
+      if (i < 0) queued.push(data)
+      else waiting.splice(i, 1)[0].resolve(data)
+    }
+    worker.onerror = event => {
+      failure = Error(name + ': ' + event.message)
+      for (const entry of waiting.splice(0)) entry.reject(failure)
+    }
+    function receive(type, frameId) {
+      const match = data => (data.type === type || data.type === 'error') &&
+        (frameId === undefined || frameId === data.frameId)
+      const index = queued.findIndex(match)
+      if (index >= 0) return Promise.resolve(queued.splice(index, 1)[0])
+      if (failure) return Promise.reject(failure)
+      return new Promise((resolve, reject) => waiting.push({ match, resolve, reject }))
+    }
+    const request = (data, reply) => {
+      const result = receive(reply, data.frameId)
+      worker.postMessage(data)
+      return result
+    }
+    const actor = { worker, request, receive, close() {
+      worker.terminate()
+      for (const data of queued) data.bitmap?.close()
+      for (const entry of waiting.splice(0)) entry.reject(Error('The browser probe closed the worker'))
+    } }
+    actors.push(actor)
+    return actor
+  }
+  const selected = (actor, width = 8, renderer = 'webgl2') =>
+    actor.request({ type: 'select-renderer', renderer, width, height: 8 }, 'renderer')
+  const load = actor => actor.request({ type: 'load', source, width: 8, height: 8, frameStats: true }, 'ready')
+  const next = (actor, frameId) => actor.request({ type: 'frame', frameId, seconds: frameId / 60,
+    pointerEvents: [{ type: 'click', x: frameId, y: 1 }] }, 'frame')
+  const arm = (actor, fault) => actor.request({ type: 'test-arm', fault }, 'test-armed')
+
+  function pixels(frame, hold = false) {
+    if (frame.type !== 'frame') throw Error(frame.message)
+    if (!frame.bitmap) return frame.pixels
+    try {
+      context.globalCompositeOperation = 'copy'
+      context.drawImage(frame.bitmap, 0, 0)
+      return context.getImageData(0, 0, 8, 8).data
+    } finally { if (!hold) frame.bitmap.close() }
+  }
+  function compare(frame, oracle, hold = false) {
+    const bytes = pixels(frame, hold)
+    const expected = pixels(oracle)
+    const first = expected.findIndex((value, i) => value !== bytes[i])
+    if (first >= 0) throw Error(`Recovered frame ${frame.frameId} mismatch at byte ${first}`)
+    return Array.from(bytes.subarray(0, 4))
+  }
+  const deadline = Promise.withResolvers()
+  const timer = setTimeout(() => deadline.reject(Error('Recovery browser fixture timed out')), 15000)
+  async function run() {
+    const gpu = client('recovering worker')
+    const cpu = client('CPU reference')
+    const peer = client('second player')
+    const limited = client('low limits', { maxTexture: 4 })
+    const selections = await Promise.all([selected(gpu), selected(peer), selected(limited), selected(limited, 8, 'auto')])
+    for (const actor of [gpu, cpu, peer]) {
+      const ready = await load(actor)
+      if (ready.type !== 'ready') throw Error(ready.message)
+    }
+    let id = 1
+    const held = await next(gpu, id)
+    if (!held.bitmap) throw Error('The initial frame did not use WebGL')
+    try {
+      const initial = compare(held, await next(cpu, id), true)
+      const initialBytes = pixels(held, true).slice()
+      let supported = true
+      for (const [fault, code] of stages) {
+        const armed = await arm(gpu, fault)
+        if (fault.includes('pass') || fault.includes('upload') || fault.includes('publication')) {
+          if (!armed.lossSupported) { supported = false; continue }
+        }
+        ++id
+        const requests = [next(gpu, id), next(cpu, id)]
+        if (fault === 'before-upload') requests.push(next(peer, 1))
+        const [recovered, expected, other] = await Promise.all(requests)
+        const pixel = compare(recovered, expected)
+        if (recovered.recovery?.code !== code || recovered.bitmap || recovered.test.evaluations !== id)
+          throw Error(`Wrong recovery from ${fault}: ${JSON.stringify(recovered.recovery)}`)
+        let isolated
+        if (other) {
+          isolated = { pixel: Array.from(pixels(other).subarray(0, 4)), recovery: other.recovery,
+            resources: other.resources, evaluations: other.test.evaluations }
+        }
+        if (code === 'webgl2-context-lost') {
+          await gpu.receive('test-lost')
+          gpu.worker.postMessage({ type: 'test-restore' })
+          await gpu.receive('test-restored')
+        }
+        const heldDrain = []
+        if (fault === 'fence-timeout') {
+          await arm(gpu, 'drain-hold')
+          for (let i = 0; i < 4; ++i) {
+            ++id
+            const draining = await next(gpu, id)
+            const pixel = compare(draining, await next(cpu, id))
+            if (draining.recovery?.code !== 'webgl2-draining') throw Error('A stalled fence did not quarantine its epoch')
+            heldDrain.push({ pixel, counts: draining.counts, resources: draining.resources, test: draining.test })
+          }
+          await arm(gpu, null)
+        }
+        ++id
+        const restored = await next(gpu, id)
+        if (!restored.bitmap || restored.recovery) throw Error('Restored worker did not resume device presentation')
+        const restoredPixel = compare(restored, await next(cpu, id))
+        frames.push({ fault, recovered: { pixel, counts: recovered.counts, resources: recovered.resources, test: recovered.test },
+          restored: { pixel: restoredPixel, counts: restored.counts, resources: restored.resources, test: restored.test },
+          isolated, heldDrain })
+      }
+
+      const steady = []
+      for (let i = 0; i < 80; ++i) {
+        ++id
+        const result = await next(gpu, id)
+        if (!result.bitmap || result.recovery || result.counts.scene_calls !== 1)
+          throw Error('The steady loop left the device route')
+        result.bitmap.close()
+        steady.push({ bytes: result.resources.textureBytes, pending: result.resources.pendingFence,
+          textures: result.test.textures, fences: result.test.fences, allocations: result.test.allocations })
+      }
+      const heldBytes = pixels(held, true)
+      if (initialBytes.some((value, i) => value !== heldBytes[i]))
+        throw Error('A held consumer observed pixels from a later frame')
+      const stillHeld = Array.from(heldBytes.subarray(0, 4))
+      // Shutdown while a real fence is outstanding. A duplicate request for
+      // that tick cannot enter the scene or satisfy another frame.
+      await arm(gpu, 'hold-fence')
+      const pendingId = ++id
+      gpu.worker.postMessage({ type: 'frame', frameId: pendingId, seconds: pendingId / 60,
+        pointerEvents: [{ type: 'click', x: pendingId, y: 1 }] })
+      await gpu.receive('test-fence-held')
+      gpu.worker.postMessage({ type: 'frame', frameId: pendingId, seconds: pendingId / 60, pointerEvents: [] })
+      const receipts = await Promise.all([
+        gpu.request({ type: 'close' }, 'closed'), peer.request({ type: 'close' }, 'closed')
+      ])
+      return { supported, selections, frames, initial, stillHeld, steady, receipts, pendingId }
+    } finally { held.bitmap?.close() }
+  }
+  try { return await Promise.race([run(), deadline.promise]) }
+  finally {
+    clearTimeout(timer)
+    for (const actor of actors) actor.close()
+    dispose()
+  }
+}
+
+export function installRecoveryWorker(playerURL) {
+  const workerURL = new URL('./worker.mjs', new URL(playerURL, location.href))
+  const WorkerClass = globalThis.Worker
+  const urls = []
+
+  function bootstrap(options) {
+    const production = self.onmessage
+    const send = self.postMessage.bind(self)
+    let context, extension, fault = options.fault, currentFrame = 0, fired = false
+    const limits = options.maxTexture
+    let evaluations = 0, materializations = 0, closedBitmaps = 0, allocations = 0, waits = 0
+    let frameBytes = 0, submitted = false, transferReservations = 0
+    const tracked = { textures: new Set(), programs: new Set(), framebuffers: new Set(), fences: new Set() }
+    const gl = WebGL2RenderingContext.prototype
+    const Clamped = Uint8ClampedArray
+    globalThis.Uint8ClampedArray = new Proxy(Clamped, {
+      construct(target, args, newTarget) {
+        if (context && typeof args[0] === 'number' && args[0] === frameBytes) {
+          if (submitted) throw Error('A recovery transfer buffer was allocated after WebGL submission')
+          transferReservations++
+        }
+        return Reflect.construct(target, args, newTarget)
+      }
+    })
+    const slicePixels = Clamped.prototype.slice
+    Clamped.prototype.slice = function (...args) {
+      if (context && submitted && this.byteLength === frameBytes)
+        throw Error('A recovery transfer buffer was sliced after WebGL submission')
+      return slicePixels.apply(this, args)
+    }
+
+    const getContext = OffscreenCanvas.prototype.getContext
+    OffscreenCanvas.prototype.getContext = function (...args) {
+      const result = getContext.apply(this, args)
+      if (args[0] === 'webgl2' && result) {
+        context = result
+        extension = result.getExtension('WEBGL_lose_context')
+        this.addEventListener('webglcontextlost', () => send({ type: 'test-lost' }))
+        this.addEventListener('webglcontextrestored', () => send({ type: 'test-restored' }))
+      }
+      return result
+    }
+    const getParameter = gl.getParameter
+    gl.getParameter = function (name) {
+      return limits && name === this.MAX_TEXTURE_SIZE ? limits : getParameter.call(this, name)
+    }
+    for (const [create, remove, set] of [
+      ['createTexture', 'deleteTexture', tracked.textures], ['createProgram', 'deleteProgram', tracked.programs],
+      ['createFramebuffer', 'deleteFramebuffer', tracked.framebuffers], ['fenceSync', 'deleteSync', tracked.fences]
+    ]) {
+      const make = gl[create], drop = gl[remove]
+      gl[create] = function (...args) {
+        const resource = make.apply(this, args)
+        if (resource) {
+          set.add(resource)
+          if (create === 'createTexture') allocations++
+        }
+        return resource
+      }
+      gl[remove] = function (resource) { set.delete(resource); return drop.call(this, resource) }
+    }
+    const instantiate = WebAssembly.instantiate
+    WebAssembly.instantiate = async (...args) => {
+      const { exports } = await instantiate(...args)
+      return { exports: { ...exports, freej_frame_graph(...input) {
+        evaluations++
+        return exports.freej_frame_graph(...input)
+      }, freej_frame_pixels() {
+        materializations++
+        return exports.freej_frame_pixels()
+      } } }
+    }
+    function fire(name) {
+      if (currentFrame && fault === name && !fired) { fired = true; return true }
+      return false
+    }
+    const upload = gl.texSubImage2D
+    gl.texSubImage2D = function (...args) {
+      if (currentFrame) submitted = true
+      if (fire('before-upload')) extension.loseContext()
+      return upload.apply(this, args)
+    }
+    const draw = gl.drawArrays
+    gl.drawArrays = function (mode, first, count) {
+      if (fire('draw-error')) return draw.call(this, mode, first, -1)
+      const value = draw.call(this, mode, first, count)
+      if (getParameter.call(this, this.DRAW_FRAMEBUFFER_BINDING) && fire('between-passes')) extension.loseContext()
+      return value
+    }
+    const takeBitmap = OffscreenCanvas.prototype.transferToImageBitmap
+    OffscreenCanvas.prototype.transferToImageBitmap = function () {
+      const bitmap = takeBitmap.call(this)
+      if (fire('before-publication')) extension.loseContext()
+      return bitmap
+    }
+    const releaseBitmap = ImageBitmap.prototype.close
+    ImageBitmap.prototype.close = function () { closedBitmaps++; return releaseBitmap.call(this) }
+    const wait = gl.clientWaitSync
+    gl.clientWaitSync = function (...args) {
+      if (currentFrame) submitted = true
+      if (currentFrame && ['fence-timeout', 'hold-fence', 'drain-hold'].includes(fault)) {
+        if (++waits === 1 && fault === 'hold-fence') send({ type: 'test-fence-held' })
+        return this.TIMEOUT_EXPIRED
+      }
+      return wait.apply(this, args)
+    }
+    gl.readPixels = function () { throw Error('The playback worker read back a framebuffer') }
+
+    self.onmessage = event => {
+      const { data } = event
+      if (data.type === 'test-arm') {
+        fault = data.fault
+        fired = false
+        waits = 0
+        send({ type: 'test-armed', lossSupported: Boolean(extension) })
+      } else if (data.type === 'test-restore') {
+        if (context?.isContextLost()) extension.restoreContext()
+      } else {
+        if (data.type === 'load') frameBytes = data.width * data.height * 4
+        if (data.type === 'frame') { currentFrame = data.frameId; submitted = false }
+        return production(event)
+      }
+    }
+    self.postMessage = (data, ...args) => {
+      if (data.type === 'frame' || data.type === 'closed') {
+        data.test = { evaluations, materializations, closedBitmaps, allocations, waits, transferReservations,
+          textures: tracked.textures.size, programs: tracked.programs.size,
+          framebuffers: tracked.framebuffers.size, fences: tracked.fences.size }
+        if (fired || fault === 'fence-timeout') fault = null
+      }
+      send(data, ...args)
+    }
+  }
+
+  function openWorker(options = {}) {
+    const source = 'import ' + JSON.stringify(workerURL.href) + ';\n' +
+      '(' + bootstrap + ')(' + JSON.stringify(options) + ');'
+    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
+    urls.push(url)
+    return new WorkerClass(url, { type: 'module' })
+  }
+  return { openWorker, dispose: () => { for (const url of urls) URL.revokeObjectURL(url) } }
+}
+
+export async function showRecoveredPlayer(playerURL, install) {
+  const { createFreejPlayer } = await import(playerURL)
+  const { openWorker, dispose } = install(playerURL)
+  const original = globalThis.Worker
+  const panel = document.createElement('section')
+  Object.assign(panel.style, { position: 'fixed', inset: '12px auto auto 12px', padding: '12px', background: 'white',
+    color: '#131b29', zIndex: '1000', border: 'solid 1px #131b29', width: 'min(320px, 85vw)' })
+  const canvas = Object.assign(document.createElement('canvas'), { width: 8, height: 8 })
+  Object.assign(canvas.style, { width: '160px', height: '160px', imageRendering: 'pixelated', display: 'block' })
+  const status = document.createElement('output')
+  panel.append(canvas, status)
+  document.body.append(panel)
+  let actor, peerWorker, received, closed, peerClosed, frames = 0
+  const lost = Promise.withResolvers(), restored = Promise.withResolvers(), failed = Promise.withResolvers()
+  globalThis.Worker = class {
+    constructor() {
+      if (actor) {
+        peerWorker = openWorker()
+        peerWorker.addEventListener('message', ({ data }) => {
+          if (data.type === 'closed') peerClosed?.resolve(data.resources)
+        })
+        return peerWorker
+      }
+      actor = openWorker({ fault: 'before-publication' })
+      actor.addEventListener('message', ({ data }) => {
+        if (data.type === 'test-lost') lost.resolve()
+        if (data.type === 'test-restored') restored.resolve()
+        if (data.type === 'closed') closed?.resolve(data.resources)
+      })
+      return actor
+    }
+  }
+  const player = createFreejPlayer(canvas, { text: `
+    let frameIndex = 0;
+    function scene(frame) {
+      const base = frame.vector(g => g.clear(++frameIndex === 1 ? 0x112233ff : 0x2a8862ff));
+      const ink = frame.vector(g => { g.color(0xffb451ff); g.fillRect(2, 2, 4, 4); });
+      return frame.over(frame.over(base, ink, 0.5), ink, 0.5);
+    }
+  ` }, { renderer: 'webgl2', frameStatsLimit: 2, onError: failed.reject, onFrame() {
+    frames++
+    player.pause()
+    const observation = player.rendererStatus()
+    status.textContent = observation.recovery ? 'Frame recovered on CPU after WebGL context loss' : 'WebGL 2 restored';
+    const pixel = Array.from(canvas.getContext('2d').getImageData(0, 0, 1, 1).data)
+    received.resolve({ frames, pixel, status: observation, counts: player.frameStats().latest.counts })
+  } })
+  const peerCanvas = Object.assign(document.createElement('canvas'), { width: 8, height: 8 })
+  const peerFrame = Promise.withResolvers()
+  const peer = createFreejPlayer(peerCanvas, {
+    text: 'function scene(frame) { return frame.vector(g => g.clear(0x7432a2ff)); }'
+  }, { renderer: 'webgl2', onError: peerFrame.reject, onFrame() {
+    peer.pause()
+    peerFrame.resolve({ pixel: Array.from(peerCanvas.getContext('2d').getImageData(0, 0, 1, 1).data),
+      status: peer.rendererStatus() })
+  } })
+  async function step() {
+    received = Promise.withResolvers()
+    player.play()
+    return Promise.race([received.promise, failed.promise])
+  }
+  try {
+    const mainFrame = step()
+    peer.play()
+    const [first, other] = await Promise.all([mainFrame, peerFrame.promise])
+    await lost.promise
+    globalThis.freejFinishRecovery = async () => {
+      actor.postMessage({ type: 'test-restore' })
+      await restored.promise
+      return step()
+    }
+    globalThis.freejCloseRecovery = async () => {
+      closed = Promise.withResolvers()
+      peerClosed = Promise.withResolvers()
+      player.stop()
+      peer.stop()
+      const [resources, peerResources] = await Promise.all([closed.promise, peerClosed.promise])
+      panel.remove()
+      dispose()
+      delete globalThis.freejFinishRecovery
+      delete globalThis.freejCloseRecovery
+      return { resources, peerResources }
+    }
+    return { ...first, peer: other }
+  } finally { globalThis.Worker = original }
+}
+
+export async function verifyPlayerResize(playerURL) {
+  const { createFreejPlayer } = await import(playerURL)
+  const canvas = Object.assign(document.createElement('canvas'), { width: 8, height: 8 })
+  let received, frames = 0
+  const player = createFreejPlayer(canvas, { text: `
+    function scene(frame) {
+      return frame.vector(g => g.clear(frame.width === 8 ? 0x213345ff : 0x87a9cbff));
+    }
+  ` }, { renderer: 'webgl2', frameStatsLimit: 3, onError(error) {
+    received.resolve({ error: error.code, frames })
+  }, onFrame() {
+    player.pause()
+    received.resolve({ frames: ++frames, size: [canvas.width, canvas.height],
+      pixel: Array.from(canvas.getContext('2d').getImageData(0, 0, 1, 1).data) })
+  } })
+  function step() {
+    received = Promise.withResolvers()
+    player.play()
+    return received.promise
+  }
+  try {
+    const original = await step()
+    canvas.width = 16
+    const resized = await step()
+    const restarted = await step()
+    return { original, resized, restarted }
+  } finally { player.stop() }
+}
