@@ -44,9 +44,20 @@ bool construct(JSContext *cx, unsigned argc, JS::Value *vp) {
 }
 
 struct DrawScope {
-  VectorPainter &painter;
+  Drawing &drawing;
+  CairoSurface scratch{nullptr, cairo_surface_destroy};
+  std::optional<VectorPainter> painter;
   std::size_t operations = 0;
   bool failed = false;
+
+  bool prepare(bool clear_first) {
+    if (++operations > 65536) return false;
+    if (!painter) {
+      scratch = drawing.prepare(clear_first);
+      painter.emplace(scratch.get(), drawing.paint().context());
+    }
+    return painter->ok();
+  }
 };
 
 struct Target {
@@ -67,8 +78,17 @@ struct Target {
   }
 
   template<typename Paint>
-  bool apply(Paint paint) {
-    if (scope) return ++scope->operations <= 65536 && paint(scope->painter);
+  bool apply(Paint paint, bool clear_first = false) {
+    if (scope) {
+      try {
+        return scope->prepare(clear_first) && paint(*scope->painter);
+      } catch (...) {
+        // Preparation now happens inside JS. A caught allocation error must
+        // still reject this transaction rather than publish a later operation.
+        scope->failed = true;
+        throw;
+      }
+    }
     layer->changed();
     return paint(layer->paint());
   }
@@ -132,7 +152,9 @@ bool vector_operation(JSContext *cx, unsigned argc, JS::Value *vp) {
           command.count = 4;
         }
       }
-      return target.apply([&](auto &painter) { return painter.apply(command); });
+      // Vector clear resets clipping and uses SOURCE/CLEAR for the whole target,
+      // even with translucent ink. All other first operations retain the copy.
+      return target.apply([&](auto &painter) { return painter.apply(command); }, Op == VectorOp::clear);
     };
     if (!apply()) {
       if (target.scope) target.scope->failed = true;
@@ -278,9 +300,7 @@ bool draw(JSContext *cx, unsigned argc, JS::Value *vp) {
     Target target;
     if (!target.read(cx, args.thisv()) || !target.layer) return false;
     auto &drawing = *target.layer;
-    auto scratch = drawing.copy();
-    VectorPainter painter(scratch.get(), drawing.paint().context());
-    DrawScope scope{painter};
+    DrawScope scope{drawing};
     JS::RootedObject receiver(cx, JS_NewObject(cx, &drawing_target));
     if (!receiver || !add_drawing_methods(cx, receiver)) return false;
     if (JS::GetClass(&args.thisv().toObject()) == &geometry_class &&
@@ -295,9 +315,9 @@ bool draw(JSContext *cx, unsigned argc, JS::Value *vp) {
     JS::SetReservedSlot(receiver, 0, JS::UndefinedValue());
     if (!success) return false;
     JS::RootedObject returned(cx, result.isObject() ? &result.toObject() : nullptr);
-    if (scope.failed || !painter.complete() || (returned && JS::IsPromiseObject(returned)))
+    if (scope.failed || (scope.painter && !scope.painter->complete()) || (returned && JS::IsPromiseObject(returned)))
       JS_ERROR("drawing callback failed, returned a promise, or left drawing state unbalanced");
-    drawing.publish(std::move(scratch));
+    drawing.publish(std::move(scope.scratch));
     args.rval().setBoolean(true);
     return true;
   });

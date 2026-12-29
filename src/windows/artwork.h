@@ -16,7 +16,10 @@ class Drawing {
 public:
   Drawing(int width, int height);
   CairoSurface copy() const;
+  /// Prepare callback storage; only a first whole-surface clear may omit the copy.
+  CairoSurface prepare(bool clear_first) const;
   cairo_surface_t *surface() const { return published_.get(); }
+  /// A callback without operations resets the immediate painter without publishing pixels.
   void publish(CairoSurface surface);
   VectorPainter &paint();
   void changed() { dirty_ = true; }
