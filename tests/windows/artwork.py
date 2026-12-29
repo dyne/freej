@@ -135,6 +135,11 @@ def main():
             return run(executable, "edit", "render", "--show", script, "--size", str(width), str(height),
                        "--fps", str(fps), "--duration", str(seconds), "-o", output, code=code)
 
+        parity = Path(__file__).with_name("drawing-parity.js").resolve()
+        result = run(executable, "-j", str(parity),
+                     extra_env=dict(SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy"))
+        assert result.stdout.splitlines()[-1:] == [b"PASS"], result.stdout
+
         script = "dessin animé.js"
         (work / script).write_text(DRAWING, encoding="utf-8")
         movie = "animation é.mkv"
