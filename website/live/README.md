@@ -34,6 +34,19 @@ node examples/render-node.mjs examples/retained-svg.js svg-frame.rgba 0.5
 The example writes one 320 × 192 frame as tightly packed straight-alpha RGBA
 bytes, in top-to-bottom row order.
 
+To save 300 frames at 30 fps, pipe the sequence into the SDK FFmpeg binary
+on your path. Choose a new output file. Use `live` in place of `render` to
+pace the stream for a real-time consumer. Both produce the same frame times.
+
+```sh
+node examples/render-node.mjs examples/scene.js --frames 300 30 render | \
+  ffmpeg -n -f rawvideo -pixel_format rgba -video_size 320x192 -framerate 30 -i - -c:v ffv1 -pix_fmt bgra scene.mkv
+```
+
+The example writes raw frames to standard output. FFmpeg owns the destination.
+Check both processes before using the file, since a broken pipe or script
+error can leave a shorter file.
+
 ## Embed a scene in HTML
 
 Put the package files on the same origin as the page. Serve the `.mjs` files

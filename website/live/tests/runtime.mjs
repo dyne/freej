@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert'
+import { execFileSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { WASI } from 'node:wasi'
@@ -278,5 +279,18 @@ test('render and live sequences publish every index once with independent displa
     present() { controller.abort() }, write() { assert.fail() }}), /abort/i)
   assert.equal(await host.renderFrames({...opts, write() {}}), 2)
   assert.equal(await host.renderFrames({...opts, present() {}}), 2)
+  host.close()
+})
+
+test('the Node sequence example streams only the requested RGBA pictures', async () => {
+  const host = await makeRuntime()
+  const scene = join(root, 'examples/scene.js')
+  host.load(await readFile(scene, 'utf8'), 320, 192)
+  const expected = Buffer.concat([0, 1, 2].map(i => Buffer.from(host.frame(i / 30))))
+  for (const mode of ['render', 'live']) {
+    const bytes = execFileSync(process.execPath, [join(root, 'examples/render-node.mjs'), scene,
+      '--frames', '3', '30', mode], {timeout: 15000})
+    assert.deepEqual(bytes, expected)
+  }
   host.close()
 })
