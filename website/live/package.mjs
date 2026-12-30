@@ -28,6 +28,8 @@ if (effects.length !== 172 || new Set(effects.map(effect => effect.id)).size !==
   throw new Error('Unexpected CPU frei0r inventory.')
 
 const buildOptions = {
+  // esbuild prints source paths relative to this directory in bundle comments.
+  absWorkingDir: resolve(source, '../..'),
   outdir,
   outExtension: { '.js': '.mjs' },
   bundle: true,
