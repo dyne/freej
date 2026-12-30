@@ -18,6 +18,7 @@ const shell = String.raw`
   const renderGenerate = globalThis.__freejGenerate;
   const renderBlur = globalThis.__freejBlur;
   const renderConvolution = globalThis.__freejConvolve;
+  const renderExactFilter = globalThis.__freejExactFilter;
   const renderGlow = globalThis.__freejGlow;
   delete globalThis.__freejVectorApi;
   delete globalThis.__freejInstallRender;
@@ -30,6 +31,7 @@ const shell = String.raw`
   delete globalThis.__freejGenerate;
   delete globalThis.__freejBlur;
   delete globalThis.__freejConvolve;
+  delete globalThis.__freejExactFilter;
   delete globalThis.__freejGlow;
   const createSvg = globalThis.__freejSvgCreate;
   const accessSvg = globalThis.__freejSvgAccess;
@@ -203,6 +205,8 @@ installRender(function(time, width, height, input) {
       }
       return layer(renderConvolution(id, undefined, weights, bias));
     },
+    invert(input) { return layer(renderExactFilter(layerId(input), false)); },
+    sobel(input) { return layer(renderExactFilter(layerId(input), true)); },
     glow(input, controls = {}) {
       const id = layerId(input);
       const prototype = controls && typeof controls === "object" ? getPrototypeOf(controls) : undefined;
@@ -256,7 +260,7 @@ installRender(function(time, width, height, input) {
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
 
-export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } = {}) {
+export async function createSceneRuntime(module, host, { frameStatsLimit = 0, substituteAuditedEffects = true } = {}) {
   const stats = createFrameStats(frameStatsLimit, 'wasi-cpu')
   const wasi = host ?? new WASI([], [], [
     new OpenFile(new File(new Uint8Array())),
@@ -289,7 +293,7 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
       stats?.payload(sample, 'wasm_input_copy', input.length)
     }
     stats?.add(sample, 'scene_calls')
-    const offset = record ? wasm.freej_frame_graph(seconds, withInput ? 1 : 0)
+    const offset = record ? wasm.freej_frame_graph(seconds, Number(withInput), Number(substituteAuditedEffects))
       : withInput ? wasm.freej_frame_input(seconds) : wasm.freej_frame(seconds)
     stats?.add(sample, 'plugin_updates', wasm.freej_plugin_updates())
     stats?.add(sample, 'svg_rasters', wasm.freej_svg_rasters?.() ?? 0)

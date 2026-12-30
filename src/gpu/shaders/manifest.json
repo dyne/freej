@@ -87,8 +87,8 @@
       "stage": "fragment",
       "samplers": 2,
       "uniform_buffers": 1,
-      "source_sha256": "a55a1ec06f37dc2eacd85ba4638116327c4569b39b609b9bea21b9b66216e336",
-      "artifact_sha256": "3b04e9444be0f3bbdfa61bfc073f66cfedb3836a44b49bf5899f63839f74158f"
+      "source_sha256": "e91cf28191e89d259915e6d14e2d02435dcfba4ced82f0543a09d460c311f320",
+      "artifact_sha256": "11934ba3667b0191ee510069cc48b6efa9066d3fb20f5d1069189d7ed12b86a5"
     },
     {
       "source": "fusion.frag",
@@ -107,5 +107,5 @@
       "artifact_sha256": "0408900594c0092465d57fa6b6e71f8980553e8061aa2f02ec2bef57d39779bc"
     }
   ],
-  "portable_sha256": "87bbaebdccb07f1f4bd256449efa05f7b3bb07d8d5c9febe1d6527167348b28d"
+  "portable_sha256": "67fa6cd1c63fea738455a5d483289a820ce9d856135a555f79bfd0a433d61fba"
 }

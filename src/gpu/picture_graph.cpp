@@ -18,12 +18,15 @@ FrameToken execute_picture_graph(DeviceOwner &owner,std::uint64_t output,freej_e
   if(count>capacity.nodes){picture_graph_cpu(graph,"gpu-graph-node-limit");return {};}
   std::vector<freej_ops::GraphNode> nodes;
   nodes.reserve(count);
-  for(const auto &node:graph.nodes) {
+  for(unsigned i=0;i<count;++i) {
+    const auto &node=graph.nodes[i];
     using Kind=freej_ops::GraphKind;
     auto kind=Kind::cpu;
     if(node.kind==PictureGraphNode::native)
       kind=FREEJ_NATIVE_GPU_EFFECTS || std::holds_alternative<TransitionPlan>(node.plan)
           ? Kind::supported : Kind::unsupported;
+    else if(FREEJ_NATIVE_GPU_EFFECTS && !graph.prepare_audited.empty() && graph.prepare_audited[i])
+      kind=Kind::supported;
     std::uint64_t bytes=0;
     if(!freej_ops::image_bytes(node.layout.width,node.layout.height,UINT64_MAX,bytes))
       throw std::runtime_error("invalid graph extent");
@@ -183,6 +186,7 @@ FrameToken execute_picture_graph(DeviceOwner &owner,std::uint64_t output,freej_e
       current=i;
       const auto &node=graph.nodes[i];
       if(scheduled[i].gpu) {
+        if(node.kind==PictureGraphNode::plugin)graph.prepare_audited[i]();
         std::vector<GraphTextureInput> inputs;
         for(auto index:node.inputs) {
           GraphTextureInput input;if(scheduled[index].gpu)input.resident=tokens[index];

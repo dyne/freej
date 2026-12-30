@@ -3,7 +3,8 @@
 #include <frei0r/bundle.h>
 #include <frei0r-inventory.h>
 #include "filter_chain.h"
-#include "still_effect_audit.h"
+#include "frei0r_effect_audit.h"
+#include "portable_operations.h"
 #include "../../src/windows/mix.h"
 #include <algorithm>
 #include <array>
@@ -60,18 +61,22 @@ Pixels fixture(int w, int h, int kind) {
   Pixels in(std::size_t(w)*h);
   constexpr unsigned alpha[] = {0,1,127,254,255};
   for (int y=0;y<h;++y) for(int x=0;x<w;++x) {
-    const unsigned r = kind==0 ? 37 : kind==2 ? ((x+y)%2)*255 : (x*7+y*3)%256;
-    const unsigned g = kind==0 ? 91 : kind==2 ? (x%2)*239 : (x*2+y*11)%256;
-    const unsigned b = kind==0 ? 149 : kind==2 ? (y%2)*197 : (x*13+y*5)%256;
-    const unsigned a = kind==3 ? 0 : kind==4 ? alpha[(x+y)%5] : 255;
-    in[y*w+x] = (a<<24)|(r<<16)|(g<<8)|b;
+    if(kind==5) {
+      in[y*w+x] = x==0 && y==h-2 ? 0x005f0177u : x==w-1 && y==0 ? 0x7ffa1025u : 0;
+    } else {
+      const unsigned r = kind==0 ? 37 : kind==2 ? ((x+y)%2)*255 : (x*7+y*3)%256;
+      const unsigned g = kind==0 ? 91 : kind==2 ? (x%2)*239 : (x*2+y*11)%256;
+      const unsigned b = kind==0 ? 149 : kind==2 ? (y%2)*197 : (x*13+y*5)%256;
+      const unsigned a = kind==3 ? 0 : kind==4 ? alpha[(x+y)%5] : 255;
+      in[y*w+x] = (a<<24)|(r<<16)|(g<<8)|b;
+    }
   }
   return in;
 }
 
 void pixels() {
   Context env;
-  const char *names[] = {"constant","ramp","checker","hidden-rgb","alpha"};
+  const char *names[] = {"constant","ramp","checker","hidden-rgb","alpha","border-impulses"};
   for (const char *id : {"sobel","invert0r"}) {
     const bool invert = std::string(id)=="invert0r";
     const auto prototype=lookup(env,id);
@@ -80,9 +85,13 @@ void pixels() {
       const auto [w,h]=size;
       auto effect=instance(prototype);
       freej_engine::FilterChain chain; chain.add(effect);
-      for (int kind=0;kind<5;++kind) {
+      for (int kind=0;kind<int(std::size(names));++kind) {
         const auto in=fixture(w,h,kind), oracle=expected(in,w,h,invert);
         require(in!=oracle,"fixture cannot distinguish skipped effect");
+        Pixels scalar(in.size());
+        freej_ops::exact_filter_pixels(invert ? freej_ops::Operation::invert : freej_ops::Operation::sobel,
+            in.data(),scalar.data(),unsigned(w),unsigned(h));
+        require(scalar==oracle,"portable operation differs from independent plugin oracle");
         // Pitched rows plus a deliberately unaligned start; poison all padding.
         const int stride=w+5;
         Pixels padded(std::size_t(stride)*h+1,0xdeadc0de);
@@ -216,6 +225,38 @@ void identities() {
   std::string corrupt=FREEJ_INVENTORY_ARCHIVE_SHA256; corrupt[0]=corrupt[0]=='0'?'1':'0';
   require(!freej_engine::audited_still_archive(corrupt),"changed archive admitted");
   pass("archive/unknown-missing-changed-excluded");
+  auto classify = [](std::string_view digest, const void *selected, const f0r_plugin_info_t &info) {
+    return freej_engine::audit_effect(freej_engine::Frei0rBundle::native, digest, selected, info);
+  };
+  for (const char *id : {"invert0r", "sobel"}) {
+    const auto *selected = f0r_bundle_plugin_by_id(id);
+    require(selected, "audit registry entry missing");
+    f0r_plugin_info_t info{};
+    selected->get_plugin_info(&info);
+    require(std::string_view(classify(corrupt, selected, info).status) == "unverified-archive",
+            "changed archive with canonical descriptor admitted");
+    const auto duplicate = *selected;
+    require(std::string_view(classify(FREEJ_INVENTORY_ARCHIVE_SHA256, &duplicate, info).status) ==
+            "unverified-provider", "substituted descriptor with the same ID admitted");
+    const auto known = [&](const f0r_plugin_info_t &advertised) {
+      return classify(FREEJ_INVENTORY_ARCHIVE_SHA256, selected, advertised);
+    };
+    require(known(info).filter != freej_engine::AuditedFilter::none, "known provider excluded");
+    const auto rejects = [&](f0r_plugin_info_t bad) {
+      require(std::string_view(known(bad).status) == "provider-contract",
+              "changed controls, channel order or version admitted");
+    };
+    auto bad = info;
+    bad.num_params = 1;
+    rejects(bad);
+    bad = info;
+    bad.color_model = F0R_COLOR_MODEL_BGRA8888;
+    rejects(bad);
+    bad = info;
+    ++bad.minor_version;
+    rejects(bad);
+    pass(std::string("identity/") + id + "/archive-duplicate-controls-layout-version");
+  }
   Freior unopened;
   require(unopened.audited_still_effect()==Effect::none,"unopened provider admitted");
   std::shared_ptr<FilterInstance> retained;

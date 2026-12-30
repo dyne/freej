@@ -100,6 +100,7 @@ var Picture = (function () {
         'native:brightness': {amount:[-1,1]}, 'native:contrast': {amount:[0,2]},
         'native:saturation': {amount:[0,2]}, 'native:chroma-key': {key:'rgb',threshold:[0,1],softness:[0,1]},
         'native:gaussian-blur': {radius:[0,8,true]},
+        'native:invert': {}, 'native:sobel': {},
         'native:convolution3x3': {weights:'kernel',bias:[-2147483648,2147483647,true],preset:'convolution-preset'},
         'native:glow': {radius:[0,8,true],threshold:[0,255,true],spread:[0,255,true],gain:[0,255,true],color:[0,16777215,true]},
         'native:crossfade': {progress:[0,1]}, 'native:wipe-left': {progress:[0,1]},

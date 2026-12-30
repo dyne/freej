@@ -97,12 +97,12 @@ try:
         assert byname['diamond']['calls']==2
         assert byname['large-clock']['sample']['pluginCalls']==1
         if fixture: assert byname['large-clock']['frame']['pixels'][-2:]==list(struct.unpack('<2I',struct.pack('<d',1e12)))
-        expected={'all-native':(4,0,0),'convolution':(2,0,0),'glow':(2,0,0),'all-plugin':(0,0,0),'plugin-gpu':(2,1,0),
+        expected={'invert':(2,0,0),'sobel':(2,0,0),'all-native':(4,0,0),'convolution':(2,0,0),'glow':(2,0,0),'all-plugin':(0,0,0),'plugin-gpu':(2,1,0),
                   'gpu-plugin-gpu':(4,1,1),'diamond':(5,0,0),'mixer2':(3,0,0),
                   'mixer3':(4,0,0),'cpu-diamond':(3,2,1),'screen-source':(1,1,0),'shared-plugin':(3,1,1)}
-        ordered={'all-native':'GGGG','convolution':'GG','glow':'GG','all-plugin':'CCCC','plugin-gpu':'CCCGG','gpu-plugin-gpu':'GGCCGG',
+        ordered={'invert':'GG','sobel':'GG','all-native':'GGGG','convolution':'GG','glow':'GG','all-plugin':'CCCC','plugin-gpu':'CCCGG','gpu-plugin-gpu':'GGCCGG',
                  'diamond':'GGGGG','mixer2':'GGG','mixer3':'GGGG','cpu-diamond':'GGCCCG','screen-source':'CG','shared-plugin':'GGCCG'}
-        sampled={'all-native':(4,0,1),'convolution':(2,0,1),'glow':(2,0,1),'all-plugin':(0,0,0),'plugin-gpu':(2,1,1),
+        sampled={'invert':(2,0,1),'sobel':(2,0,1),'all-native':(4,0,1),'convolution':(2,0,1),'glow':(2,0,1),'all-plugin':(0,0,0),'plugin-gpu':(2,1,1),
                  'gpu-plugin-gpu':(4,1,2),'diamond':(5,0,1),'mixer2':(3,0,1),
                  'mixer3':(4,0,1),'cpu-diamond':(2,0,1),'screen-source':(0,0,0),'shared-plugin':(2,0,1)}
         if data['builtin']:
@@ -116,6 +116,25 @@ try:
         glow_pixels=glow_oracle(input_pixels,32,16,GLOW_CONTROLS[4])
         expected_glow=[(a<<24)|(r<<16)|(g<<8)|b for r,g,b,a in zip(*[iter(glow_pixels)]*4)]
         assert byname['glow']['frame']['pixels']==expected_glow,'glow graph oracle'
+        assert byname['invert']['frame']['pixels']==[
+            ((255-r)<<16)|((255-g)<<8)|(255-b) for r,g,b,_ in input_pixels],'inverted hidden RGB'
+        sobel=[]
+        for y in range(16):
+            for x in range(32):
+                position=y*32+x
+                rgb=input_pixels[position][:3]
+                if 0<x<31 and 0<y<15:
+                    rgb=[]
+                    for lane in range(3):
+                        gx=gy=0
+                        for dy in (-1,0,1):
+                            for dx in (-1,0,1):
+                                value=input_pixels[position+dy*32+dx][lane]
+                                gx+=value*dx*(2-abs(dy))
+                                gy+=value*dy*(2-abs(dx))
+                        rgb.append(min(255,abs(gx)+abs(gy)))
+                sobel.append((rgb[0]<<16)|(rgb[1]<<8)|rgb[2])
+        assert byname['sobel']['frame']['pixels']==sobel,'Sobel RGB, alpha and copied-border oracle'
         for name,(gpu,uploads,downloads) in expected.items():
             row=byname[name];t=row['render'];on=selected=='vulkan' and effects
             for kind,counts in [('render',(gpu,uploads,downloads)),('sample',sampled[name])]:
@@ -124,7 +143,7 @@ try:
                 if transition_only:want=(1,2 if name=='cpu-diamond' else 1,0)
                 assert (part['gpuNodes'],part['uploads'],part['downloads'])==want,(name,kind,part)
                 assert (part['uploadBytes'],part['downloadBytes'])==(want[1]*2048,want[2]*2048),(name,kind,part)
-                if name=='convolution': assert part.get('draws',0)==(2 if on else 0),(name,kind,part)
+                if name in ('convolution','invert','sobel'): assert part.get('draws',0)==(2 if on else 0),(name,kind,part)
                 if name=='glow': assert part.get('draws',0)==(5 if on else 0),(name,kind,part)
                 modes=ordered[name]
                 if kind=='sample' and name=='screen-source':modes='CC'
@@ -246,27 +265,37 @@ try:
             assert p.returncode == 0, (p.returncode, p.stdout[-500:], p.stderr[-500:])
             assert target.read_bytes() == struct.pack('<512I', *last_procedural), 'committed procedural target differs'
             validate_procedural(p.stdout, True, output, 'procedural-native')
-            late=output/'late.js'
-            late.write_text('try { include('+json.dumps(str(helper))+');\n'+
-                'var rows=Picture.catalog().effects; var builtin=rows.some(function(e){return e.id==="builtin:xfade0r";});\n'+
-                'var id=builtin?"builtin:xfade0r":rows.filter(function(e){return e.display_name==="Transition_fixture";})[0].id;\n'+
-                'var a=Picture.native("native:source",[],{width:32,height:16});\n'+
-                'var up=Picture.native("native:brightness",[a],{amount:.1});\n'+
-                'var plugin=Picture.mix(id,[up,a],builtin?{p1:.5}:{});\n'+
-                'var first=Picture.native("native:contrast",[plugin],{amount:1.2});\n'+
-                'var out=Picture.native("native:saturation",[first],{amount:.5});\n'+
-                'try {out.render(new Screen(),.125);throw new Error("accepted late failure");}\n'+
-                'catch(e) {if(String(e).indexOf("GPU submission failed")<0)throw e;}\n'+
-                'echo("LATE:"+JSON.stringify(picture_trace())); quit();\n'+
-                '} catch(e) {echo("GRAPH_ERROR:"+String(e));quit();}\n')
-            tracefile=output/'late-plugin.trace';env['FREEJ_EFFECT_TRACE']=str(tracefile)
-            p=native_run('late',[driver,str(late),str(output/'late.argb'),'late'],60)
-            assert p.returncode==0,(p.returncode,p.stdout[-1500:],p.stderr[-1000:])
-            rows=[json.loads(line[5:]) for line in p.stdout.splitlines() if line.startswith(b'LATE:')]
-            assert len(rows)==1 and rows[0]['reason']=='failed-no-replay' and rows[0]['pluginCalls']==1 and rows[0]['gpuNodes']==2,rows
-            assert rows[0]['cpuNodes']>=0
-            if fixture: assert tracefile.read_text().splitlines().count('transition-fixture update2')==1
-            (output/'late-trace.json').write_text(json.dumps(rows[0],indent=2)+'\n')
+            late_cases = [
+                ('late', 'native:sobel', {}, 'native:invert', {}),
+                ('late-fused', 'native:brightness', {'amount': .1}, 'native:contrast', {'amount': 1.2}),
+            ]
+            for label, earlier, early_controls, failed, fail_controls in late_cases:
+                late = output/(label+'.js')
+                late.write_text('try { include('+json.dumps(str(helper))+');\n'+
+                    'var rows=Picture.catalog().effects; var builtin=rows.some(function(e){return e.id==="builtin:xfade0r";});\n'+
+                    'var id=builtin?"builtin:xfade0r":rows.filter(function(e){return e.display_name==="Transition_fixture";})[0].id;\n'+
+                    'var a=Picture.native("native:source",[],{width:32,height:16});\n'+
+                    f'var up=Picture.native("{earlier}",[a],{json.dumps(early_controls)});\n'+
+                    'var plugin=Picture.mix(id,[up,a],builtin?{p1:.5}:{});\n'+
+                    f'var first=Picture.native("{failed}",[plugin],{json.dumps(fail_controls)});\n'+
+                    'var out=Picture.native("native:saturation",[first],{amount:.5});\n'+
+                    'try {out.render(new Screen(),.125);throw new Error("accepted late failure");}\n'+
+                    'catch(e) {if(String(e).indexOf("GPU submission failed")<0)throw e;}\n'+
+                    'echo("LATE:"+JSON.stringify(picture_trace())); quit();\n'+
+                    '} catch(e) {echo("GRAPH_ERROR:"+String(e));quit();}\n')
+                tracefile=output/(label+'-plugin.trace');env['FREEJ_EFFECT_TRACE']=str(tracefile)
+                p=native_run(label,[driver,str(late),str(output/(label+'.argb')),'late'],60)
+                assert p.returncode==0,(label,p.returncode,p.stdout[-1500:],p.stderr[-1000:])
+                rows=[json.loads(line[5:]) for line in p.stdout.splitlines() if line.startswith(b'LATE:')]
+                assert len(rows)==1,(label,rows)
+                trace=rows[0]
+                assert (trace['reason'],trace['pluginCalls'],trace['gpuNodes'])==('failed-no-replay',1,2),(label,trace)
+                assert trace['failedId']==failed and trace['steps'][1]['id']==earlier,(label,trace)
+                assert [step['node'] for step in trace['steps']]==[0,1,2],(label,trace)
+                assert trace['planned'][3:]==[{'id':failed,'node':3,'mode':'gpu'},
+                                              {'id':'native:saturation','node':4,'mode':'gpu'}],(label,trace)
+                if fixture: assert tracefile.read_text().splitlines().count('transition-fixture update2')==1
+                (output/(label+'-trace.json')).write_text(json.dumps(trace,indent=2)+'\n')
         for selected in ('worker','guard'):
             probe=output/(selected+'.js')
             probe.write_text('try { include('+json.dumps(str(helper))+');\n'+

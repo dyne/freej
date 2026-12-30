@@ -25,7 +25,7 @@ void registry() {
     "native:crossfade", "native:wipe-left", "native:wipe-right", "native:wipe-up",
     "native:wipe-down", "native:luma-matte", "native:gaussian-blur", "native:source"
   };
-  constexpr unsigned arities[] = {1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 1, 0, 2, 0, 1, 1};
+  constexpr unsigned arities[] = {1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 1, 0, 2, 0, 1, 1, 1, 1};
   for (unsigned i = 0; i < std::size(arities); ++i) {
     const auto id = Operation(i + 1);
     const auto *info = describe(1, id);
@@ -43,6 +43,7 @@ void registry() {
   const auto *solid = describe(1, Operation::solid);
   const auto *kernel = describe(1, Operation::convolution);
   const auto *glow = describe(1, Operation::glow);
+  const auto *sobel = describe(1, Operation::sobel);
   check(blur->border == Border::clamp && blur->alpha == Alpha::filter &&
         blur->quantization == Quantization::q14_per_axis, "incorrect blur domain");
   check(source->clock == Clock::generator_ns && source->extent == Extent::explicit_output &&
@@ -54,6 +55,9 @@ void registry() {
         kernel->quantization == Quantization::q8_8, "incorrect convolution domain");
   check(native_operation("native:glow") == Operation::glow && glow->clock == Clock::none &&
         glow->border == Border::clamp && glow->alpha == Alpha::straight_over, "incorrect glow domain");
+  check(native_operation("native:invert") == Operation::invert && native_operation("invert0r") == Operation{} &&
+        native_operation("native:sobel") == Operation::sobel && native_operation("sobel") == Operation{} &&
+        sobel->border == Border::copy && sobel->alpha == Alpha::preserve, "incorrect filter identity or border");
 }
 
 void controls() {

@@ -32,6 +32,66 @@ and columns unchanged. Invert0r replaces each RGB byte with `255-channel` and
 copies alpha. Both process hidden RGB when alpha is zero. Image analysis uses
 different semantics and cannot replace either plugin.
 
+## Provider eligibility for live effects
+
+The WASI bundle is built from locked frei0r revision
+`8bd7873af265493b69b39f5274851bfca59ebefd`. Both files in the source table
+have the same hashes as in the pinned native bundle. The ABI headers, Sobel
+support headers, descriptor template and registry template also match.
+The reactor links the WASI SDK's debug-stripped archive with SHA-256
+`97f67bb8f05f923f09bcf29c5409f22c96c71b5d9f9128c913530d08e46cc05c`.
+Stripping removes build paths from debug data. CMake hashes the archive it
+actually links and checks the two plugin source files in the smoke build.
+If stripping is unavailable, the original archive links and uses its own
+digest for admission.
+
+| Registry ID | Plugin version | Type and byte layout | Per-instance state |
+|---|---|---|---|
+| `invert0r` | 0.9 | Filter, RGBA8888, no controls | Width and height only |
+| `sobel` | 0.2 | Filter, RGBA8888, no controls | Width and height only |
+
+Both providers ignore timestamps and use their ordinary construction and
+destruction callbacks. The audit checks the selected canonical descriptor
+pointer, descriptor version, callback shape, frei0r ABI, plugin version, color
+model and parameter count. Frame admission still uses the host's limits.
+The native frei0r boundary accepts dimensions divisible by eight from 8 to
+2048. The WASI reactor further limits each extent to 1024. The plugin
+boundary uses contiguous 32-bit pixels. The WASI host swaps red and blue
+between its internal words and the plugin's RGBA bytes.
+
+The reactor's host-only `freej_effect_audit` export reports the two rows.
+`unverified-source` and `unverified-archive` identify build exclusions.
+`missing-provider`, `unverified-provider` and `provider-contract` identify
+registry or metadata exclusions. A directory module or DLL is unaudited,
+including modules advertising the same name or version. An `eligible`
+provider still needs an eligible frame and renderer.
+
+The browser records eligible calls into its WebGL frame graph after the
+original slot setup and control validation. Each filter uses one integer
+texture pass. A CPU consumer can materialize the operation from the same
+evaluated graph. A failed submission reuses that graph for recovery, including
+the results of any CPU plugins already called during evaluation. CPU scene
+rendering and unaudited providers retain the original plugin updates. Host
+embeddings can set `substituteAuditedEffects: false` on `createSceneRuntime`
+to keep those calls during graph recording as well.
+
+Native Picture graphs can select the same replacement for a canonical
+provider in the audited bundle. The native graph preflights its normal budget
+and observes the original construction and reset boundary. Unsuitable or
+CPU-only graphs execute the original placement once. A failed submission
+preserves the graph's existing failure and publication behavior. The existing
+CPU renderer and effects-disabled build keep the original plugin calls. The
+software-Vulkan directory-provider build uses the original modules and can
+exercise the explicit operations. The audited strict-static profile has no
+Vulkan backend.
+Linux ImageLayer keeps its audited CPU still cache.
+
+Use `frame.invert(input)` or `frame.sobel(input)` to request the portable
+operation explicitly in the browser. Native shows use
+`Picture.native("native:invert", [input], {})` and
+`Picture.native("native:sobel", [input], {})`. The shipped scenes
+`audited-filters.js` and `gpu-audited-effects.js` exercise both modes.
+
 `frei0r-still-audit` checks independent scalar pixel oracles on constant, ramp,
 checker, hidden RGB and mixed-alpha inputs at three times. It exercises padded,
 unaligned caller rasters, minimum extents and each maximum extent. It checks

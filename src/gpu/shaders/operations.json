@@ -17,7 +17,9 @@
     { "id": 13, "name": "straight_over", "arity": 2, "kernel": "over" },
     { "id": 14, "name": "solid", "arity": 0, "kernel": "solid" },
     { "id": 15, "name": "convolution", "arity": 1, "kernel": "blur", "mode": 2 },
-    { "id": 16, "name": "glow", "arity": 1, "kernel": "blur", "mode": 3 }
+    { "id": 16, "name": "glow", "arity": 1, "kernel": "blur", "mode": 3 },
+    { "id": 17, "name": "invert", "arity": 1, "kernel": "blur", "mode": 5 },
+    { "id": 18, "name": "sobel", "arity": 1, "kernel": "blur", "mode": 6 }
   ],
   "kernels": {
     "color": {
@@ -32,7 +34,7 @@
     },
     "blur": {
       "native": { "source": "blur.frag", "uniform_bytes": 64, "sampler_bindings": [0, 1] },
-      "fixtures": ["spatial", "convolution", "glow"],
+      "fixtures": ["spatial", "convolution", "glow", "audited_effects"],
       "constants": { "q14_denominator": 16384, "max_radius": 8, "convolution_q8_denominator": 256, "convolution_taps": 9, "glow_composite_mode": 4 }
     },
     "checker": {
@@ -62,6 +64,7 @@
     "convolution": { "file": "tests/gpu/convolution.py", "sha256": "bf98361bf0fcae92beb69747a5a41052eda0fa424b6bc6eecb80515162dc242e" },
     "fusion": { "file": "tests/gpu/fusion.py", "sha256": "70504456c2549fd0806889e973d8d80c79ce3fb5770c11292a7707cf202772a5" },
     "glow": { "file": "tests/gpu/glow.py", "sha256": "cd533a1c036ba1a819aa3212902ea221f1a26af130f805521b3f7aefa98b4608" },
+    "audited_effects": { "file": "tests/gpu/graph.py", "sha256": "f09d53bcd4fd4a61d84b7904c81b52c3cfca20ca5129500d5117762eb095755f" },
     "wasm_cpu": { "file": "website/live/tests/cpu-reference.json", "sha256": "b7293665099962b3f3fedcb30c8d18af385710a076e62680b7bb4a90b519b988" },
     "webgl_checker": { "file": "tests/gpu/shader-checker.json", "sha256": "fc62c08cb6aa05f776e6024f09a8c351df79ae8441a9c21fac92425f15bb2351" }
   },

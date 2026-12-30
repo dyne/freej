@@ -72,7 +72,8 @@ function scene(frame, seconds) {
     return output;
 }
 `)
-for (const name of ['scene.js', 'retained-svg.js', 'placed-svg.js', 'liquid-emblem.js', 'color.js', 'transition.js', 'procedural.js', 'glow.js'])
+for (const name of ['scene.js', 'retained-svg.js', 'placed-svg.js', 'liquid-emblem.js', 'color.js', 'transition.js',
+  'procedural.js', 'glow.js', 'audited-filters.js'])
   await stamp('examples/' + name)
 
 async function versionExample(name, references) {

@@ -1,4 +1,4 @@
-// Private WASI frame descriptor, version 10. Words are little-endian u32
+// Private WASI frame descriptor, version 11. Words are little-endian u32
 // except over opacity (f64) and color amount (i32).
 // Header: version, node count, width, height, output ID (IDs start at 1).
 // Source: 0, offset, length, SVG instance lo/hi, raster lo/hi, 0, 0.
@@ -13,10 +13,11 @@
 // Convolution: 13, source ID, i32 Q8 bias, nine i16 Q8 weights, then zeros.
 // Glow: 14, source ID, byte radius/threshold/spread/gain, RGB24, nine u16 Q14 weights and a zero u16.
 // SVG placement: 15, source ID, signed x/y, width/height, opacity and flags, two crop edge pairs.
+// Exact filter: 16, source ID, mode (0 invert, 1 Sobel), then zeros.
 // Sources are immutable until the next evaluation. Input IDs precede uses.
 export const frameGraph = new WeakMap()
 
-const version = 10
+const version = 11
 const headerBytes = 20
 const nodeBytes = 36
 const maxNodes = 16
@@ -82,6 +83,10 @@ export function readFrameGraph(buffer, offset, width, height) {
         throw invalid()
       nodes.push(Object.freeze({ kind: 'svg-placement', source: first, x, y, w, h,
         opacity: mode & 255, flags: mode >>> 8, clip: Object.freeze([left, top, right, bottom]) }))
+    } else if (kind === 16) {
+      if (first < 1 || first >= id || second > 1 || word(node, 3) || word(node, 4) || tail.some(Boolean))
+        throw invalid()
+      nodes.push(Object.freeze({ kind: 'audited-filter', source: first, mode: second }))
     } else if (kind === 8) {
       const mode = second
       const amount = node.getInt32(12, true)

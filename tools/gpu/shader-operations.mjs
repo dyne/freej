@@ -16,7 +16,8 @@ const operations = [
   ['chroma_key', 1, 'color', 3], ['crossfade', 2, 'transition', 0], ['wipe_left', 2, 'transition', 1],
   ['wipe_right', 2, 'transition', 2], ['wipe_up', 2, 'transition', 3], ['wipe_down', 2, 'transition', 4],
   ['luma_matte', 3, 'transition', 5], ['gaussian_blur', 1, 'blur'], ['checker', 0, 'checker'],
-  ['straight_over', 2, 'over'], ['solid', 0, 'solid'], ['convolution', 1, 'blur', 2], ['glow', 1, 'blur', 3]
+  ['straight_over', 2, 'over'], ['solid', 0, 'solid'], ['convolution', 1, 'blur', 2], ['glow', 1, 'blur', 3],
+  ['invert', 1, 'blur', 5], ['sobel', 1, 'blur', 6]
 ].map(([name, arity, kernel, mode], index) => ({
   id: index + 1, name, arity, kernel, ...(mode === undefined ? {} : { mode })
 }))
@@ -36,6 +37,7 @@ const fixtures = {
   spatial: 'tests/gpu/spatial.py',
   convolution: 'tests/gpu/convolution.py',
   glow: 'tests/gpu/glow.py',
+  audited_effects: 'tests/gpu/graph.py',
   fusion: 'tests/gpu/fusion.py',
   wasm_cpu: 'website/live/tests/cpu-reference.json',
   webgl_checker: 'tests/gpu/shader-checker.json'
@@ -45,7 +47,7 @@ const kernelSources = {
   checker: 'generate.frag', solid: 'solid.frag', fusion: 'fusion.frag'
 }
 const kernelFixtures = {
-  color: ['color'], transition: ['transition'], blur: ['spatial', 'convolution', 'glow'],
+  color: ['color'], transition: ['transition'], blur: ['spatial', 'convolution', 'glow', 'audited_effects'],
   checker: ['spatial', 'webgl_checker'], over: ['wasm_cpu'], solid: ['spatial'], fusion: ['fusion']
 }
 

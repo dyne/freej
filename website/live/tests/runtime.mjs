@@ -22,6 +22,46 @@ const module = await WebAssembly.compile(await readFile(join(root, 'freej-web.wa
 const makeRuntime = async options =>
   createSceneRuntime(module, new WASI({ version: 'preview1', args: [], env: {} }), options)
 
+test('audited frei0r registry identifies only the pinned providers', async () => {
+  const wasi = new WASI({ version: 'preview1', args: [], env: {} })
+  const instance = await WebAssembly.instantiate(module, wasi.getImportObject())
+  wasi.initialize(instance)
+  const wasm = instance.exports
+  assert.equal(typeof wasm.freej_effect_audit, 'function', 'the reactor must expose its provider audit')
+  const start = wasm.freej_effect_audit()
+  const bytes = new Uint8Array(wasm.memory.buffer)
+  const audit = JSON.parse(new TextDecoder().decode(bytes.subarray(start, bytes.indexOf(0, start))))
+  assert.deepEqual(audit, [
+    { id: 'invert0r', status: 'eligible' },
+    { id: 'sobel', status: 'eligible' }
+  ])
+})
+
+test('frei0r slots keep dispatching controls and invisible temporal effects', async () => {
+  const host = await makeRuntime({ frameStatsLimit: 5 })
+  host.load(`
+function scene(frame, time) {
+  const base = frame.vector(g => {
+    g.color(0x203040ff);
+    g.fillRect(0, 0, 8, 8);
+  });
+  const candidate = frame.filter(base, time < 2 ? "invert0r" : "sobel");
+  const brightness = frame.filter(candidate, "brightness", { p1: time === 1 ? 1 : 0.5 });
+  const temporal = frame.filter(brightness, "delay0r", { p1: 0.25 });
+  return frame.over(brightness, temporal, 0);
+}
+`, 8, 8)
+  try {
+    const pixel = time => Array.from(host.frame(time).slice(0, 4))
+    assert.deepEqual(pixel(0), [223, 207, 191, 255])
+    assert.deepEqual(pixel(1), [255, 255, 255, 255])
+    assert.deepEqual(pixel(2), [32, 48, 64, 255])
+    assert.deepEqual(pixel(3), [32, 48, 64, 255])
+    assert.deepEqual(pixel(0), [223, 207, 191, 255])
+    assert.deepEqual(host.frameStats().frames.map(frame => frame.counts.plugin_updates), [3, 3, 3, 3, 3])
+  } finally { host.close() }
+})
+
 testNativeColor(test, makeRuntime, () => readFile(join(root, 'examples/color.js'), 'utf8'))
 testNativeTransition(test, makeRuntime)
 testNativeGenerator(test, makeRuntime)
