@@ -159,6 +159,24 @@ total draws, allocated texture bytes, peak texture storage, fallbacks,
 worker bitmap transfer and logical canvas presentation. Bitmap transfer byte
 counts remain unknown because the browser manages its internal copies.
 
+The worker combines consecutive brightness, contrast and saturation edits into
+one draw for each group of up to eight. Each edit still rounds and clamps its
+logical byte values. Keying, spatial effects, transitions, shared intermediates
+and CPU-produced plugin results separate runs. `color_passes` reports the
+submitted draws. Indexed delivery observes the final logical bytes.
+
+The worker reuses texture slots after the last sampling command in its
+ordered WebGL context. It waits for the frame fence before accepting a new
+frame into that pool. Texture slots that still contain a CPU source keep an
+owned copy of its packed bytes. A later source can reuse the upload while all
+bytes match, including hidden RGB. Resize, context loss and retirement clear
+the copies with the textures. The worker reserves matching sources before
+recording draws and uses separate scratch where the texture budget allows.
+A changed source can replace its old upload without discarding other sources.
+When the pool is full, an unused cached source can make room for a draw.
+Texture counters include retained GPU slots. The worker owns at most one
+byte copy per cached input position.
+
 The packaged `deployment.json` records SHA-256 fingerprints of the delivered
 files. Packaged examples and the VitePress demo use the current fingerprint in
 asset URLs. A changed WASI binary changes the worker and player URLs as well.

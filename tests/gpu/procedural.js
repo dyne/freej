@@ -6,7 +6,6 @@ const checker = Picture.native("native:source", [], {width, height, seed: 0xff01
 const solid = Picture.native("native:solid", [], {width, height, color: 0x15213cff});
 const overlay = new VectorLayer(width, height);
 if (!add_layer(overlay)) throw Error("attach procedural foreground");
-overlay.start();
 const output = new Screen();
 const rows = [];
 let raster = false;
@@ -23,6 +22,7 @@ for (const [seconds, toggle] of ticks) {
     const background = Picture.native("native:crossfade", [solid, graded], {progress:16448 / 65536});
     let scene = background;
     if (raster) {
+        overlay.start();
         const x = Math.floor(seconds * 48) % 27;
         overlay.draw(g => {
             g.clear(0);
@@ -44,6 +44,7 @@ for (const [seconds, toggle] of ticks) {
             if (Date.now() >= deadline) throw Error("procedural foreground did not publish");
             run(0);
         }
+        overlay.stop();
         // The opaque foreground is also a mask. At the selected threshold
         // transparent black chooses the background and ink retains itself.
         scene = Picture.native("native:luma-matte", [overlay, background, overlay], {progress:1 / 256});

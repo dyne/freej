@@ -78,6 +78,7 @@ public:
 private:
     friend FrameAdmission render_editor_preview(DeviceOwner&,std::uint64_t,const freej_edit::SequencePreview&,bool,std::shared_ptr<const void>);
     friend bool encode_picture_color(DeviceOwner&,FrameToken,const ColorPlan&,const std::vector<GraphTextureInput>&);
+    friend bool encode_picture_color_run(DeviceOwner&,FrameToken,const std::vector<ColorPlan>&,const std::vector<GraphTextureInput>&);
     friend bool encode_picture_spatial(DeviceOwner&,FrameToken,const SpatialPlan&,const std::vector<GraphTextureInput>&);
     friend bool encode_picture_transition(DeviceOwner&,FrameToken,const TransitionPlan&,const std::vector<GraphTextureInput>&);
     friend FrameAdmission render_transition(DeviceOwner&,std::uint64_t,const TransitionInput&,bool);

@@ -714,7 +714,7 @@ void defer_live_for_test(ViewPort &screen,int mode) {
 freej_engine::FrameLease capture_live(ViewPort &screen) {
   freej_engine::FrameLease result;
   DeviceOwner::dispatch([&]{auto it=outputs.find(&screen);if(it!=outputs.end())
-    result=it->second->cpu_device?it->second->cached:it->second->canvas->capture(false,true);});
+    result=it->second->cpu_device?it->second->cached:it->second->canvas->capture(true,true);});
   return result;
 }
 LiveStats live_stats(ViewPort &screen) {

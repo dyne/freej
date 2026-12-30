@@ -114,6 +114,7 @@ bool HistoryCanvas::submit() {
       timestamp_=p.input.timestamp;picture_=p.reported_picture;
       if(p.input.presentation_seed)cpu_revision_=revision_;
       else {cpu_.reset();cpu_revision_=0;}
+      gpu_observation_.reset();
       snapshots_.clear();
       if(p.reset){reset_=false;++costs_.resets;}
       const auto draws=std::count_if(p.plans.begin(),p.plans.end(),[](const auto &plan){return !plan.empty();});
@@ -165,7 +166,7 @@ bool HistoryCanvas::commit_picture(GraphTextureInput source,FrameToken reserved,
     if(!submitted){pool.cancel(reserved);return;}
     if(committed_)pool.release(committed_);
     committed_=reserved;epoch_=pool_epoch_=reserved.epoch;width_=width;height_=height;timestamp_=timestamp;
-    picture_=true;cpu_.reset();cpu_revision_=0;snapshots_.clear();++revision_;++costs_.gpu_commits;
+    picture_=true;cpu_.reset();cpu_revision_=0;gpu_observation_.reset();snapshots_.clear();++revision_;++costs_.gpu_commits;
     costs_.canvas_copy_bytes+=std::uint64_t(width)*height*4;reason_="none";
   });return submitted;
 }
@@ -174,6 +175,7 @@ bool HistoryCanvas::lost(std::uint64_t epoch) {
   if(closed_ || !epoch || epoch==lost_epoch_ || (epoch_!=epoch && (!pending_ || pending_->epoch!=epoch)) ||
      (owner_.state()==DeviceState::ready && owner_.generation()==epoch))return false;
   lost_epoch_=epoch;committed_={};epoch_=0;pending_.reset();
+  gpu_observation_.reset();
   if(!valid(cpu_) || cpu_revision_!=revision_) {
     cpu_.reset();snapshots_.clear();
     if(!reset_) {
@@ -198,6 +200,7 @@ freej_engine::FrameLease HistoryCanvas::capture(bool retain,bool force_gpu) {
   native_history();
   if(!force_gpu && valid(cpu_) && cpu_revision_==revision_)return cpu_;
   if(!committed_ || owner_.generation()!=committed_.epoch || owner_.state()!=DeviceState::ready)return {};
+  if(force_gpu && gpu_observation_)return gpu_observation_;
   if(std::uint64_t(width_)*height_*4>64*1024*1024)return {};
   std::vector<unsigned char> bytes;bool read=false;const auto start=Clock::now();
   owner_.operate(committed_.epoch,[&](auto*) {
@@ -206,11 +209,18 @@ freej_engine::FrameLease HistoryCanvas::capture(bool retain,bool force_gpu) {
   });
   costs_.download_ns+=elapsed(start);
   if(!read)return {};
-  std::vector<std::uint32_t> words(bytes.size()/4);
-  for(std::size_t i=0;i<words.size();++i)
-    words[i]=(std::uint32_t(bytes[4*i+3])<<24)|(std::uint32_t(bytes[4*i])<<16)|(std::uint32_t(bytes[4*i+1])<<8)|bytes[4*i+2];
-  auto frame=cpu_frame(words,width_,height_,timestamp_);
-  if(retain){cpu_=frame;cpu_revision_=revision_;}return frame;
+  auto frame=gpu_observation_;
+  if(!frame) {
+    std::vector<std::uint32_t> words(bytes.size()/4);
+    for(std::size_t i=0;i<words.size();++i)
+      words[i]=(std::uint32_t(bytes[4*i+3])<<24)|(std::uint32_t(bytes[4*i])<<16)|(std::uint32_t(bytes[4*i+1])<<8)|bytes[4*i+2];
+    frame=cpu_frame(words,width_,height_,timestamp_);
+  }
+  if(retain && frame) {
+    gpu_observation_=frame;
+    if(!force_gpu){cpu_=frame;cpu_revision_=revision_;}
+  }
+  return frame;
 }
 freej_engine::FrameLease HistoryCanvas::cpu_base(const CanvasInput &input) {
   native_history();
@@ -229,7 +239,7 @@ bool HistoryCanvas::commit_cpu(freej_engine::FrameLease frame,bool picture) {
       return false;
   }
   committed_={};epoch_=0;width_=frame->layout.width;height_=frame->layout.height;timestamp_=frame->timestamp;
-  ++revision_;cpu_=std::move(frame);cpu_revision_=revision_;picture_=picture;snapshots_.clear();
+  ++revision_;cpu_=std::move(frame);cpu_revision_=revision_;gpu_observation_.reset();picture_=picture;snapshots_.clear();
   if(reset_){reset_=false;++costs_.resets;}
   ++costs_.cpu_commits;reason_="none";return true;
 }
@@ -242,6 +252,6 @@ void HistoryCanvas::close() {
       reason_="owner-dispatch";return;
     }
   }
-  closed_=true;pool_epoch_=epoch_=0;committed_={};cpu_.reset();snapshots_.clear();
+  closed_=true;pool_epoch_=epoch_=0;committed_={};cpu_.reset();gpu_observation_.reset();snapshots_.clear();
 }
 }

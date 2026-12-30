@@ -32,7 +32,8 @@ public:
   bool submit(); // Publish only after successful native submission.
   bool abort();
   bool lost(std::uint64_t epoch); // Only after that owner's generation is lost.
-  freej_engine::FrameLease capture(bool retain_snapshot=false,bool force_gpu=false); // Explicit validation/CPU readback.
+  // Forced captures may retain an observation, but never seed recovery.
+  freej_engine::FrameLease capture(bool retain_snapshot=false,bool force_gpu=false);
   freej_engine::FrameLease cpu_base(const CanvasInput&); // Exactly one materialization per revision.
   freej_engine::FrameLease retained_cpu() const; // Known CPU bytes only; never initiates a readback.
   bool commit_cpu(freej_engine::FrameLease,bool picture_presented=false);
@@ -63,6 +64,7 @@ private:
   bool picture_=false,reset_=false,closed_=false;
   std::chrono::nanoseconds timestamp_{};
   freej_engine::FrameLease cpu_;
+  freej_engine::FrameLease gpu_observation_;
   freej_engine::FrameStore snapshots_;
   const char *reason_="none";
   HistoryCosts costs_;

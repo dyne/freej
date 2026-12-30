@@ -30,6 +30,18 @@ run('all-plugin',plug(plug(a,b),b));
 run('plugin-gpu',native('contrast',[native('brightness',[plug(a,b)],{amount:.1})],{amount:1.2}));
 var up=native('brightness',[a],{amount:.1});
 run('gpu-plugin-gpu',native('gaussian-blur',[native('contrast',[plug(up,b)],{amount:1.2})],{radius:1}));
+function grade(input, length) {
+    var effects=['brightness','contrast','saturation'], amounts=[.035,1.08,.72];
+    for(var i=0;i<length;++i)input=native(effects[i%3],[input],{amount:amounts[i%3]});
+    return input;
+}
+for(var length of [1,3,8,9])run('chain-'+length,grade(a,length));
+run('chain-key',grade(native('chroma-key',[grade(a,3)],{key:[.7,.65,.17],threshold:.065}),3));
+run('chain-no-key',grade(grade(a,3),3));
+run('chain-plugin',grade(plug(grade(a,3),b),3));
+var fork=grade(a,2);
+run('chain-fork',native('luma-matte',[grade(fork,2),grade(fork,3),fork],{progress:.5}));
+run('chain-repeat',native('crossfade',[fork,fork],{progress:.5}));
 var shared=native('brightness',[a],{amount:function(){++calls;gc();return .1;}});
 run('diamond',native('crossfade',[native('contrast',[shared],{amount:1.2}),native('saturation',[shared],{amount:.5})],{progress:.5}));
 run('mixer2',native('wipe-right',[a,b],{progress:.5}));

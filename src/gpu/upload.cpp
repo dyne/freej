@@ -87,6 +87,7 @@ struct UploadCache::Entry {
   ResourceStats *budget = nullptr;
   std::uint64_t bytes = 0;
   bool abandoned = false;
+  bool frozen = false;
   ~Entry() {
     if (command) SDL_CancelGPUCommandBuffer(command);
     if (fence) {
@@ -179,13 +180,13 @@ void UploadCache::evict_idle() {
     if(it->use_count()==1 && !(*it)->fence)it=entries_.erase(it);else ++it;
   }
 }
-UploadResult UploadCache::lookup(const FrozenDraw &draw) {
+UploadResult UploadCache::lookup(const FrozenDraw &draw, PixelEncoding encoding) {
   if (!DeviceOwner::is_native_thread()) return {nullptr,"owner-thread"};
   if (!draw.frame || !draw.cpu_reason.empty()) return {nullptr,"cpu-only-snapshot"};
   const auto &f=*draw.frame;
   if (!(draw.image==ImageKey{f.source_incarnation,epoch_,f.generation,f.layout})) return {nullptr,"snapshot-key-mismatch"};
   if(f.planes) {
-    if(!f.source_incarnation || !f.generation || f.layout.format!=freej_engine::FrameFormat::rgba32 ||
+    if(encoding!=PixelEncoding::native_argb_word || !f.source_incarnation || !f.generation || f.layout.format!=freej_engine::FrameFormat::rgba32 ||
        f.layout.stride_bytes!=std::size_t(f.layout.width)*4 ||
        !f.planes->valid() || f.planes->visible_width()!=f.layout.width || f.planes->visible_height()!=f.layout.height)
       return {nullptr,"invalid-nv12"};
@@ -199,9 +200,9 @@ UploadResult UploadCache::lookup(const FrozenDraw &draw) {
   if (f.pixels.size()>std::numeric_limits<std::size_t>::max()/4 ||
       f.layout.stride_bytes>std::uint64_t(std::numeric_limits<std::int64_t>::max())) return {nullptr,"size-overflow"};
   ValidRows valid;
-  if (const auto *reason=validate(draw.image,{f.pixels.data(),f.pixels.size()*4,0,std::int64_t(f.layout.stride_bytes),PixelEncoding::native_argb_word},valid)) return {nullptr,reason};
+  if (const auto *reason=validate(draw.image,{f.pixels.data(),f.pixels.size()*4,0,std::int64_t(f.layout.stride_bytes),encoding},valid)) return {nullptr,reason};
   for (const auto &entry : entries_) if (entry->key==draw.image) {
-    if (entry->planes || entry->encoding!=PixelEncoding::native_argb_word) return {nullptr,"encoding-key-conflict"};
+    if (entry->planes || entry->encoding!=encoding) return {nullptr,"encoding-key-conflict"};
     ++counters_.cache_hits; return {entry->texture,"none",entry};
   }
   return {nullptr,"cache-miss"};
@@ -227,7 +228,9 @@ UploadCache::Estimate UploadCache::estimate(const std::vector<FrozenDraw> &draws
       const auto &planes=draw.frame->planes;
       const bool compatible=planes ? entry->planes && entry->plane_width==planes->pitch() &&
         entry->plane_height==planes->height+(planes->height+1)/2 : !entry->planes;
-      if (compatible && !used && entry.use_count()==1 && !entry->fence && entry->key.layout.width==draw.image.layout.width && entry->key.layout.height==draw.image.layout.height) {
+      if (compatible && !used && entry.use_count()==1 && !entry->fence &&
+          (!entry->frozen || entry->key.incarnation==draw.image.incarnation) &&
+          entry->key.layout.width==draw.image.layout.width && entry->key.layout.height==draw.image.layout.height) {
         claimed.push_back(entry.get()); found=true; break;
       }
     }
@@ -243,27 +246,29 @@ UploadCache::Estimate UploadCache::estimate(const std::vector<FrozenDraw> &draws
   return result;
 }
 
-UploadResult UploadCache::get(const FrozenDraw &draw) {
+UploadResult UploadCache::get(const FrozenDraw &draw, PixelEncoding encoding, Retention retention) {
   if (!draw.cpu_reason.empty() || !draw.frame) return {nullptr, "cpu-only-snapshot"};
   const auto &frame = *draw.frame;
   const ImageKey expected{frame.source_incarnation, draw.image.epoch, frame.generation, frame.layout};
-  if (!(draw.image == expected) || frame.layout.format != freej_engine::FrameFormat::rgba32)
+  if (!(draw.image == expected) ||
+      (encoding==PixelEncoding::native_argb_word && frame.layout.format!=freej_engine::FrameFormat::rgba32))
     return {nullptr, "snapshot-key-mismatch"};
-  if(frame.planes)return get_nv12(draw);
+  if(frame.planes)return encoding==PixelEncoding::native_argb_word ? get_nv12(draw) : UploadResult{nullptr,"invalid-nv12"};
   if (frame.pixels.size() > std::numeric_limits<std::size_t>::max() / 4 ||
       frame.layout.stride_bytes > std::uint64_t(std::numeric_limits<std::int64_t>::max()))
     return {nullptr, "size-overflow"};
   return get(draw.image, {frame.pixels.data(), frame.pixels.size() * 4, 0,
-      std::int64_t(frame.layout.stride_bytes), PixelEncoding::native_argb_word});
+      std::int64_t(frame.layout.stride_bytes), encoding},retention);
 }
 
-UploadResult UploadCache::get(const ImageKey &key, PixelRows rows) {
+UploadResult UploadCache::get(const ImageKey &key, PixelRows rows, Retention retention) {
   if (!DeviceOwner::is_native_thread()) return {nullptr, "owner-thread"};
   if (key.epoch != epoch_) return {nullptr, "stale-epoch"};
   ValidRows valid;
   if (const auto *reason = validate(key, rows, valid)) return {nullptr, reason};
   for (const auto &entry : entries_) if (entry->key == key) {
     if (entry->planes || entry->encoding != rows.encoding) return {nullptr, "encoding-key-conflict"};
+    entry->frozen|=retention==Retention::frozen;
     ++counters_.cache_hits;
     return {entry->texture, "none", entry};
   }
@@ -271,10 +276,22 @@ UploadResult UploadCache::get(const ImageKey &key, PixelRows rows) {
   std::shared_ptr<Entry> entry;
   if (budget_) {
     poll();
+    auto reusable=entries_.end(), frozen=entries_.end();
     for (auto it=entries_.begin(); it!=entries_.end(); ++it) {
-      if (!(*it)->planes && it->use_count()==1 && !(*it)->fence && (*it)->key.layout.width==key.layout.width && (*it)->key.layout.height==key.layout.height) {
-        entry=std::move(*it); entries_.erase(it); break;
-      }
+      const auto &candidate=*it;
+      if(candidate->planes || candidate.use_count()!=1 || candidate->fence ||
+         candidate->key.layout.width!=key.layout.width || candidate->key.layout.height!=key.layout.height)continue;
+      // Recycle superseded generations before borrowing another source's
+      // image. Moving inputs also recycle each other's idle storage.
+      if(candidate->key.incarnation==key.incarnation){reusable=it;break;}
+      if(!candidate->frozen && reusable==entries_.end())reusable=it;
+      if(candidate->frozen && frozen==entries_.end())frozen=it;
+    }
+    if(reusable==entries_.end() && (!fits(*budget_,std::uint64_t(valid.bytes)*2) || entries_.size()>=256))
+      reusable=frozen;
+    if(reusable!=entries_.end()) {
+      entry=std::move(*reusable);
+      entries_.erase(reusable);
     }
     if (!entry && !fits(*budget_,std::uint64_t(valid.bytes)*2)) return {nullptr,"byte-budget"};
     if (!entry && entries_.size()>=256) return {nullptr,"source-limit"};
@@ -284,6 +301,7 @@ UploadResult UploadCache::get(const ImageKey &key, PixelRows rows) {
     entries_.reserve(entries_.size() + 1);
   } catch (const std::bad_alloc &) { return {nullptr, "host-allocation"}; }
   entry->key = key; entry->encoding = rows.encoding; entry->device = device_;
+  entry->frozen=retention==Retention::frozen;
   entry->budget=budget_; entry->bytes=valid.bytes;
   SDL_GPUTextureCreateInfo texture{};
   texture.type = SDL_GPU_TEXTURETYPE_2D;

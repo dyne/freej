@@ -48,15 +48,16 @@ void main() {
   }
 }`
 
-// Scene textures store BGRA bytes. Calculate luma and key distance in logical
-// RGB and return BGRA to the next integer pass or final presentation.
+// As on the native fusion path, round and clamp each operation before the next.
+// Scene textures store BGRA bytes. Color math uses logical RGB.
+const colorRunLimit = 8
 const colorFragment = `#version 300 es
 precision highp float;
 precision highp int;
 precision highp usampler2D;
 uniform usampler2D sourceTexture;
-uniform ivec4 modeAmountThresholdSoftness;
-uniform ivec3 keyRgb;
+uniform int colorCount;
+uniform ivec4 colorOperations[${2 * colorRunLimit}];
 layout(location = 0) out uvec4 pixel;
 
 int roundedQ8(int n) {
@@ -66,21 +67,23 @@ int roundedQ8(int n) {
 
 void main() {
   ivec4 value = ivec4(texelFetch(sourceTexture, ivec2(gl_FragCoord.xy), 0).bgra);
-  ivec4 p = modeAmountThresholdSoftness;
-  if (p.x == 3) {
-    ivec3 delta = abs(value.rgb - keyRgb);
-    int distance = max(delta.r, max(delta.g, delta.b));
-    int coverage = distance <= p.z ? 0 : 255;
-    if (p.w > 0 && distance > p.z) coverage = min(255, ((distance - p.z) * 255 + p.w / 2) / p.w);
-    value.a = (value.a * coverage + 127) / 255;
-  } else {
-    int luma = (77 * value.r + 150 * value.g + 29 * value.b + 128) / 256;
-    for (int c = 0; c < 3; ++c) {
-      if (p.x == 0) value[c] += p.y;
-      else if (p.x == 1) value[c] = 128 + roundedQ8((value[c] - 128) * p.y);
-      else value[c] = luma + roundedQ8((value[c] - luma) * p.y);
+  for (int i = 0; i < colorCount; ++i) {
+    ivec4 p = colorOperations[i * 2];
+    if (p.x == 3) {
+      ivec3 delta = abs(value.rgb - colorOperations[i * 2 + 1].rgb);
+      int distance = max(delta.r, max(delta.g, delta.b));
+      int coverage = distance <= p.z ? 0 : 255;
+      if (p.w > 0 && distance > p.z) coverage = min(255, ((distance - p.z) * 255 + p.w / 2) / p.w);
+      value.a = (value.a * coverage + 127) / 255;
+    } else {
+      int luma = (77 * value.r + 150 * value.g + 29 * value.b + 128) / 256;
+      for (int c = 0; c < 3; ++c) {
+        if (p.x == 0) value[c] += p.y;
+        else if (p.x == 1) value[c] = 128 + roundedQ8((value[c] - 128) * p.y);
+        else value[c] = luma + roundedQ8((value[c] - luma) * p.y);
+      }
+      value.rgb = clamp(value.rgb, ivec3(0), ivec3(255));
     }
-    value.rgb = clamp(value.rgb, ivec3(0), ivec3(255));
   }
   pixel = uvec4(value.bgra);
 }`
@@ -267,18 +270,32 @@ function inputs(node) {
   return [node.background, node.foreground]
 }
 
-export function planComposition(graph) {
+export function planComposition(graph, { fuseColor = true } = {}) {
   const { nodes, output } = graph
-  const uses = new Uint8Array(nodes.length + 1)
-  uses[output] = 1 // The final texture stays live through the display draw.
+  const graphUses = new Uint8Array(nodes.length + 1)
+  graphUses[output] = 1 // The final texture stays live through display and any readback.
   for (let id = output; id > 0; --id)
-    if (uses[id]) for (const input of inputs(nodes[id - 1])) uses[input]++
+    if (graphUses[id]) for (const input of inputs(nodes[id - 1])) graphUses[input]++
 
+  const steps = []
+  for (let id = 1; id <= output; ++id) {
+    if (!graphUses[id]) continue
+    const node = nodes[id - 1]
+    const previous = steps.at(-1)
+    if (fuseColor && node.kind === 'color' && node.controls[0] !== 3 &&
+        previous?.colors && previous.node.controls[0] !== 3 &&
+        previous.colors.length < colorRunLimit && node.source === previous.id && graphUses[previous.id] === 1) {
+      previous.colors.push(node.controls)
+      previous.id = id
+      previous.node = node
+    } else steps.push({ id, node, inputs: inputs(node), colors: node.kind === 'color' ? [node.controls] : null })
+  }
+  const uses = new Uint8Array(nodes.length + 1)
+  uses[output] = 1
+  for (const step of steps) for (const input of step.inputs) uses[input]++
   const remaining = uses.slice()
   let live = 0, peak = 0, passes = 0, effectPasses = 0, generationPasses = 0
-  for (let id = 1; id <= output; ++id) {
-    if (!uses[id]) continue
-    const node = nodes[id - 1]
+  for (const { node, inputs } of steps) {
     const scratch = Number(node.kind === 'gaussian' || node.kind === 'glow')
     peak = Math.max(peak, ++live + scratch)
     if (scratch) {
@@ -290,17 +307,20 @@ export function planComposition(graph) {
       if (node.kind === 'color' || node.kind === 'transition' || node.kind === 'convolution') effectPasses++
     }
     if (node.kind === 'generate') generationPasses++
-    for (const input of inputs(node)) if (--remaining[input] === 0) --live
+    for (const input of inputs) if (--remaining[input] === 0) --live
   }
-  return { uses, peak, passes, effectPasses, generationPasses }
+  return { steps, uses, peak, passes, effectPasses, generationPasses }
 }
 
-export function createWebglCompositor(gl, budget = compositionBudget) {
+export function createWebglCompositor(gl, budget = compositionBudget, { retainSources = false } = {}) {
   const slots = []
+  // These shadows own their bytes. WASI may reuse the same address for any
+  // producer on its next tick, so an address or node ID is never a cache key.
+  const sourceBytes = new Map()
   const alpha = new Uint32Array(256)
   let width = 0, height = 0, bytes = 0
   let program, framebuffer, opacity, blendMode, layerOpacity, clipBounds
-  let colorProgram, colorControls, colorKey
+  let colorProgram, colorCount, colorOperations
   let transitionProgram, transitionControls
   let generateProgram, generateControls
   let gaussianProgram, gaussianDirection, gaussianRadius, gaussianWeights
@@ -308,6 +328,7 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
   let glowProgram, glowControls, glowTint
 
   function close() {
+    sourceBytes.clear()
     for (const texture of slots.splice(0)) gl.deleteTexture(texture)
     if (framebuffer) gl.deleteFramebuffer(framebuffer)
     if (program) gl.deleteProgram(program)
@@ -347,6 +368,7 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     requireWebgl(Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 &&
       w <= Math.min(maxTexture, maxWidth) && h <= Math.min(maxTexture, maxHeight) && w * h * 4 <= budget,
     'webgl2-limits', 'The WebGL 2 limits cannot fit the scene.')
+    sourceBytes.clear()
     for (const texture of slots.splice(0)) gl.deleteTexture(texture)
     width = w
     height = h
@@ -372,10 +394,47 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     checkWebgl(gl, 'webgl2-upload', 'The WebGL 2 scene upload failed.')
   }
 
+  function packedWords(pixels) {
+    if (retainSources && pixels.byteLength === bytes && pixels.byteOffset % 4 === 0)
+      return new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength / 4)
+  }
+
+  function matchesSource(texture, words) {
+    const previous = sourceBytes.get(texture)?.words
+    if (!previous || previous.length !== words.length) return false
+    for (let i = 0; i < words.length; ++i) if (previous[i] !== words[i]) return false
+    return true
+  }
+
+  // Keep a previous generation at each position. Unchanged bytes can
+  // claim a texture from another position when a graph changes shape.
+  function rememberSource(texture, id, words) {
+    for (const [other, saved] of sourceBytes) {
+      if (other !== texture && saved.id === id) sourceBytes.delete(other)
+    }
+    sourceBytes.set(texture, { id, words })
+  }
+
+  function uploadSource(texture, pixels, words, id, counts) {
+    sourceBytes.delete(texture)
+    upload(texture, pixels, counts)
+    if (words) rememberSource(texture, id, words.slice())
+  }
+
   function uploadRgba(pixels, counts) {
-    const texture = slots[0]
-    // Uint8ClampedArray is not an RGBA_INTEGER/UNSIGNED_BYTE upload type.
-    upload(texture, new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength), counts)
+    const words = packedWords(pixels)
+    const match = words && slots.find(texture => matchesSource(texture, words))
+    let texture = match
+    if (!texture) {
+      texture = slots.find(slot => sourceBytes.get(slot)?.id === 0) ?? slots.find(slot => !sourceBytes.has(slot))
+      if (!texture && (slots.length + 1) * bytes <= budget) {
+        texture = makeTexture()
+        counts.texture_bytes += bytes
+      }
+      texture ??= slots[0]
+      // Uint8ClampedArray is not an RGBA_INTEGER/UNSIGNED_BYTE upload type.
+      uploadSource(texture, new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength), words, 0, counts)
+    } else rememberSource(texture, 0, sourceBytes.get(texture).words)
     counts.texture_peak_bytes = slots.length * bytes
     return texture
   }
@@ -407,14 +466,14 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     gl.bindTexture(gl.TEXTURE_2D, texture)
   }
 
-  function setColor(texture, controls) {
+  function setColor(texture, colors) {
     if (!colorProgram) {
       const prepared = createWebglProgram(gl, colorFragment, 'color')
       try {
         gl.useProgram(prepared)
         gl.uniform1i(requireUniform(gl, prepared, 'sourceTexture'), 0)
-        colorControls = requireUniform(gl, prepared, 'modeAmountThresholdSoftness')
-        colorKey = requireUniform(gl, prepared, 'keyRgb')
+        colorCount = requireUniform(gl, prepared, 'colorCount')
+        colorOperations = requireUniform(gl, prepared, 'colorOperations[0]')
         colorProgram = prepared
       } catch (error) {
         gl.deleteProgram(prepared)
@@ -423,9 +482,10 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     }
     gl.useProgram(colorProgram)
     bindInput(gl.TEXTURE0, texture)
-    const [mode, amount, threshold, softness, red, green, blue] = controls
-    gl.uniform4i(colorControls, mode, amount, threshold, softness)
-    gl.uniform3i(colorKey, red, green, blue)
+    const ops = new Int32Array(colors.length * 8)
+    colors.forEach((controls, i) => ops.set(controls, i * 8))
+    gl.uniform1i(colorCount, colors.length)
+    gl.uniform4iv(colorOperations, ops)
   }
 
   function setTransition(node, first, second, matte) {
@@ -576,32 +636,67 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     gl.uniform1i(convolutionBias, node.bias)
   }
 
-  function render(graph, sourcePixels, counts, { uses, peak } = planComposition(graph)) {
+  function render(graph, sourcePixels, counts, { steps, uses, peak } = planComposition(graph)) {
     requireWebgl(graph.width === width && graph.height === height, 'webgl2-limits',
       'The frame graph extent differs from the scene textures.')
     if (peak * bytes > budget) return null
-    const available = slots.slice()
+    // Reserve cache hits before recording even the first draw. A source
+    // used later in the graph cannot be mistaken for an idle scratch slot.
+    const prepared = new Map(), claimed = new Set()
+    for (const { id, node } of steps) if (node.kind === 'source') {
+      const pixels = sourcePixels(id), words = packedWords(pixels)
+      const texture = words && slots.find(slot => !claimed.has(slot) && matchesSource(slot, words))
+      if (texture) claimed.add(texture)
+      prepared.set(id, { pixels, words, texture, saved: texture ? sourceBytes.get(texture).words : null })
+    }
+    const available = slots.filter(texture => !claimed.has(texture))
+    const remaining = uses.slice()
     const textures = []
     function acquire() {
-      const reused = available.pop()
-      if (reused) return reused
-      const texture = makeTexture()
-      counts.texture_bytes += bytes
-      counts.texture_peak_bytes = slots.length * bytes
+      const disposable = available.findIndex(texture => !sourceBytes.has(texture))
+      if (disposable >= 0) return available.splice(disposable, 1)[0]
+      if ((slots.length + 1) * bytes <= budget) {
+        const texture = makeTexture()
+        counts.texture_bytes += bytes
+        counts.texture_peak_bytes = slots.length * bytes
+        return texture
+      }
+      // Under pressure a cached source may give way to a required draw.
+      // Pending sources are safe to upload again; live input edges are not.
+      let victim = available.pop()
+      if (!victim) {
+        const pending = [...prepared.values()].findLast(source => source.texture)
+        requireWebgl(pending, 'webgl2-limits', 'The WebGL 2 graph needs more live textures than the pool can hold.')
+        victim = pending.texture
+        pending.texture = null
+      }
+      sourceBytes.delete(victim)
+      return victim
+    }
+    function source(id) {
+      const { pixels, words, saved, texture: retained } = prepared.get(id)
+      prepared.delete(id)
+      if (retained) {
+        rememberSource(retained, id, saved)
+        return retained
+      }
+      // A changed source replaces its own old upload before taking
+      // scratch or evicting an unrelated cached source.
+      const previous = available.findIndex(slot => sourceBytes.get(slot)?.id === id)
+      const texture = previous >= 0 ? available.splice(previous, 1)[0] : acquire()
+      uploadSource(texture, pixels, words, id, counts)
       return texture
     }
     counts.texture_peak_bytes = slots.length * bytes
     gl.viewport(0, 0, width, height)
     try {
-      for (let id = 1; id <= graph.output; ++id) {
-        if (!uses[id]) continue
-        const node = graph.nodes[id - 1]
-        const target = acquire()
-        textures[id] = target
+      for (const { id, node, inputs, colors } of steps) {
         if (node.kind === 'source') {
-          upload(target, sourcePixels(id), counts)
+          textures[id] = source(id)
           continue
         }
+        const target = acquire()
+        textures[id] = target
 
         if (node.kind === 'gaussian' || node.kind === 'glow') {
           const scratch = acquire()
@@ -609,7 +704,7 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
           available.push(scratch)
         } else {
           bindTarget(target)
-          if (node.kind === 'color') setColor(textures[node.source], node.controls)
+          if (colors) setColor(textures[inputs[0]], colors)
           else if (node.kind === 'transition')
             setTransition(node, textures[node.first], textures[node.second], textures[node.matte])
           else if (node.kind === 'generate') setGenerator(node)
@@ -627,7 +722,7 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
         }
         // Commands in this context execute in order. A slot only comes back
         // into the pool after its last sampling draw has been submitted.
-        for (const input of inputs(node)) if (--uses[input] === 0) {
+        for (const input of inputs) if (--remaining[input] === 0) {
           available.push(textures[input])
           textures[input] = null
         }

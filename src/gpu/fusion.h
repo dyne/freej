@@ -2,6 +2,9 @@
 #include "color.h"
 #include <functional>
 namespace freej_gpu {
+inline constexpr unsigned color_run_limit=8;
+inline bool color_run_eligible(Color kind) {return kind!=Color::chroma_key;}
+
 enum class ChainKind { color,plugin,temporal,branch,spatial,alpha };
 struct ChainStep {
   ChainKind kind=ChainKind::color;

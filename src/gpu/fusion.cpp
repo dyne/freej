@@ -5,7 +5,7 @@ ChainPlan::operator bool() const{return std::strcmp(reason,"none")==0;}
 ChainResult::operator bool() const{return std::strcmp(reason,"none")==0;}
 namespace {
 bool valid(const freej_engine::FrameLease &f) {ColorInput input;input.frame=f;return bool(plan_color(input));}
-bool compatible(const ChainStep &step) {return step.kind==ChainKind::color && step.color.kind!=Color::chroma_key;}
+bool compatible(const ChainStep &step) {return step.kind==ChainKind::color && color_run_eligible(step.color.kind);}
 }
 ChainPlan plan_chain(const ChainInput &input) {
   ChainPlan plan;auto reject=[&](const char *why){plan.reason=why;return plan;};
@@ -22,7 +22,7 @@ ChainPlan plan_chain(const ChainInput &input) {
   }
   for(unsigned first=0;first<input.steps.size();) {
     unsigned count=1;const auto &step=input.steps[first];
-    if(compatible(step) && !step.observe)while(count<8 && first+count<input.steps.size() && compatible(input.steps[first+count])) {
+    if(compatible(step) && !step.observe)while(count<color_run_limit && first+count<input.steps.size() && compatible(input.steps[first+count])) {
       ++count;if(input.steps[first+count-1].observe)break;
     }
     plan.runs.push_back({first,count,step.kind!=ChainKind::color});first+=count;
