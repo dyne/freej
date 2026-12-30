@@ -71,8 +71,8 @@ paired=[]
 prefix=[("gpu",1)]*2+[("unsupported-operation",2)]*2
 expected_paths={
     "vulkan-mixed":prefix+[("gpu",3)]*5,
-    "auto-allocation":[("gpu",1)]*2+[("target-allocation",2)]+[("gpu",3)]*6,
-    "auto-submit":prefix+[("submission-aborted",3)]+[("gpu",4)]*4,
+    "auto-allocation":[("gpu",1)]*2+[("target-allocation",2)]+[("cpu-device",3)]*6,
+    "auto-submit":prefix+[("submission-aborted",3)]+[("cpu-device",4)]*4,
     "auto-present":prefix+[("present-failure",4)]+[("cpu-device",5)]*4,
     "auto-claim":[("cpu-device",2)]*9,
     "auto-loss":prefix+[("device-loss",3)]+[("cpu-device",4)]*4,

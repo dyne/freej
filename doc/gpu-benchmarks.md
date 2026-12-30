@@ -316,20 +316,33 @@ python3 -B tests/gpu/browser-qualification.py inventory.json "$PRIVATE_OUTPUT/de
 
 ## Automatic eligibility
 
-The shipped physical qualification table is empty. `auto` retains CPU rendering
-for untested hardware; recognized software adapters are rejected explicitly.
-Forced Vulkan remains available for diagnostics and installed pixel checks.
-Ordinary startup, CPU-only builds, strict static, reference exports and WASM
-retain their CPU defaults. There is no per-launch performance benchmark or
-customer telemetry.
+This release ships zero automatic GPU routes. Of the 54 measured headless
+browser cohorts, all lack physical refresh and per-frame CPU observations and
+verified host memory stability. The browser results above
+record additional exclusions for export, incomplete controls, deadline misses
+and inconsistent repetitions. The measured Windows browser route supplies no
+native Vulkan result. Native Vulkan's software checks establish exact output
+and recovery. Physical native performance remains unverified.
 
-A future class must match the backend, device model and driver version, require
-SDL's hardware-only adapter selection and pass draw validation. Attachment
-checks the newly created device identity again; probe results cannot admit a
-different or software device. Each frozen frame also checks its size and
-features: alpha, history, transforms, CPU effects, planar inputs, Picture and
-multiple outputs require explicit coverage. Unknown features stay on CPU.
-Readiness and a driver name alone do not establish benefit.
+An explicit WebGL 2 or Vulkan request remains available on supported builds.
+The shipped `auto` paths use CPU after capability discovery.
+Browser `renderer: 'cpu'` and native `--gpu off` skip GPU discovery and use
+the same CPU renderers. Ordinary startup, reference exports and native static
+or Windows-lite builds use CPU. The selector uses local evidence and bounded
+reason codes. It does not collect fingerprints or run a benchmark at startup.
+
+A reviewed native row must match the backend, device model and driver version,
+require SDL's hardware-only adapter selection and pass draw validation. The
+newly attached device is checked again. A frozen workload must match the
+measured dimensions and feature combination. Resize, graph feature changes
+and additional outputs need their own coverage. A preview-only browser report
+has no eligibility for combined preview and recording. Browser report analysis
+is offline, and the worker accepts no report payload.
+
+Test fixtures that admit an automatic route verify same-frame CPU recovery
+and retirement for the affected native viewport or browser worker. New sessions
+run selection again. Forced browser WebGL can resume after restoration.
+Forced Vulkan device failures remain visible.
 
 Reviewed class data must contain at least 60 warmup and 600 measured frames in
 three matched repetitions. All pixel/recovery gates must pass, display-only

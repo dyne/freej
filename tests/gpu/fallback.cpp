@@ -444,8 +444,15 @@ Json run_case(const std::string &name,const std::filesystem::path &destination,b
   check_window(w,actual);
   if(snapshot_case){auto observed=FrameAccess::viewport(*screen);require(observed&&observed->pixels==expected&&
       observed!=old_encoder_lease&&observed->timestamp==actual->timestamp,"encoder sees current recovered generation");}
-  if(tick==2 && name=="auto-allocation")require(stats.reason=="target-allocation"&&stats.cpu_composites==1,"actual allocation injection reached");
-  if(tick==4 && name=="auto-submit")require(stats.reason=="submission-aborted","actual submit injection reached");
+  if(tick==2 && name=="auto-allocation")
+   require(stats.reason=="target-allocation"&&stats.cpu_composites==1&&stats.cpu_device,
+       "allocation refusal must retire the automatic output");
+  if(tick==4 && name=="auto-submit"){
+   require(stats.reason=="submission-aborted","actual submit injection reached");
+   require(stats.cpu_device,"failed submission must retire the automatic output");
+  }
+  if((tick>2&&name=="auto-allocation") || (tick>4&&name=="auto-submit"))
+   require(stats.cpu_device&&stats.reason=="cpu-device","automatic output remains CPU for this viewport");
   if(tick==4 && name=="vulkan-pressure")require(stats.reason=="queue-full"&&!stats.cpu_device,"pressure selects CPU before mutation");
   if(tick==4 && name=="vulkan-budget")require(stats.reason=="byte-budget"&&stats.cpu_device,"persistent pressure releases GPU claim safely");
   if(tick==4 && name=="auto-encode")require(stats.reason=="device-exception"&&stats.cpu_device&&stats.costs.warnings==0,"encoding exception injection reached");

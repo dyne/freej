@@ -141,7 +141,7 @@ void upload_cpu(Output &out,ViewPort &screen,freej_engine::FrameLease frame,bool
   }
   out.cached=std::move(frame);out.cached_revision=out.canvas->revision();
 }
-void cpu_frame(Output &out,ViewPort &screen,const CanvasInput &input,const char *why) {
+void cpu_frame(Output &out,ViewPort &screen,const CanvasInput &input,const char *why,bool retire_gpu=false) {
   freej_engine::FrameLease base;
   if(out.cpu_device) {
     if(!input.clear && out.cached && out.cached->layout.width==input.width && out.cached->layout.height==input.height &&
@@ -165,8 +165,12 @@ void cpu_frame(Output &out,ViewPort &screen,const CanvasInput &input,const char 
     }
   }
   auto frame=replay_cpu(input,base);++out.cpu_composites;
-  if(out.cpu_device){copy_surface(screen,frame);out.cached=std::move(frame);out.last_software=out.cached;out.cpu_picture=bool(input.picture);}
-  else upload_cpu(out,screen,std::move(frame),bool(input.picture));
+  if(retire_gpu) {
+    cpu_window(out,screen,std::move(frame),why);
+    out.cpu_picture=bool(input.picture);
+  } else if(out.cpu_device) {
+    copy_surface(screen,frame);out.cached=std::move(frame);out.last_software=out.cached;out.cpu_picture=bool(input.picture);
+  } else upload_cpu(out,screen,std::move(frame),bool(input.picture));
   out.clear=false;transition(out,why);
 }
 void recover_committed(Output &out,ViewPort &screen,freej_engine::FrameLease frame,const char *why) {
@@ -535,8 +539,8 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
         if(!available){++out.frames;++out.deferred;out.busy=true;out.pending_display=in;transition(out,"output-busy");break;}
       }
       out.busy=false;out.pending_display.reset();
-      if(out.mode==Mode::automatic && !automatic_allowed(out,auto_workload(in,outputs.size())))cpu_frame(out,screen,in,"qualification-features");
-      else if(out.cpu_device)cpu_frame(out,screen,in,"cpu-device");
+      if(out.cpu_device)cpu_frame(out,screen,in,"cpu-device");
+      else if(!automatic_allowed(out,auto_workload(in,outputs.size())))cpu_frame(out,screen,in,"qualification-features");
       else {
 #ifdef FREEJ_GPU_TESTING
         out.owner.operate(out.owner.generation(),[&](auto*){
@@ -571,7 +575,11 @@ bool call(ViewPort &screen,freej_engine::LiveViewportOp op,void *arg) {
             auto frame=replay_cpu(in,base);++out.cpu_composites;
             cpu_window(out,screen,std::move(frame),attempted?"device-loss":"device-exception");
             out.cpu_picture=bool(in.picture);
-          } else cpu_frame(out,screen,in,why.c_str());
+          } else {
+            // Recover from the frozen tick and release this output's GPU
+            // claim after a failed automatic operation.
+            cpu_frame(out,screen,in,why.c_str(),out.mode==Mode::automatic && !unsupported);
+          }
         } else {out.cached.reset();out.cached_revision=0;transition(out,"gpu");
 #ifdef FREEJ_GPU_TESTING
           if(out.fault==LiveFault::allocation || out.fault==LiveFault::submit || out.fault==LiveFault::loss)out.fault=LiveFault::none;

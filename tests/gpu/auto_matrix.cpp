@@ -20,34 +20,45 @@ int main() {
     auto check=[&](const AutoQualification& record,const Observation& observation,AutoWorkload w,bool ok,const char* why){
         expect(decide_auto(observation,w,std::span(&record,1)),ok,why);
     };
-    check(q,hardware,{auto_composite,1920,1080},true,"qualified-benefit");
-    auto bad=q;bad.measured.candidate_cpu=8501;check(bad,hardware,{},false,"qualification-no-benefit");
-    bad.measured.candidate_p95=9000;check(bad,hardware,{},true,"qualified-benefit");
-    bad.measured.candidate_p95=9001;check(bad,hardware,{},false,"qualification-no-benefit");
-    bad=q;bad.measured.control_candidate_p95=10501;check(bad,hardware,{},false,"qualification-control-regression");
-    bad=q;bad.physical_hardware=false;check(bad,hardware,{},false,"qualification-hardware-evidence");
-    bad=q;bad.measured_adapter=Adapter::software;check(bad,hardware,{},false,"qualification-hardware-evidence");
+    const AutoWorkload preview{auto_composite|auto_alpha,1920,1080};
+    check(q,hardware,preview,true,"qualified-benefit");
+    check(q,hardware,{preview.features,1919,1080},false,"qualification-features");
+    check(q,hardware,{preview.features,1920,1079},false,"qualification-features");
+    check(q,hardware,{preview.features,0,1080},false,"qualification-incomplete");
+    check(q,hardware,{auto_composite,1920,1080},false,"qualification-features");
+    check(q,hardware,{preview.features|auto_multi_output,1920,1080},false,"qualification-features");
+    auto other_extent=q;
+    other_extent.width=1280;
+    other_extent.height=720;
+    const std::array classes{other_extent,q};
+    expect(decide_auto(hardware,preview,classes),true,"qualified-benefit");
+    auto bad=q;bad.measured.candidate_cpu=8501;check(bad,hardware,preview,false,"qualification-no-benefit");
+    bad.measured.candidate_p95=9000;check(bad,hardware,preview,true,"qualified-benefit");
+    bad.measured.candidate_p95=9001;check(bad,hardware,preview,false,"qualification-no-benefit");
+    bad=q;bad.measured.control_candidate_p95=10501;check(bad,hardware,preview,false,"qualification-control-regression");
+    bad=q;bad.physical_hardware=false;check(bad,hardware,preview,false,"qualification-hardware-evidence");
+    bad=q;bad.measured_adapter=Adapter::software;check(bad,hardware,preview,false,"qualification-hardware-evidence");
     for(int missing=0;missing<4;++missing){bad=q;
         if(missing==0)bad.measured_gpu_frames=0;if(missing==1)bad.measured_draws=4;
         if(missing==2)bad.measured_presents=1799;if(missing==3)bad.cpu_fallback_frames=1;
-        check(bad,hardware,{},false,"qualification-gpu-work");}
+        check(bad,hardware,preview,false,"qualification-gpu-work");}
     for(unsigned bit=0;bit<8;++bit) {
         const auto feature=std::uint64_t(1)<<bit;
-        check(q,hardware,{feature},bool(feature&q.features),feature&q.features?"qualified-benefit":"qualification-features");
+        check(q,hardware,{feature,1920,1080},false,"qualification-features");
     }
-    bad=q;bad.features=~std::uint64_t(0);check(bad,hardware,{std::uint64_t(1)<<63},false,"qualification-features");
-    check(q,hardware,{auto_composite,1921,1080},false,"qualification-features");
-    check(q,hardware,{auto_composite,1920,1081},false,"qualification-features");
-    bad=q;bad.max_width=0;check(bad,hardware,{},false,"qualification-incomplete");
-    bad=q;bad.measured_gpu_frames=1860;check(bad,hardware,{},false,"qualification-gpu-work");
-    auto observation=hardware;observation.adapter=Adapter::software;check(q,observation,{},false,"software-rejected");
-    observation=hardware;observation.adapter=Adapter::unknown;check(q,observation,{},false,"adapter-unknown");
-    observation=hardware;observation.hardware_required=false;check(q,observation,{},false,"hardware-unverified");
-    observation=hardware;observation.draw_verified=false;check(q,observation,{},false,"draw-unverified");
+    bad=q;bad.features=~std::uint64_t(0);check(bad,hardware,{std::uint64_t(1)<<63,1920,1080},false,"qualification-features");
+    check(q,hardware,{preview.features,1921,1080},false,"qualification-features");
+    check(q,hardware,{preview.features,1920,1081},false,"qualification-features");
+    bad=q;bad.width=0;check(bad,hardware,preview,false,"qualification-incomplete");
+    bad=q;bad.measured_gpu_frames=1860;check(bad,hardware,preview,false,"qualification-gpu-work");
+    auto observation=hardware;observation.adapter=Adapter::software;check(q,observation,preview,false,"software-rejected");
+    observation=hardware;observation.adapter=Adapter::unknown;check(q,observation,preview,false,"adapter-unknown");
+    observation=hardware;observation.hardware_required=false;check(q,observation,preview,false,"hardware-unverified");
+    observation=hardware;observation.draw_verified=false;check(q,observation,preview,false,"draw-unverified");
     for(int field=0;field<4;++field){observation=hardware;
         if(field==0)observation.driver="metal";if(field==1)observation.device_name="other";
         if(field==2)observation.driver_name="other";if(field==3)observation.driver_version="2";
-        check(q,observation,{},false,"qualification-unknown");
+        check(q,observation,preview,false,"qualification-unknown");
     }
     for(int gate=0;gate<11;++gate){bad=q;const char* reason="qualification-incomplete";
         if(gate==0)bad.measured.warmup=59;
@@ -61,15 +72,15 @@ int main() {
         if(gate==8){bad.measured.display_downloads=1;reason="qualification-downloads";}
         if(gate==9){bad.measured.memory_stable=false;reason="qualification-memory";}
         if(gate==10){bad.measured.candidate_misses=1;reason="qualification-deadlines";}
-        check(bad,hardware,{},false,reason);
+        check(bad,hardware,preview,false,reason);
     }
-    bad=q;bad.measured.reference_misses=bad.measured.candidate_misses=2;check(bad,hardware,{},true,"qualified-benefit");
-    bad=q;bad.measured.reference_cpu=0;check(bad,hardware,{},false,"qualification-incomplete");
-    bad=q;bad.measured.candidate_cpu=0;check(bad,hardware,{},false,"qualification-incomplete");
-    bad=q;bad.measured.candidate_p95=0;check(bad,hardware,{},false,"qualification-incomplete");
-    bad=q;bad.measured.control_candidate_p95=0;check(bad,hardware,{},false,"qualification-incomplete");
+    bad=q;bad.measured.reference_misses=bad.measured.candidate_misses=2;check(bad,hardware,preview,true,"qualified-benefit");
+    bad=q;bad.measured.reference_cpu=0;check(bad,hardware,preview,false,"qualification-incomplete");
+    bad=q;bad.measured.candidate_cpu=0;check(bad,hardware,preview,false,"qualification-incomplete");
+    bad=q;bad.measured.candidate_p95=0;check(bad,hardware,preview,false,"qualification-incomplete");
+    bad=q;bad.measured.control_candidate_p95=0;check(bad,hardware,preview,false,"qualification-incomplete");
     bad=q;bad.measured.control_reference_p95=std::numeric_limits<std::uint64_t>::max();
-    bad.measured.control_candidate_p95=bad.measured.control_reference_p95;check(bad,hardware,{},true,"qualified-benefit");
+    bad.measured.control_candidate_p95=bad.measured.control_reference_p95;check(bad,hardware,preview,true,"qualified-benefit");
     if(!shipped_qualifications().empty())throw std::runtime_error("unexpected production qualification");
     expect(decide_auto(hardware),false,"qualification-unknown");
     if(select(Mode::automatic,true,true,false,hardware).available)throw std::runtime_error("synthetic class leaked to production");++checks;
@@ -104,5 +115,11 @@ int main() {
     frozen.frame=frame;derived(auto_composite|auto_planes);frozen.frame={};
     frozen.cpu_reason="custom-blit";derived(auto_composite|(std::uint64_t(1)<<63));
     frozen.hidden=true;derived(auto_composite);
+    input.width=preview.width;input.height=preview.height;
+    frozen.hidden=false;frozen.cpu_reason.clear();frozen.blit_name="ALPHA";
+    check(q,hardware,auto_workload(input,1),true,"qualified-benefit");
+    check(q,hardware,auto_workload(input,2),false,"qualification-features");
+    frozen.blit_name="SDL";
+    check(q,hardware,auto_workload(input,1),false,"qualification-features");
     std::cout<<checks<<" automatic qualification controls passed\n";
 }

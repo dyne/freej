@@ -110,11 +110,17 @@ history. Mutable surface consumers retain their conservative CPU route.
 Queue and byte pressure select CPU before recording instead of becoming forced
 driver errors. If the CPU result cannot be uploaded under the bound, that output
 releases its window claim before the same window uses a surface.
-Auto device failures similarly retain usable committed pixels, or apply the L6
-single warned complete-loss reset when no CPU snapshot survives. A failure after
-successful submission recovers that committed frame rather than blending it a
-second time. Forced device failures remain explicit. Diagnostics identify reason
-changes; real show clocks, audio, controllers and window IDs remain intact.
+An automatic route that cannot allocate or submit a frame releases its window
+claim after preparing the frozen tick for CPU delivery. Device loss likewise
+retains a usable committed frame or applies the single warned reset when
+unsnapshotted content is lost. After successful submission, recovery uses that
+committed frame or reconstructs it once from the frozen inputs. The affected
+viewport stays on CPU for its lifetime, including later resize and graph
+changes. A new viewport runs selection again. The shipped qualification table
+is empty. Test-only eligibility exercises this retirement path.
+
+Forced device failures remain explicit. Diagnostics report reason changes and
+preserve show clocks, audio, controllers and window IDs.
 SDL presentation callbacks catch exceptions and relay fatal status to the show
 caller. Native detach bypasses cancelled admission dispatch and tears resources
 down before destroying the borrowed window.

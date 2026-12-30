@@ -8,7 +8,6 @@ const timingFields = ['cpuMedian', 'gpuMedian', 'cpuP95', 'gpuP95', 'singleCpuP9
 const verdict = (code, eligible = false) => ({ eligible, code })
 const integer = value => Number.isSafeInteger(value) && value >= 0
 const present = value => typeof value === 'string' && value.trim() !== '' && value.trim().toLowerCase() !== 'unknown'
-const unavailable = 'WebGL 2 is available but has not qualified for automatic selection.'
 
 function validIdentity(identity) {
   if (!identity || identity.output !== 'preview') return false
@@ -35,6 +34,9 @@ export function evaluateWebglQualification(environment, report) {
   if (environment?.policy === 'cpu') return verdict('webgl2-cpu-policy')
   if (environment?.graphSupported === false) return verdict('webgl2-graph-unsupported')
   if (!report) return verdict('webgl2-unqualified')
+  if (['combined', 'export'].includes(environment?.identity?.output) ||
+      ['combined', 'export'].includes(report.identity?.output))
+    return verdict('webgl2-output-unqualified')
   if (environment?.adapter === 'software' || report.adapter === 'software') return verdict('webgl2-software')
   if (environment?.adapter !== 'hardware' || report.adapter !== 'hardware') return verdict('webgl2-adapter-unknown')
   if (report.physical !== true) return verdict('webgl2-hardware-unverified')
@@ -82,14 +84,6 @@ export function evaluateWebglQualification(environment, report) {
   return verdict('qualified-benefit', true)
 }
 
-const explanations = {
-  'webgl2-disabled': 'WebGL 2 is disabled by the current policy.',
-  'webgl2-graph-unsupported': 'The current graph is outside automatic WebGL 2 coverage.',
-  'webgl2-session-disabled': 'Automatic WebGL 2 is disabled for this session after a rendering failure.',
-  'webgl2-slower': 'The measured WebGL 2 route did not meet the latency or CPU benefit requirements.',
-  'webgl2-stale-report': 'The measurement describes a different browser, device, graph or operating condition.',
-}
-
 export function createWebglSelection() {
   let automationDisabled = false
   return {
@@ -97,19 +91,19 @@ export function createWebglSelection() {
     select(requested, options = {}) {
       if (requested === 'cpu') return { selected: 'cpu', probeDraws: 0 }
       if (requested !== 'webgl2' && requested !== 'auto') throw new TypeError('Unknown renderer selection.')
-      const { probe, environment, report } = options
-      if (!probe?.ready || environment?.gpuEnabled === false) {
-        const code = environment?.gpuEnabled === false ? 'webgl2-disabled' : probe?.code ?? 'webgl2-probe'
+      const { probe } = options
+      if (!probe?.ready) {
         const fallback = requested === 'auto'
-        return { selected: fallback ? 'cpu' : null, fallback, code,
-          message: probe?.message ?? explanations[code] ?? 'WebGL 2 is unavailable.', probeDraws: 0 }
+        return { selected: fallback ? 'cpu' : null, fallback, code: probe?.code ?? 'webgl2-probe',
+          message: probe?.message ?? 'WebGL 2 is unavailable.', probeDraws: 0 }
       }
       if (requested === 'webgl2') return { selected: 'webgl2', probeDraws: 1 }
 
-      const result = evaluateWebglQualification(environment, report)
-      const code = automationDisabled ? 'webgl2-session-disabled'
-        : result.eligible ? 'webgl2-unqualified' : result.code
-      return { selected: 'cpu', code, message: explanations[code] ?? unavailable, probeDraws: 1 }
+      // L16 produced no qualified cohorts to ship. Report analysis is offline.
+      if (automationDisabled) return { selected: 'cpu', code: 'webgl2-session-disabled',
+        message: 'Automatic WebGL 2 is disabled for this session after a rendering failure.', probeDraws: 1 }
+      return { selected: 'cpu', code: 'webgl2-unqualified',
+        message: 'WebGL 2 is available but has not qualified for automatic selection.', probeDraws: 1 }
     },
   }
 }

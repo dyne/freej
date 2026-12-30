@@ -7,6 +7,7 @@ import { createWebglSelection } from './renderer-policy.mjs'
 let runtime
 let measure = false
 let presenter
+let automaticPresentation = false
 let loaded = false
 let loading = false
 let latestFrame = 0
@@ -30,6 +31,7 @@ function selectRenderer({ renderer, width, height, hd }) {
   const decision = selection.select(renderer, { probe: { ready: true } })
   if (decision.selected === 'webgl2') {
     presenter = probe
+    automaticPresentation = renderer === 'auto'
     hdPresentation = hd === true ? { width, height } : undefined
   } else probe.close()
   return decision
@@ -129,7 +131,6 @@ self.onmessage = async ({ data }) => {
           if (ownedPixels || failure)
             pixels = ticket?.observed ? observation : recover(recoveryPixels)
           if (failure) {
-            selection.disableAutomation()
             gpu.fallbacks = 1
             recovery = { code: failure.code ?? 'webgl2-frame', message: failure.message }
           }
@@ -162,7 +163,19 @@ self.onmessage = async ({ data }) => {
           transfers.push(pixels.buffer)
         }
         if (measure) message.counts = frameCounts()
-        if (presenter) message.resources = presenter.resources()
+        if (recovery && automaticPresentation) {
+          // The current recovery and writer copies own their bytes. Retire
+          // this presenter before another frame can submit GPU work.
+          selection.disableAutomation()
+          presenter.close()
+          message.resources = presenter.resources()
+          presenter = undefined
+          automaticPresentation = false
+          hdPresentation = undefined
+          recoveryPixels = displayRecoveryPixels = null
+          message.rendererFallback = { selected: 'cpu', fallback: true, code: 'webgl2-session-disabled',
+            message: 'Automatic WebGL 2 is disabled for this session after a rendering failure.' }
+        } else if (presenter) message.resources = presenter.resources()
         const memory = runtime.memoryUsage()
         if (memory) message.memory = { host: memory, device: message.resources ?? null }
         if (recovery) message.recovery = recovery

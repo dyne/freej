@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { createFreejPlayer } from '../player.mjs'
+import { createFreejPlayer, renderFreejFrames } from '../player.mjs'
 
 function install(t, name, value) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, name)
@@ -373,6 +374,9 @@ function qualifiedInput() {
 test('synthetic thresholds include the exact benefit boundaries and cannot enable auto', async () => {
   const { createWebglSelection, evaluateWebglQualification } = await import('../renderer-policy.mjs')
   const selector = createWebglSelection()
+  assert.deepEqual(evaluateWebglQualification(qualifiedInput().environment), {
+    eligible: false, code: 'webgl2-unqualified',
+  })
   for (const [cpu, latency, control, expected] of [
     [8500, 10000, 10500, 'qualified-benefit'], [8501, 9000, 10500, 'qualified-benefit'],
     [8501, 9001, 10500, 'webgl2-slower'], [8500, 9000, 10501, 'webgl2-slower'],
@@ -384,7 +388,7 @@ test('synthetic thresholds include the exact benefit boundaries and cannot enabl
       { eligible: expected === 'qualified-benefit', code: expected })
     const selected = selector.select('auto', input)
     assert.equal(selected.selected, 'cpu')
-    assert.equal(selected.code, expected === 'qualified-benefit' ? 'webgl2-unqualified' : expected)
+    assert.equal(selected.code, 'webgl2-unqualified')
   }
 })
 
@@ -401,6 +405,13 @@ test('synthetic invalid inputs cannot grant automatic eligibility', async () => 
     ['webgl2-stale-report', input => { input.environment.identity.build = 'other' }],
     ['webgl2-stale-report', input => { input.environment.identity.graph = 'other' }],
     ['webgl2-stale-report', input => { input.environment.identity.width = 321 }],
+    ['webgl2-stale-report', input => { input.environment.identity.driver = 'other-driver' }],
+    ['webgl2-stale-report', input => { input.environment.identity.runtime = 'other-browser' }],
+    ['webgl2-incomplete', input => { input.environment.identity.runtime = 'unknown' }],
+    ['webgl2-output-unqualified', input => { input.environment.identity.output = 'combined' }],
+    ['webgl2-output-unqualified', input => {
+      input.environment.identity.output = input.report.identity.output = 'combined'
+    }],
     ['webgl2-incomplete', input => { input.report.version = 2 }],
     ['webgl2-incomplete', input => { delete input.environment.policy }],
     ['webgl2-incomplete', input => { delete input.report.trials[1].draws }],
@@ -427,7 +438,7 @@ test('synthetic invalid inputs cannot grant automatic eligibility', async () => 
       { eligible: false, code: expected })
     const selected = selector.select('auto', input)
     assert.equal(selected.selected, 'cpu')
-    assert.equal(selected.code, expected)
+    assert.equal(selected.code, 'webgl2-unqualified')
   }
 })
 
@@ -467,7 +478,7 @@ test('synthetic repetitions and input identity must match exactly', async t => {
     assert.deepEqual(evaluateWebglQualification(input.environment, input.report), { eligible: false, code })
     const selection = createWebglSelection().select('auto', input)
     assert.equal(selection.selected, 'cpu')
-    assert.equal(selection.code, code)
+    assert.equal(selection.code, 'webgl2-unqualified')
   })
 })
 
@@ -480,10 +491,8 @@ test('CPU override avoids a probe and a loss disables auto for just the current 
   assert.equal(selector.select('auto', input).code, 'webgl2-session-disabled')
   assert.equal(selector.select('auto', qualifiedInput()).code, 'webgl2-session-disabled')
   assert.equal(createWebglSelection().select('auto', input).code, 'webgl2-unqualified')
-  input.environment.policy = 'cpu'
   assert.equal(selector.select('webgl2', input).selected, 'webgl2')
-  input.environment.gpuEnabled = false
-  assert.equal(selector.select('webgl2', input).selected, null)
+  assert.equal(selector.select('webgl2', { probe: { ready: false, code: 'webgl2-disabled' } }).selected, null)
 })
 
 test('the production worker ignores a synthetically passing report during selection', async t => {
@@ -499,4 +508,177 @@ test('the production worker ignores a synthetically passing report during select
   assert.equal(messages[0].selected, 'cpu')
   assert.equal(messages[0].code, 'webgl2-unqualified')
   assert.equal(calls.draws, 1)
+})
+
+async function syntheticAutoWorker() {
+  const { build } = await import('esbuild')
+  const sources = {
+    './renderer-policy.mjs': 'export const createWebglSelection = () => globalThis.testAutoSelection()',
+    './webgl-present.mjs': 'export const probeWebglPresenter = () => globalThis.testAutoPresenter()',
+  }
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL('../worker.mjs', import.meta.url))],
+    bundle: true, write: false, format: 'esm', platform: 'browser',
+    define: { FREEJ_WASM_URL: '"about:blank"' },
+    plugins: [{
+      name: 'synthetic-auto-qualification',
+      setup(builder) {
+        builder.onResolve({ filter: /^\.\/(renderer-policy|webgl-present)\.mjs$/ }, ({ path }) =>
+          ({ path, namespace: 'test-qualification' }))
+        builder.onLoad({ filter: /.*/, namespace: 'test-qualification' }, ({ path }) =>
+          ({ contents: sources[path] }))
+      },
+    }],
+  })
+  return 'data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64')
+}
+
+test('a failed automatically selected presenter retires once before the next combined frame', async t => {
+  const url = await syntheticAutoWorker()
+  const wasm = await readFile(process.env.FREEJ_TEST_WASM)
+  const source = `
+    let calls = 0;
+    function scene(frame, seconds) {
+      if (seconds !== calls / 30) throw Error('Repeated or out-of-order scene call');
+      return frame.vector(g => g.clear(0x123401ff + calls++ * 256));
+    }`
+  for (const stage of ['submit', 'publish', 'forced']) await t.test(stage, async inner => {
+    const forced = stage === 'forced'
+    const counts = { probes: 0, submits: 0, publishes: 0, closes: 0, disables: 0 }
+    install(inner, 'fetch', async () => new Response(wasm, { headers: { 'content-type': 'application/wasm' } }))
+    install(inner, 'testAutoSelection', () => ({
+      select(requested) {
+        assert.equal(requested, forced ? 'webgl2' : 'auto')
+        return { selected: 'webgl2', probeDraws: 1 }
+      },
+      disableAutomation() { counts.disables++ },
+    }))
+    install(inner, 'testAutoPresenter', () => {
+      counts.probes++
+      let closed = false
+      return {
+        resize() { return 256 },
+        resources() { return { epoch: 1, textureBytes: closed ? 0 : 256 } },
+        close() { assert.equal(closed, false); closed = true; counts.closes++ },
+        submit() {
+          assert.equal(closed, false)
+          counts.submits++
+          if (stage !== 'publish') throw Object.assign(Error('simulated draw failure'), { code: 'webgl2-draw' })
+          return { observed: false }
+        },
+        publish() {
+          assert.equal(closed, false)
+          counts.publishes++
+          throw Object.assign(Error('simulated publication failure'), { code: 'webgl2-timeout' })
+        },
+      }
+    })
+    const messages = []
+    const worker = { postMessage(data, transfer) { messages.push(structuredClone(data, { transfer })) } }
+    install(inner, 'self', worker)
+    const send = async data => worker.onmessage({ data })
+
+    async function checkSession(name) {
+      await import(url + '#' + stage + '-' + name)
+      const before = { ...counts }
+      await send({ type: 'select-renderer', renderer: forced ? 'webgl2' : 'auto', width: 8, height: 8 })
+      await send({ type: 'load', source, width: 8, height: 8, frameStats: true })
+      assert.equal(messages.shift().selected, 'webgl2')
+      assert.equal(messages.shift().type, 'ready')
+      for (let index = 0; index < 3; index++) {
+        const frameId = index + 1
+        await send({ type: 'frame', frameId, seconds: index / 30, pointerEvents: [],
+          outputs: { display: true, ownedPixels: true } })
+        const frame = messages.shift()
+        assert.equal(frame.type, 'frame', frame.message)
+        assert.equal(frame.frameId, frameId)
+        const rgba = [18, 52, index + 1, 255]
+        assert.deepEqual([...frame.pixels.slice(0, 4)], rgba)
+        assert.deepEqual(frame.displayPixels, frame.pixels)
+        frame.displayPixels.fill(255)
+        assert.deepEqual([...frame.pixels.slice(0, 4)], rgba)
+        assert.equal(frame.counts.scene_calls, 1)
+        assert.equal(frame.counts.fallbacks, Number(index === 0 || forced))
+        assert.equal(frame.recovery?.code, index === 0 || forced
+          ? stage === 'publish' ? 'webgl2-timeout' : 'webgl2-draw'
+          : undefined)
+        assert.equal(frame.rendererFallback?.selected, index === 0 && !forced ? 'cpu' : undefined)
+        if (!forced && index === 0) assert.equal(frame.resources.textureBytes, 0)
+      }
+      assert.equal(counts.probes - before.probes, 1)
+      assert.equal(counts.submits - before.submits, forced ? 3 : 1)
+      assert.equal(counts.publishes - before.publishes, Number(stage === 'publish'))
+      assert.equal(counts.disables - before.disables, Number(!forced))
+      assert.equal(counts.closes - before.closes, Number(!forced))
+      await send({ type: 'close' })
+      assert.equal(messages.shift().type, 'closed')
+      assert.equal(counts.closes - before.closes, 1)
+      assert.deepEqual(messages, [])
+    }
+    await checkSession('first')
+    await checkSession('restart')
+  })
+})
+
+const retirementReport = {
+  rendererFallback: { selected: 'cpu', fallback: true, code: 'webgl2-session-disabled' },
+  recovery: { code: 'webgl2-draw' },
+  resources: { epoch: 2, textureBytes: 0 },
+}
+
+test('live player retains automatic CPU retirement when pause drops the recovered frame', async t => {
+  const { player, workers, drawn, tick } = playerHarness(t, { renderer: 'auto' })
+  player.play()
+  const [worker] = workers
+  worker.reply({ type: 'renderer', selected: 'webgl2' })
+  await Promise.resolve()
+  worker.reply({ type: 'ready' })
+  tick(0)
+  const { frameId } = worker.messages.at(-1)
+  player.pause()
+  worker.reply({ type: 'frame', frameId, pixels: new Uint8ClampedArray(256), counts: {}, ...retirementReport })
+  assert.equal(player.rendererStatus().selected, 'cpu')
+  assert.equal(player.rendererStatus().code, 'webgl2-session-disabled')
+  assert.equal(player.rendererStatus().recovery.code, 'webgl2-draw')
+  assert.equal(player.rendererStatus().opaqueBrowserCopies, undefined)
+  assert.deepEqual(drawn, [])
+  player.play()
+  tick(100)
+  worker.reply({ type: 'frame', frameId: worker.messages.at(-1).frameId,
+    pixels: Uint8ClampedArray.of(11), counts: {} })
+  assert.deepEqual(drawn, [11])
+  assert.equal(player.rendererStatus().selected, 'cpu')
+  player.stop()
+  worker.reply({ type: 'closed' })
+  player.play()
+  assert.equal(workers.length, 2)
+  workers[1].reply({ type: 'renderer', selected: 'webgl2' })
+  assert.equal(player.rendererStatus().selected, 'webgl2')
+  assert.equal(player.rendererStatus().recovery, undefined)
+  player.stop()
+  workers[1].reply({ type: 'closed' })
+})
+
+test('indexed delivery reports automatic retirement while writing each frame once', async t => {
+  const writes = [], displays = []
+  install(t, 'ImageData', class { constructor(bytes) { this.bytes = bytes } })
+  install(t, 'Worker', class {
+    postMessage(data) {
+      const frameId = data.frameId
+      const result = data.type === 'select-renderer' ? { type: 'renderer', selected: 'webgl2' }
+        : data.type === 'load' ? { type: 'ready' }
+          : { type: 'frame', frameId, displayPixels: Uint8ClampedArray.of(frameId),
+            pixels: Uint8ClampedArray.of(frameId), ...(frameId === 1 ? retirementReport : {}) }
+      queueMicrotask(() => this.onmessage({ data: result }))
+    }
+    terminate() {}
+  })
+  const canvas = { width: 8, height: 8, getContext: () => ({ putImageData: image => displays.push(image.bytes[0]) }) }
+  const progress = await renderFreejFrames({ text: '' }, { renderer: 'auto', canvas, frames: 3, fps: 30,
+    write: (pixels, index, seconds) => writes.push([pixels[0], index, seconds]) })
+  assert.deepEqual(displays, [1, 2, 3])
+  assert.deepEqual(writes, [[1, 0, 0], [2, 1, 1/30], [3, 2, 2/30]])
+  assert.equal(progress.renderer.selected, 'cpu')
+  assert.equal(progress.renderer.code, 'webgl2-session-disabled')
+  assert.equal(progress.renderer.lastRecovery.code, 'webgl2-draw')
 })

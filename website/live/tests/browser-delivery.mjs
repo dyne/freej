@@ -147,6 +147,82 @@ export async function exerciseIndexedDelivery(playerURL, source, renderer) {
   } finally { globalThis.Worker = OriginalWorker }
 }
 
+export async function exerciseIndexedRollback(playerURL, install, source) {
+  const { renderFreejFrames } = await import(playerURL)
+  const { openWorker, dispose } = install(playerURL)
+  const WorkerClass = globalThis.Worker
+  const frames = 6
+  const fps = 30
+
+  async function run(mode, renderer, fault) {
+    const canvas = new OffscreenCanvas(8, 8)
+    const requests = [], receipts = [], callbacks = [], recording = [], preview = []
+    let staleClosed = 0, heldRequests
+    globalThis.Worker = class {
+      constructor() {
+        const worker = openWorker({ allowReadback: true, fault })
+        const post = worker.postMessage.bind(worker)
+        worker.postMessage = data => {
+          if (data.type === 'frame') {
+            requests.push([data.frameId, data.seconds, data.outputs])
+            if (data.frameId === 2) {
+              // Deliver the previous revision while the next request is pending.
+              worker.dispatchEvent(new MessageEvent('message', { data: {
+                type: 'frame', frameId: 1, bitmap: { close() { staleClosed++ } }
+              } }))
+            }
+          }
+          post(data)
+        }
+        worker.addEventListener('message', ({ data }) => {
+          if (data.type === 'frame' && data.counts) receipts.push({
+            frame: data.frameId, code: data.recovery?.code, sceneCalls: data.counts.scene_calls,
+            fallbacks: data.counts.fallbacks, drawPasses: data.counts.draw_passes,
+            textures: data.resources?.textureBytes ?? 0, allocations: data.test.allocations
+          })
+        })
+        return worker
+      }
+    }
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(new Error('Indexed rollback fixture timed out')), 8000)
+    try {
+      const progress = await renderFreejFrames({ text: source }, {
+        canvas, frames, fps, mode, renderer, signal: controller.signal, frameStatsLimit: frames,
+        present(pixels, index, seconds) {
+          callbacks.push(['present', index, seconds])
+          preview.push([...pixels])
+          pixels.fill(255)
+        },
+        async write(pixels, index, seconds) {
+          callbacks.push(['write', index, seconds])
+          recording.push([...pixels])
+          if (index === 0) {
+            // Hold the writer across two display callbacks. Admission must
+            // stay on this revision until the writer promise resolves.
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+            heldRequests = requests.map(([id]) => id)
+          }
+        }
+      })
+      return { mode, renderer, fault, requests, receipts, callbacks, recording, preview,
+        heldRequests, staleClosed, progress }
+    } finally { clearTimeout(timeout) }
+  }
+
+  try {
+    const cases = []
+    for (const mode of ['render', 'live']) {
+      cases.push(await run(mode, 'cpu'))
+      for (const fault of ['allocation', 'draw-error', 'before-publication'])
+        cases.push(await run(mode, 'webgl2', fault))
+    }
+    cases.push(await run('render', 'auto'))
+    cases.push(await run('render', 'webgl2'))
+    return { frames, fps, cases }
+  } finally { globalThis.Worker = WorkerClass; dispose() }
+}
+
 export async function captureIndexedStream(playerURL, url, source, frames, fps, mode) {
   const { renderFreejFrames } = await import(playerURL)
   const canvas = new OffscreenCanvas(320, 192)

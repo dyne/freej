@@ -164,23 +164,31 @@ exceeds the worker's 32 MiB logical texture budget, WASI materializes the
 same evaluated frame for presentation. Try
 `examples/color.html?renderer=webgl2` or `examples/?renderer=auto`.
 
-A forced `webgl2` request reports a failed probe via `onError` without playing
-a CPU frame. `auto` chooses CPU when the probe fails or the renderer is
-unqualified. A successful draw alone does not qualify a renderer, so `auto`
-currently selects CPU. Both CPU and WebGL 2 playback require the module worker.
-Stopping and playing again repeats the selection with the same renderer option.
+Choose `renderer: 'cpu'` to skip WebGL setup and `renderer: 'webgl2'` to request
+the WebGL worker explicitly. A forced request reports a failed probe via
+`onError` before playback. In this release `auto` selects CPU. The 54 measured
+browser cohorts supplied no qualified route. A ready probe reports
+`webgl2-unqualified`, and an unavailable probe reports its failure reason.
+Both CPU and WebGL 2 playback require the module worker. Stopping and playing
+again starts a new worker with the same renderer option.
 
 A lost context, failed GPU pass or expired GPU fence can send the evaluated
-frame's CPU pixels to the canvas. `rendererStatus().recovery` reports that
-frame's recovery code and message. The selected renderer remains WebGL 2 and
-the next available context epoch rebuilds its programs and textures. Frames
-that cannot be delivered report an error through `onError`. A change to the
-canvas backing width or height ends the current session with
-`canvas-resized`. Call `play()` to start a scene at the new extent.
-An expired fence keeps the previous texture pool retired until its GPU work
-finishes. Playback uses the retained CPU frame inputs while it waits.
-The output storage and transfer buffer are available before GPU submission,
-and recovery writes the result without allocating intermediate frame buffers.
+frame's CPU pixels to the canvas. `rendererStatus().recovery` reports the
+failure, and indexed delivery exposes it as `renderer.lastRecovery`. A forced
+WebGL session keeps its selection and can rebuild textures and programs when
+the context is available again. An automatically selected presenter closes
+after its first failed submission or publication. Both status APIs report CPU
+and `webgl2-session-disabled` until the session ends. The retiring tick uses
+the already evaluated frame and keeps separate preview and writer bytes.
+A fresh session repeats the renderer decision. On this release only isolated
+tests can exercise an eligible automatic route.
+
+Frames that cannot be delivered report an error through `onError`. A change to
+the canvas backing width or height ends the current session with
+`canvas-resized`. Call `play()` to start at the new extent. During forced
+WebGL recovery an expired fence keeps the previous texture pool retired until
+its GPU work finishes. The output storage and transfer buffer are available
+before GPU submission.
 
 Give the player the full canvas drawing area when using WebGL 2 presentation.
 A supplied 2D context may already be bound. The player restores its drawing
