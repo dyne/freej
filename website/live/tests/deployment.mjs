@@ -19,6 +19,8 @@ async function verify(directory) {
     assert.equal(sha256(await readFile(join(directory, file))), hash, file)
   }
   for (const [owner, relative, target] of [
+    ['examples/embed.html', '../embed.mjs', 'embed.mjs'],
+    ['embed.mjs', './player.mjs', 'player.mjs'],
     ['player.mjs', './worker.mjs', 'worker.mjs'],
     ['worker.mjs', './freej-web.wasm', 'freej-web.wasm'],
     ['examples/player-example.mjs', '../player.mjs', 'player.mjs'],
@@ -76,7 +78,8 @@ test('changed Wasm bytes invalidate the worker, player and packaged example URLs
   try {
     buildPackage(wasm, pkg)
     const modified = await verify(pkg)
-    for (const file of ['freej-web.wasm', 'worker.mjs', 'player.mjs', 'examples/player-example.mjs',
+    for (const file of ['freej-web.wasm', 'worker.mjs', 'player.mjs', 'embed.mjs', 'examples/embed.html',
+      'examples/player-example.mjs',
       'examples/index.html', 'examples/controls.html', 'examples/svg.html', 'examples/transition.html',
       'examples/procedural.html', 'examples/glow.html', 'examples/hd.html', 'examples/hd-demo.mjs'])
       assert.notEqual(modified[file], original.assets[file], file)

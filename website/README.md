@@ -12,8 +12,13 @@ build it from the repository root before starting VitePress:
 bash scripts/prepare-wasi-web.sh /tmp/freej-wasi-build website/public/freej-live
 ```
 
-The website workflow verifies the package in Node and Chrome and publishes
-a versioned `freej-wasi-web.tar.gz` prerelease. It bundles the WASI module,
-the embeddable player, examples, and a generated Markdown and JSON API reference.
+The [browser guide](guide/browser.md#embed-freej-in-your-page) has a working
+embed. The website workflow tests the package in Node and Chrome, including
+a page that loads the player from another origin. On master it deploys
+`freej-live/` to Pages and publishes a `freej-wasi-web-<hash>` prerelease.
+Each release includes `freej-wasi-web.tar.gz`, the four standalone browser
+files and `SHA256SUMS`. Run `sha256sum --check SHA256SUMS` with all five
+downloads in the same directory. The regular FreeJ release keeps the
+GitHub `latest` link.
 
 The vendored npm archive is the Dyne Vite theme 0.1.0 package from the [theme repository](https://github.com/dyne/vite-theme/tree/c485943e103fc1e7a50c6f45853d190f16f57583). It includes the upstream licence and brand notices. The site builds from a standalone checkout. Fonts are bundled locally.

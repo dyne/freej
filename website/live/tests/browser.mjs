@@ -225,6 +225,9 @@ const server = createServer(async (req, res) => {
   if (rest && file.startsWith(root + sep)) {
     try {
       const body = brokenWorker && rest === 'freej-live/worker.mjs' ? brokenWorker : await readFile(file)
+      if (rest.startsWith('freej-live/') && ['embed.mjs', 'player.mjs', 'worker.mjs', 'freej-web.wasm']
+        .includes(rest.slice('freej-live/'.length)))
+        res.setHeader('Access-Control-Allow-Origin', '*')
       const versioned = rest.startsWith('freej-live/') && url.searchParams.has('v')
       if (versioned && url.searchParams.get('v') !== assets[rest.slice('freej-live/'.length)]) {
         res.writeHead(404).end()
@@ -563,9 +566,46 @@ try {
     console.log('PASS published delivery controls: independently selected rendering, preview, recording and rollback')
   }
 
+  async function verifyEmbed() {
+    const example = await readFile(join(root, 'freej-live/examples/embed.html'), 'utf8')
+    const hosted = origin + base + 'freej-live/'
+    const page = example.replace('../embed.mjs?v=' + assets['embed.mjs'], hosted + 'embed.mjs') +
+      '<freej-player src="./local.js" width="64" height="32"></freej-player>' +
+      '<freej-player src="' + hosted + 'examples/scene.js"></freej-player>'
+    const site = createServer((req, res) => {
+      if (req.url === '/local.js') res.end('function scene(frame) { return frame.solid(0xff8000ff) }')
+      else res.writeHead(200, { 'Content-Type': 'text/html' }).end(page)
+    })
+    site.listen(0, '127.0.0.1')
+    await once(site, 'listening')
+    try {
+      const url = 'http://127.0.0.1:' + site.address().port + '/'
+      await call('Page.navigate', { url })
+      await until(() => evaluate(`location.href === ${JSON.stringify(url)} &&
+        document.querySelectorAll('freej-player canvas').length === 2 &&
+        document.querySelector('freej-player:last-of-type').textContent.includes('same origin')`))
+      const pixels = await until(() => evaluate(`(() => {
+        const samples = [...document.querySelectorAll('freej-player canvas')].map(c =>
+          [c.width, c.height, ...c.getContext('2d').getImageData(c.width/2, c.height/2, 1, 1).data])
+        return samples.every(s => s[5]) && samples
+      })()`))
+      assert.deepEqual(pixels, [[320, 192, 32, 176, 160, 255], [64, 32, 255, 128, 0, 255]])
+      const indexed = await evaluate(`(async () => {
+        const { renderFreejFrames } = await import(${JSON.stringify(origin + assetPath('player.mjs'))})
+        let pixel
+        await renderFreejFrames({ url: './local.js' }, { width: 8, height: 8, frames: 1, fps: 25,
+          write: bytes => { pixel = Array.from(bytes.slice(0, 4)) } })
+        return pixel
+      })()`)
+      assert.deepEqual(indexed, [255, 128, 0, 255])
+      console.log('PASS cross-origin embed: inline and local scenes, remote scene refusal and indexed rendering')
+    } finally { site.close() }
+  }
+
   if (hdOnly) await verifyHdPaths()
   else {
   await verifyPublishedDelivery()
+  if (!webglRequired) await verifyEmbed()
   if (rendererSelection) {
     const requestStart = requests.length
     const example = 'freej-live/examples/'

@@ -196,12 +196,18 @@ jobs:
             fi
             grep -F "WebGL-required presentation failed [$code]" "$log"
           done
-      - name: Archive the tested web package
-        run: tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/freej-wasi-web.tar.gz" freej-wasi-web
+      - name: Package the tested archive and standalone browser files
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir web-release
+          tar -czf web-release/freej-wasi-web.tar.gz freej-wasi-web
+          cp freej-wasi-web/{embed.mjs,player.mjs,worker.mjs,freej-web.wasm} web-release/
+          cd web-release
+          sha256sum -- freej-wasi-web.tar.gz *.mjs freej-web.wasm > SHA256SUMS
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: freej-wasi-web
-          path: ${{ runner.temp }}/freej-wasi-web.tar.gz
+          path: ${{ runner.temp }}/web-release/
           if-no-files-found: error
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
@@ -250,14 +256,31 @@ jobs:
         if: steps.candidate.outputs.publish == 'true'
         with:
           name: freej-wasi-web
-          path: ${{ runner.temp }}
+          path: ${{ runner.temp }}/web-release
+      - name: Check release files against the tested package
+        if: steps.candidate.outputs.publish == 'true'
+        run: |
+          cd "$RUNNER_TEMP/web-release"
+          sha256sum --check SHA256SUMS
+          for file in embed.mjs player.mjs worker.mjs freej-web.wasm; do
+            tar -xOzf freej-wasi-web.tar.gz "freej-wasi-web/$file" | cmp - "$file"
+          done
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         if: steps.candidate.outputs.publish == 'true'
         with:
-          subject-path: ${{ runner.temp }}/freej-wasi-web.tar.gz
+          subject-path: ${{ runner.temp }}/web-release/*
       - name: Publish the tested WASI web bundle
         if: steps.candidate.outputs.publish == 'true'
         run: |
-          gh release create "$TAG" "$RUNNER_TEMP/freej-wasi-web.tar.gz" --repo "$GITHUB_REPOSITORY" \
+          gh release create "$TAG" "$RUNNER_TEMP"/web-release/* --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --prerelease --latest=false --title "FreeJ WASI web bundle" \
-            --notes "Run JavaScript scenes in a browser or Node with SpiderMonkey and 172 CPU frei0r effects. Includes the standalone WASI module, HTML and Node examples, and the complete effect and layer reference."
+            --notes-file - <<'NOTES'
+          [Embed FreeJ in a page](https://dyne.org/freej/guide/browser.html#embed-freej-in-your-page)
+          or [try the example](https://dyne.org/freej/freej-live/examples/embed.html).
+
+          To pin this build, serve `embed.mjs`, `player.mjs`, `worker.mjs` and
+          `freej-web.wasm` together. Use the hosted player for a direct browser import.
+
+          `freej-wasi-web.tar.gz` includes the same files, browser and Node examples,
+          licences and the API reference for all 172 CPU frei0r effects.
+          NOTES

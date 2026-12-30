@@ -13,6 +13,14 @@ Source, issues and contributions: https://github.com/dyne/FreeJ
 Getting started
 ---------------
 
+To play a scene on a web page, put scene.js next to your HTML and add
+
+    <script type="module" src="https://dyne.org/freej/freej-live/embed.mjs"></script>
+    <freej-player src="./scene.js"></freej-player>
+
+For a complete example you can paste into one HTML file, see
+https://dyne.org/freej/guide/browser.html#embed-freej-in-your-page
+
 On Linux amd64, extract the static release and run ./freej/bin/freej -v.
 From a checkout, ./install.sh verifies the latest release and installs it
 in ~/.local/share/freej/current. It links the CLI into ~/.local/bin and copies

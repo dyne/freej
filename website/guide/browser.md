@@ -17,6 +17,49 @@ effect reference</a>. The <a :href="withBase('/freej-live/effects.json')">effect
 registry in JSON</a> lists all 172 effects and their controls. The bundle
 excludes GL and OpenCV.
 
+## Embed FreeJ in your page
+
+Paste this into an HTML file. The teal circle pulses as soon as the page loads.
+
+```html
+<script type="module" src="https://dyne.org/freej/freej-live/embed.mjs"></script>
+<freej-player>
+  <script type="application/freej+javascript">
+    function scene(frame, seconds) {
+      return frame.vector(g => {
+        g.color(0x20b0a0ff)
+        g.circle_fill(160, 96, 42 + 12 * Math.sin(seconds * 3))
+      })
+    }
+  </script>
+</freej-player>
+```
+
+Serve the page over HTTPS or run `python3 -m http.server 8000` in its
+directory and open `http://localhost:8000/`. You can also
+<a :href="withBase('/freej-live/examples/embed.html')">run the example here</a>.
+
+For a separate scene, save the function in `scene.js` beside your page.
+Load the module once and add a player wherever you want a canvas.
+
+```html
+<script type="module" src="https://dyne.org/freej/freej-live/embed.mjs"></script>
+<freej-player src="./scene.js" width="320" height="192"></freej-player>
+```
+
+Scene files must share the page's origin. The player defaults to 320 × 192
+at 25 fps. Use multiples of 8 from 8 to 1024 for each dimension.
+Removing the element stops playback.
+
+### Host a specific build
+
+The hosted module follows the current site build. To pin a version, download
+`freej-wasi-web.tar.gz` from a [FreeJ WASI web bundle](https://github.com/dyne/freej/releases?q=freej-wasi-web).
+Extract it beside your page and change the module URL to
+`./freej-wasi-web/embed.mjs`. Keep the three modules and `freej-web.wasm`
+together. The [hosting notes](https://github.com/dyne/freej/blob/master/website/live/README.md#hosting)
+cover CDNs, content types and browser policies.
+
 ## Preview at 720p or 1080p
 
 The <a :href="withBase('/freej-live/examples/hd.html')">HD canvas example</a>
