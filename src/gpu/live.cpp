@@ -328,11 +328,20 @@ void blank_if_needed(Output &out,ViewPort &screen) {
 }
 void sync_software(Output &out,ViewPort &screen,bool force=false) {
   auto *surface=static_cast<SdlScreen&>(screen).sdl_screen;
+  const std::size_t row=std::size_t(screen.geo.w)*4;
+  if(!force && !out.clear && out.last_software && surface->pixels && surface->pitch>0 &&
+     std::size_t(surface->pitch)>=row && out.last_software->layout.width==screen.geo.w &&
+     out.last_software->layout.height==screen.geo.h) {
+    const auto *pixels=static_cast<const unsigned char*>(surface->pixels);
+    const auto *previous=reinterpret_cast<const unsigned char*>(out.last_software->pixels.data());
+    unsigned y=0;
+    for(;y<screen.geo.h;++y)
+      if(std::memcmp(previous+y*row,pixels+std::size_t(y)*surface->pitch,row)!=0)break;
+    if(y==screen.geo.h)return;
+  }
   auto frame=out.software_frames.prepare(surface->pixels,
       {screen.geo.w,screen.geo.h,std::size_t(surface->pitch),freej_engine::FrameFormat::rgba32});
   if(!frame)throw std::runtime_error("GPU mutable surface extent");
-  if(!force && !out.clear && out.last_software && frame->layout.width==out.last_software->layout.width &&
-     frame->layout.height==out.last_software->layout.height && frame->pixels==out.last_software->pixels)return;
   out.software_frames.publish(frame);auto pending=out.software_frames.acquire();
   if(out.cpu_device){out.cached=pending;out.last_software=std::move(pending);out.clear=false;return;}
 #ifdef FREEJ_GPU_TESTING
@@ -638,6 +647,10 @@ RecordingSubmit record_live(ViewPort &screen,RecordingSink &sink,RecordingStamp 
   return sink.submit(stamp,audio,[&]() -> freej_engine::FrameLease {
     if(!DeviceOwner::is_native_thread())throw std::logic_error("native recording snapshot required");
     if(!outputs.contains(&screen))return {};
+    const auto format=screen.get_pixel_format();
+    const auto packed=format==ViewPort::BGRA32?freej_engine::FrameFormat::bgra32:
+                      format==ViewPort::ARGB32?freej_engine::FrameFormat::argb32:freej_engine::FrameFormat::rgba32;
+    if(!sink.accepts({screen.geo.w,screen.geo.h,std::size_t(screen.geo.w)*4,packed}))return {};
     // Keep the lock guard in the library that owns SurfaceLock's TLS, also
     // when the GPU executable and libfreej are independently linked objects.
     // This uses the production snapshot path and its shared readback cache.

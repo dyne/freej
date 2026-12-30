@@ -189,6 +189,9 @@ int main(int argc,char **argv) {
       run(cpu.input(18,owner.generation(),21,13,false,false),"empty-GPU-return");
       require(history.costs().upload_bytes-uploads==21*13*4,"CPU return seed cost");
       // Loss with a valid owned snapshot restores exactly, with no warning/reset.
+      // Validation has already materialized the transfer. A retaining reader
+      // must promote that lease without waiting on or mapping the GPU again.
+      if(validation)owner.operate(owner.generation(),[&](auto*){owner.resources(owner.generation()).throw_read_for_test();});
       auto seed=history.capture(true);
       require(seed && (!validation || seed==previous_observation),"explicit recovery can retain the observed lease");
       const auto old_epoch=owner.generation();owner.lose();require(history.lost(old_epoch),"snapshot loss notification");

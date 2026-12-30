@@ -54,6 +54,9 @@ with x11(root,env,screen='800x600x24') as display:
             raw=root/(name+'.nv12')
             run(name+'-roundtrip',['ffmpeg','-v','error','-i',clip,'-map','0:v:0','-c:v','copy','-f','rawvideo',raw])
             if raw.read_bytes()!=source:raise RuntimeError('NV12 fixture encoding altered source bytes')
+            held=run(name+'-held',[driver.resolve(),root/(name+'-held.rgba'),clip,'decode-held'],dict(DISPLAY=display))
+            if held.count(b'NV12 residency held uploads=0 bytes=0 hits=1')!=2:
+                raise RuntimeError('held residency did not execute both cache hits')
             expected=[oracle(planes(t),matrix,full) for t in (0,1,5,0,9,15,2,6,2,14,0,1)]
             for mode in ('decode-capture','decode-display','decode-pressure','decode-loss','decode-expose','decode-filter'):
                 target=root/(name+'-'+mode+'.rgba')
@@ -71,4 +74,4 @@ with x11(root,env,screen='800x600x24') as display:
                     actual=hashlib.sha256(actual).hexdigest(),reference=hashlib.sha256(reference).hexdigest()))
                 if over:raise RuntimeError(('NV12 reference mismatch',name,mode,maximum,over))
 (root/'comparisons.json').write_text(json.dumps(comparisons,indent=2)+'\n')
-print('PASS live NV12: 24 runs, 288 seeked worker frames, 192 scalar comparisons; display-only no downloads; '+str(root))
+print('PASS live NV12: 24 seek runs, 288 seeked worker frames, 192 scalar comparisons, 4 residency runs with 8 cache hits; display-only no downloads; '+str(root))

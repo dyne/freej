@@ -95,6 +95,12 @@ try:
                 raise RuntimeError("invalid stale restore negative receipt")
         elif result.returncode:
             raise RuntimeError("forced GPU presentation failed: " + result.stdout.decode())
+        if driver.name=="gpu-present-driver" and mode=="normal":
+            compositions=[line for line in result.stdout.decode().splitlines() if line.startswith("composition ")]
+            expected=[f"composition {width}x{height} font={scale} draws=2 copy_bytes={width*height*4} copy_commands=1"
+                      for width,height in ((400,300),(1280,720)) for scale in (100,150)]
+            if compositions!=expected:
+                raise RuntimeError(f"full-overlap composition copy coverage: {compositions}")
         if mode=="stale-restore":
             receipt=json.loads((run/mode/"400x300-100-restore.json").read_text())
             if not (receipt['first_mismatches']>0 and receipt['observations']>1 and

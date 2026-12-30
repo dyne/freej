@@ -258,13 +258,23 @@ std::uint64_t PlacementRenderer::composite(SDL_GPUCommandBuffer *command,SDL_GPU
     const auto &p=plans[i];if(p.empty())continue;
     const bool reads=p.reads_destination();
     auto *next=reads?(previous==target?scratch:target):previous;
-    if(reads)copy_texture(previous,next);
-    color.texture=next;color.load_op=SDL_GPU_LOADOP_LOAD;
+    const auto &bounds=p.destination;
+    const auto &clip=p.scissor;
+    const bool overwrite=reads && clip.x==0 && clip.y==0 && clip.w==width && clip.h==height &&
+        bounds.x<=0 && bounds.y<=0 &&
+        std::int64_t(bounds.x)+bounds.w>=width && std::int64_t(bounds.y)+bounds.h>=height;
+    if(reads && !overwrite)copy_texture(previous,next);
+    color.texture=next;
+    color.load_op=overwrite?SDL_GPU_LOADOP_DONT_CARE:SDL_GPU_LOADOP_LOAD;
     render=SDL_BeginGPURenderPass(command,&color,1,nullptr);checked(render);
     SDL_BindGPUGraphicsPipeline(render,pipeline_);
-    const float transform[]={2.f*p.destination.w/width,-2.f*p.destination.h/height,
-      2.f*p.destination.x/width-1.f,1.f-2.f*p.destination.y/height};
-    SDL_PushGPUVertexUniformData(command,0,transform,sizeof(transform));
+    const float transform[]={2.f*bounds.w/width,-2.f*bounds.h/height,
+      2.f*bounds.x/width-1.f,1.f-2.f*bounds.y/height};
+    // The placement fragment shader uses absolute pixel coordinates and
+    // writes RGBA on every path. With full bounds and scissor, draw an exact
+    // viewport quad while sampling the separate previous texture.
+    constexpr float full_viewport[]={2.f,-2.f,-1.f,1.f};
+    SDL_PushGPUVertexUniformData(command,0,overwrite?full_viewport:transform,sizeof(transform));
     SDL_PushGPUFragmentUniformData(command,0,p.sampling.data(),sizeof(p.sampling));
     SDL_SetGPUScissor(render,&p.scissor);
     const SDL_GPUTextureSamplerBinding textures[]={{sources[i],sampler_},{reads?previous:sources[i],sampler_}};

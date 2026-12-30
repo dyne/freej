@@ -31,7 +31,16 @@ plane publication. A queued frame can be moved without borrowing the reusable
 AVFrame. `again`, audio and end results must not expose stale plane data.
 Seek flushes decoder state and discards pending source planes; reopen starts a
 new source identity. Retained CPU publications must survive those operations.
-The existing frame lease, upload and history rules govern downstream GPU use.
+When the live worker returns the same privately owned NV12 planes again,
+`Layer` retains their publication while the layer still exposes the same
+plane-only layout. The plane object owns normalized rows and immutable crop,
+range and matrix metadata. The existing incarnation, generation and layout
+key can then reuse its uploaded conversion on the same GPU device generation,
+within the pool's lifetime and budget. Each output still owns its composed
+target. Seek and replacement publish new planes even when the timestamp
+repeats. A CPU materialization or filter result has its own publication path;
+filters still run per sample at the existing processing time. Decode staging
+and texture upload remain separately measured.
 
 The CPU conversion above does not explicitly configure a matrix/range through
 `sws_setColorspaceDetails`. Record the actual linked FFmpeg build and decoded

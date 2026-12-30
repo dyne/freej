@@ -74,7 +74,8 @@ int main(int argc,char **argv) {
           HistoryCanvas canvas(owner,900,[](const char*){});
           CanvasInput input;input.width=w;input.height=h;input.clear=true;input.draws={copy,copy};
           std::vector<unsigned char> previousPixels;
-          const auto compare=[&](const char *name) {
+          std::uint64_t previousCopyBytes=0;
+          const auto compare=[&](const char *name,bool legacyControl=false) {
             if(input.clear)screen.clear();
             for(const auto &draw:input.draws) {
               require(tile.set_blit(draw.blit_name.c_str()),"copy control CPU mode");
@@ -87,7 +88,7 @@ int main(int argc,char **argv) {
             for(auto word:pixels->pixels)for(int shift:{16,8,0,24})actual.push_back(word>>shift);
             require(actual==expected,"copy routing pixel mismatch");
             unsigned discriminating=0;
-            if(std::string(name)!="copy-only") {
+            if(legacyControl) {
               for(int y=0;y<h;++y)for(int x=0;x<8;++x)for(int c=0;c<3;++c) {
                 const auto i=(y*w+x)*4+c;
                 if(expected[i]!=(input.clear?previousPixels[i]:0))++discriminating;
@@ -95,23 +96,33 @@ int main(int argc,char **argv) {
               require(discriminating>0,"copy control obscured blend/history");
             }
             previousPixels=expected;
-            copyControls.emplace_back(Json::Object{{"case",name},{"copyBytes",std::int64_t(canvas.costs().canvas_copy_bytes)},
+            const auto copyBytes=canvas.costs().canvas_copy_bytes-previousCopyBytes;
+            previousCopyBytes=canvas.costs().canvas_copy_bytes;
+            copyControls.emplace_back(Json::Object{{"case",name},{"copyBytes",std::int64_t(copyBytes)},
+              {"copyCommands",std::int64_t(copyBytes/(std::uint64_t(w)*h*4))},
               {"draws",std::int64_t(canvas.costs().gpu_draws)},{"mismatches",0},{"discriminatingBytes",int(discriminating)}});
+            owner.operate(observed.generation,[&](auto*){require(owner.resources(observed.generation).drain(),"copy control drain");});
           };
           const auto before=owner.resource_stats();require(canvas.begin(input) && canvas.submit(),"copy-only history submit");
           require(canvas.costs().canvas_copy_bytes==0,"copy-only frame recorded redundant copies");
           const auto first=owner.resource_stats();
           require(first.allocations==before.allocations+3,"copy-only frame allocated scratch");
           compare("copy-only");
-          owner.operate(observed.generation,[&](auto*){require(owner.resources(observed.generation).drain(),"copy control drain");});
           auto partial=copy;partial.placement.x=8;
           input.draws={copy,linear,partial};require(canvas.begin(input) && canvas.submit(),"mixed history submit");
-          require(canvas.costs().canvas_copy_bytes==std::uint64_t(w*h*4)*2,"mixed copy count");
-          compare("mixed");
-          owner.operate(observed.generation,[&](auto*){require(owner.resources(observed.generation).drain(),"mixed control drain");});
+          compare("mixed",true);
           partial.placement.x=12;input.draws={partial};input.clear=false;require(canvas.begin(input) && canvas.submit(),"no-clear copy-only submit");
-          require(canvas.costs().canvas_copy_bytes==std::uint64_t(w*h*4)*3,"retained copy count");
-          compare("retained-copy-only");
+          compare("retained-copy-only",true);
+          auto edge=linear;
+          edge.placement.x=1; // One column of retained pixels must survive.
+          input.draws={edge,linear};
+          require(canvas.begin(input) && canvas.submit(),"even destination reads submit");
+          compare("retained-edge-even");
+          auto clipped=copy;
+          clipped.placement.x=-1;
+          input.clear=true;input.draws={clipped,linear,linear,linear};
+          require(canvas.begin(input) && canvas.submit(),"odd destination reads submit");
+          compare("clear-clipped-odd");
           require(first.submitted==before.submitted+1,"copy-only submission count");
           canvas.close();require(tile.set_blit(mode),"restore linear control mode");
           tile.blitter->set_placement(SDL_Rect{-2,-1,sw,sh},LayoutFit::stretch,opacity);tile.need_crop=true;

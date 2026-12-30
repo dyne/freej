@@ -66,10 +66,15 @@ int main(int argc,char **argv)try {
     for(int y=0;y<native->h;++y)std::memcpy(caption.pixels.data()+y*native->w,static_cast<char*>(native->pixels)+y*native->pitch,native->w*4);
     caption.geo.x=17;caption.geo.y=39;
     require(screen.add_layer(&background)&&screen.add_layer(&caption),"attach rasters");
-    require(background.set_blit("SDL")&&caption.set_blit("SRCALPHA"),"blit modes");
+    // The full-size opaque source still uses the destination-reading
+    // SRCALPHA path. A partial caption follows on the opposite attachment.
+    require(background.set_blit(delayed?"SDL":"SRCALPHA")&&caption.set_blit("SRCALPHA"),"blit modes");
     background.publish();caption.publish();screen.clear();screen.blit_layers();screen.show();
     const auto stats=live_stats(screen);require(stats.presents==1,"actual GPU presentation required");
     require(stats.costs.download_bytes==0,"display-only zero downloads");
+    std::cout<<"composition "<<width<<"x"<<height<<" font="<<scale<<" draws="<<stats.costs.gpu_draws
+      <<" copy_bytes="<<stats.costs.canvas_copy_bytes
+      <<" copy_commands="<<stats.costs.canvas_copy_bytes/(std::uint64_t(width)*height*4)<<"\n";
     auto logical=capture_live(screen);require(bool(logical),"logical target capture");
     {
       SdlScreen cpu(true);require(cpu.init(width,height,32),"CPU oracle init");
