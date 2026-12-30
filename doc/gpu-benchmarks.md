@@ -1,6 +1,6 @@
 # Native GPU benchmark method
 
-Hardware performance qualification remains unknown on both x86_64 and ARM64.
+Native Vulkan hardware performance qualification remains unknown on x86_64 and ARM64.
 Software Vulkan observations do not establish hardware benefit or eligibility.
 Keep automatic selection conservative until a class has measured pixel,
 recovery, memory and deadline evidence.
@@ -163,6 +163,156 @@ fingerprints before collection. Use the physical qualification counts and
 thresholds below. Software, browser requests, SDL submission and a visible
 canvas establish no physical completion or scanout metric. The software
 matrix leaves automatic eligibility empty.
+
+On Windows, the browser runner can verify an installed web package on a
+hardware ANGLE D3D11 worker. Point it at a site directory containing the
+`freej-live` package and supply the manifest digest from the original build.
+Use a private working directory and an existing Edge or Chromium executable.
+
+```powershell
+$env:CHROME_BIN = '<browser executable>'
+$env:FREEJ_BROWSER_MATRIX = '<new private path>/physical-identity.json'
+$env:FREEJ_BROWSER_MATRIX_COMMIT = '<full source commit used for packaging>'
+$env:FREEJ_BROWSER_PACKAGE_SHA256 = '<expected SHA-256 of deployment.json>'
+$env:FREEJ_BROWSER_PHYSICAL_IDENTITY = '1'
+node website/live/tests/browser.mjs '<site directory>' /freej/ --webgl-required
+```
+
+The runner verifies every manifest asset and matches the active browser GPU to
+the probe draw, workload draw and signalled fence on the worker's context.
+The single-layer and procedural scenes compare against exact CPU pixels.
+Recovery tests cover context loss before upload, between passes and before
+publication, plus draw failure and fence timeout. Keep the receipt and host
+power observations private. In this headless route, the worker transfers a
+bitmap and the consumer draws it into an offscreen canvas. Physical display
+refresh and scanout remain unknown. Native Vulkan requires a separate
+GPU-enabled FreeJ install.
+
+After identity and recovery verification, use a fresh shell with the same
+browser, site tree, commit and package manifest digest to collect matched
+physical trials. List the shared software and physical cohort inventory
+from the repository root.
+
+```powershell
+node --input-type=module -e "import { browserMatrixCohorts } from './website/live/tests/browser-matrix.mjs'; console.table(browserMatrixCohorts)"
+$env:FREEJ_BROWSER_PHYSICAL_TRIAL = '<cohort index>'
+$env:FREEJ_BROWSER_MATRIX = '<new private path>/cohort.json.gz'
+$collectionArchive = '<archive containing the collector and deployed site>'
+$archiveSha = (Get-FileHash -LiteralPath $collectionArchive).Hash.ToLowerInvariant()
+Add-Type -AssemblyName System.Windows.Forms
+$powerStart = [string][System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus
+$startedAt = [DateTime]::UtcNow.ToString('o')
+node website/live/tests/browser.mjs '<site directory>' /freej/ --webgl-required
+$runExit = $LASTEXITCODE
+[ordered]@{
+    cohort = [int]$env:FREEJ_BROWSER_PHYSICAL_TRIAL
+    exit = $runExit
+    started_at = $startedAt
+    completed_at = [DateTime]::UtcNow.ToString('o')
+    os_build = [System.Environment]::OSVersion.Version.Build
+    session = (Get-Process -Id $PID).SessionId
+    power_start = $powerStart
+    power_end = [string][System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus
+    refresh_hz = $null
+    archive_sha256 = $archiveSha
+} | ConvertTo-Json -Compress | Set-Content -Encoding Ascii '<new private path>/host.json'
+```
+
+Run cohorts serially. Each output file has three repetitions in alternating
+order. Each timed run has 60 warmup frames and 600 measured frames. Retain the
+power and display observations around each cohort. Resume at the next cohort
+with a verified completed receipt, or rerun an interrupted cohort to a fresh
+path. Paced preview and combined output retain separate release-to-completion
+and service timings. Indexed export runs uncapped and follows the CPU writer
+route even when WebGL is requested. The browser reports whole-invocation
+process CPU alongside per-frame WASM or HD host payload and tracked texture
+bytes. These device payloads and process CPU timings cover different scopes.
+The browser's monotonic clock measures service, elapsed time and completion
+relative to the scheduled release. The measured phase resets the warmup
+epoch. Elapsed time and release-to-completion differ by the frame's scheduled
+offset within each phase, within one nanosecond of rounding. Fence wait time
+includes the browser's completion polling. GPU execution time, physical
+display refresh and scanout remain unknown.
+
+The collector writes four indexed RGBA validation frames for each CPU and
+forced-GPU writer lane to the adjacent `.rgba` directory. Run the FFV1 verifier
+with the matching browser matrix receipt and the SDK FFmpeg tools. It encodes
+both streams, decodes them to RGBA and checks the frame hashes, frame counts
+and timestamps at container precision outside the timed run.
+
+```sh
+python3 -B tests/gpu/browser-trial-receipts.py cohort.json.gz host.json checked.json \
+  --worker SITE_DIRECTORY/freej-live/worker.mjs
+python3 -B tests/gpu/browser-ffv1.py cohort.json.gz ffv1.json \
+  --ffmpeg "$SDK_BIN/ffmpeg" --ffprobe "$SDK_BIN/ffprobe"
+```
+
+### Physical browser decision table, version 1
+
+The 54 cohorts share the WebGL 2 backend, Intel Iris Xe device class, ANGLE
+D3D11, Edge 159.0.4402.78, Intel driver 32.0.101.7088 and exact RGBA8 quality.
+Across 972 headless runs, 583,200 measured frames included 259,200
+signalled GPU completions and 828,000 draws. Preview incurred zero downloads
+and no timed frames fell back. Combined GPU recording read back its owned
+pixels. Indexed export used the CPU writer path. All 36 writer cohorts passed
+the four-frame FFV1 round trip for both requested modes.
+
+Each cell is one cohort, ordered left to right within its index range. It
+reports the percentage change in median p95 completion time when WebGL 2 was
+requested relative to CPU. Negative values mean shorter completion times.
+The rates are scene ticks per second. Both export selections timed the CPU
+writer, so their differences describe CPU runs.
+
+| Cohorts | Workload and resolution | Preview 30 | Preview 60 | Export 30 | Export 60 | Combined 30 | Combined 60 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 0–5 | Single layer, 320 × 192 | +541.2% | +444.4% | 0.0% | 0.0% | +425.0% | +447.4% |
+| 6–11 | Moving multilayer, 320 × 192 | +117.5% | +98.2% | +17.1% | −42.5% | +88.1% | +112.5% |
+| 12–17 | SVG placement, 320 × 192 | +231.6% | +180.6% | −5.9% | 0.0% | +276.9% | +197.4% |
+| 18–23 | Procedural effects, 320 × 192 | +189.1% | +150.0% | −4.5% | 0.0% | +216.7% | +354.2% |
+| 24–29 | CPU filter barrier, 320 × 192 | +275.8% | +229.0% | 0.0% | 0.0% | +328.6% | +225.7% |
+| 30–35 | Writer pressure, 320 × 192 | +384.6% | +108.2% | +1.2% | −0.4% | +28.2% | +20.9% |
+| 36–41 | Moving multilayer, 640 × 480 | +5.6% | −16.5% | −3.9% | +21.4% | +15.1% | −6.0% |
+| 42–47 | Single layer, 1280 × 720 | +58.0% | +49.3% | +4.9% | +7.6% | +91.4% | +109.1% |
+| 48–53 | Procedural effects, 1920 × 1080 | −63.6% | −66.9% | −4.7% | +3.0% | −52.1% | −47.5% |
+
+Zero cohorts qualify for automatic selection. All 54 lack physical display
+refresh, per-frame CPU time and verified host RSS stability. Scanout and GPU
+execution time also remain unobserved. Each workload needs its own complete
+measurement and benefit evidence under the thresholds below. The single-layer
+control retains its 5% regression limit.
+
+| Affected cohorts | Additional evidence or exclusion |
+|---|---|
+| Every export column | CPU writer path in both requested modes |
+| 0–35 | Matched controls are ineligible. In preview and combined, the single-layer control exceeded the 5% regression limit. |
+| 36–41 | Same-resolution single-layer control unavailable |
+| 42–47 | Same-resolution moving multilayer control unavailable |
+| 48–53 | Both same-resolution controls unavailable |
+| 5, 6, 7, 10, 34, 35, 47 | Forced GPU added completion misses in at least one repetition |
+| 36, 40, 41 | Forced GPU p95 comparisons disagreed across repetitions |
+| 38–40, 49 | Possible observer or transport overhead |
+| All except 2, 3, 14, 20, 21, 38, 39 | CPU versus forced WebGL 2 lacks 50 process CPU observations across 47 cohorts (26 CPU, 24 forced WebGL 2) |
+| All except 3 | Across all six modes, 111 process CPU observations are missing across 53 cohorts |
+
+Across all controls, 102 mode/cohort comparisons disagreed in p95 direction.
+Native Vulkan is outside this table because the tested Windows target lacks a
+GPU-enabled FreeJ install. The existing native software runs leave physical
+Vulkan benefit unknown.
+
+To reproduce the table, build a private JSON inventory with a `receipts` list.
+Each entry has a zero-based `index`, `raw` and `host` file references, and
+an `ffv1` file reference for writer cohorts. A reference records `path`,
+`bytes` and `sha256`. Record possible observer or transport overhead as
+an index list under `potentially_affected_cohorts` in a separate JSON file.
+Supply the matching deployed worker and physical identity/recovery receipt.
+The evaluator verifies the source receipts and recomputes timing and coverage
+from their samples. Write the full diagnostics to a private output directory.
+
+```sh
+python3 -B tests/gpu/browser-qualification.py inventory.json "$PRIVATE_OUTPUT/decision-table.json" \
+  --worker SITE_DIRECTORY/freej-live/worker.mjs --recovery physical-identity.json \
+  --observations observer-notes.json
+```
 
 ## Automatic eligibility
 

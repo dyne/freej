@@ -89,6 +89,8 @@ export async function exerciseRecovery(playerURL, install) {
   function compare(frame, oracle, hold = false) {
     const bytes = pixels(frame, hold)
     const expected = pixels(oracle)
+    if (bytes?.length !== expected?.length || bytes?.length !== 8 * 8 * 4)
+      throw Error(`Recovered frame ${frame.frameId} has incorrect byte extent`)
     const first = expected.findIndex((value, i) => value !== bytes[i])
     if (first >= 0) throw Error(`Recovered frame ${frame.frameId} mismatch at byte ${first}`)
     return Array.from(bytes.subarray(0, 4))
@@ -136,24 +138,40 @@ export async function exerciseRecovery(playerURL, install) {
           await gpu.receive('test-restored')
         }
         const heldDrain = []
-        if (fault === 'fence-timeout') {
+        const drainFrames = fault === 'fence-timeout' ? 4 : Number(fault === 'draw-error')
+        let drain
+        if (drainFrames) {
           await arm(gpu, 'drain-hold')
-          for (let i = 0; i < 4; ++i) {
+          for (let i = 0; i < drainFrames; ++i) {
             ++id
             const draining = await next(gpu, id)
             const pixel = compare(draining, await next(cpu, id))
-            if (draining.recovery?.code !== 'webgl2-draining') throw Error('A stalled fence did not quarantine its epoch')
+            const { counts, resources, test } = draining
+            if (draining.recovery?.code !== 'webgl2-draining' || draining.bitmap ||
+                counts.scene_calls !== 1 || counts.plugin_updates !== 1 || counts.fallbacks !== 1 ||
+                counts.draw_passes !== 0 || counts.upload_calls !== 0 || counts.download_calls !== 0 ||
+                test.evaluations !== id || test.fences !== 1 || test.allocations !== recovered.test.allocations ||
+                !resources.retiredFence || resources.pendingFence || resources.epoch !== recovered.resources.epoch ||
+                resources.textureBytes !== recovered.resources.textureBytes)
+              throw Error('A stalled fence did not preserve the retired epoch after ' + fault)
             heldDrain.push({ pixel, counts: draining.counts, resources: draining.resources, test: draining.test })
           }
           await arm(gpu, null)
+          // Wait for the real retired fence without consuming another scene tick.
+          // A fast driver may already have signalled it when the hold is lifted.
+          drain = await gpu.request({ type: 'test-drain', finish: false }, 'test-drained')
+          if (drain.signalCount !== 1) throw Error('Retired fence did not signal after ' + fault)
         }
         ++id
         const restored = await next(gpu, id)
-        if (!restored.bitmap || restored.recovery) throw Error('Restored worker did not resume device presentation')
+        if (!restored.bitmap || restored.recovery || restored.resources.pendingFence ||
+            restored.resources.retiredFence || restored.test.fences)
+          throw Error('Restored worker did not resume device presentation after ' + fault + ': ' +
+            JSON.stringify({ recovery: restored.recovery, resources: restored.resources }))
         const restoredPixel = compare(restored, await next(cpu, id))
         frames.push({ fault, recovered: { pixel, counts: recovered.counts, resources: recovered.resources, test: recovered.test },
           restored: { pixel: restoredPixel, counts: restored.counts, resources: restored.resources, test: restored.test },
-          isolated, heldDrain })
+          isolated, heldDrain, drain })
       }
 
       const steady = []
@@ -348,12 +366,16 @@ export function installRecoveryWorker(playerURL) {
       } else if (data.type === 'test-drain') {
         // A retired fence can still report TIMEOUT_EXPIRED after finish()
         // until this worker returns to the event loop.
-        context.finish()
+        if (data.finish !== false) context.finish()
         const deadline = performance.now() + 2000
+        let signalCount = 0
         for (const fence of tracked.fences) {
           while (tracked.fences.has(fence)) {
             const status = wait.call(context, fence, 0, 0)
-            if (status === context.ALREADY_SIGNALED || status === context.CONDITION_SATISFIED) break
+            if (status === context.ALREADY_SIGNALED || status === context.CONDITION_SATISFIED) {
+              signalCount++
+              break
+            }
             if (status !== context.TIMEOUT_EXPIRED || performance.now() >= deadline) {
               send({ type: 'error', message: 'Test WebGL fence did not finish draining' })
               return
@@ -361,7 +383,7 @@ export function installRecoveryWorker(playerURL) {
             await new Promise(resolve => setTimeout(resolve, 10))
           }
         }
-        send({ type: 'test-drained' })
+        send({ type: 'test-drained', signalCount })
       } else {
         if (data.type === 'load') frameBytes = data.width * data.height * 4
         if (data.type === 'frame') {

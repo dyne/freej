@@ -6,7 +6,9 @@ import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { runBrowserMatrix } from './browser-matrix.mjs'
+import { gzipSync } from 'node:zlib'
+import { browserMatrixCohorts, runBrowserMatrix, runBrowserPhysicalIdentity, runBrowserPhysicalTrial } from './browser-matrix.mjs'
+import { verifyPhysicalPackage } from './browser-physical.mjs'
 import { cpuReferences, deliveryScene, sha256, verifyDeliveryFrame, verifyReferenceFrame } from './cpu-reference.mjs'
 import { expectTraffic } from './frame-traffic.mjs'
 import { drawCheckerFixtures } from './browser-shader.mjs'
@@ -52,7 +54,8 @@ if (indexedExport && (!webglRequired || disableWebgl || breakShader))
   throw Error('Indexed export requires the enabled WebGL lane')
 const shaderContract = !disableWebgl && (webglRequired || process.env.FREEJ_BROWSER_SHADER_CONTRACT === '1')
 const rendererSelection = webglRequired || process.env.FREEJ_BROWSER_RENDERER_SELECTION === '1'
-const { version, assets } = JSON.parse(await readFile(join(root, 'freej-live', 'deployment.json'), 'utf8'))
+const manifest = await readFile(join(root, 'freej-live', 'deployment.json'))
+const { version, assets } = JSON.parse(manifest)
 assert.equal(version, 1)
 const assetPath = file => base + 'freej-live/' + file + '?v=' + assets[file]
 const requests = []
@@ -88,8 +91,18 @@ const shaderMutations = new Map([
 ])
 const matrixFile = process.env.FREEJ_BROWSER_MATRIX
 const matrixRevision = process.env.FREEJ_BROWSER_MATRIX_COMMIT
+const physicalIdentity = process.env.FREEJ_BROWSER_PHYSICAL_IDENTITY === '1'
+const trialIndex = process.env.FREEJ_BROWSER_PHYSICAL_TRIAL
+const physicalTrial = trialIndex === undefined ? null : browserMatrixCohorts[Number(trialIndex)]
+if (trialIndex !== undefined && (!/^\d+$/.test(trialIndex) || !physicalTrial || physicalIdentity))
+  throw Error('Expected one valid physical browser cohort index')
+const physicalBrowser = physicalIdentity || Boolean(physicalTrial)
 if (matrixFile && (!webglRequired || disableWebgl || breakShader || hdOnly || !/^[0-9a-f]{40}$/.test(matrixRevision ?? '')))
   throw Error('Matrix requires enabled WebGL and a full FREEJ_BROWSER_MATRIX_COMMIT')
+if (physicalBrowser && (!matrixFile || process.platform !== 'win32' || !process.env.CHROME_BIN || screenshots || viewport))
+  throw Error('Physical collection requires a Windows browser, a matrix file and no screenshot or viewport overrides')
+const packageIdentity = physicalBrowser &&
+  await verifyPhysicalPackage(root, manifest, process.env.FREEJ_BROWSER_PACKAGE_SHA256)
 const matrixWorker = matrixFile && await readFile(join(root, 'freej-live', 'worker.mjs'), 'utf8')
 const matrixVariants = new Map()
 if (matrixWorker) {
@@ -107,10 +120,34 @@ if (matrixWorker) {
 const references = await cpuReferences(name => readFile(join(root, 'freej-live', 'examples', name), 'utf8'))
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm',
                 '.html': 'text/html', '.css': 'text/css', '.svg': 'image/svg+xml' }
+const physicalCaptureURL = base + '__test/physical-rgba'
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost')
   const path = url.pathname
   requests.push(path + url.search)
+  if (physicalTrial && path.startsWith(physicalCaptureURL + '/') && req.method === 'POST') {
+    try {
+      const name = path.slice(physicalCaptureURL.length + 1)
+      assert.match(name, /^(cpu|gpu)\/[0-3]$/)
+      const length = physicalTrial.width * physicalTrial.height * 4
+      assert.equal(req.headers['content-length'], String(length))
+      const chunks = []
+      let size = 0
+      for await (const chunk of req) {
+        size += chunk.length
+        assert.ok(size <= length)
+        chunks.push(chunk)
+      }
+      assert.equal(size, length)
+      await mkdir(matrixFile + '.rgba', { recursive: true })
+      await writeFile(join(matrixFile + '.rgba', name.replace('/', '-') + '.gz'),
+        gzipSync(Buffer.concat(chunks)), { flag: 'wx' })
+      res.writeHead(204).end()
+    } catch (error) {
+      res.writeHead(400).end(error.message)
+    }
+    return
+  }
   if (indexedSink && path === indexedExportURL && req.method === 'POST') {
     try {
       const { handle, index, fps, frames } = indexedSink
@@ -208,7 +245,9 @@ await once(server, 'listening')
 const origin = 'http://127.0.0.1:' + server.address().port
 const profile = await mkdtemp(join(tmpdir(), 'freej-chrome-'))
 const browser = spawn(process.env.CHROME_BIN ?? 'google-chrome', [
-  '--headless', ...(shaderContract ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu']),
+  '--headless', ...(physicalBrowser ? ['--use-angle=d3d11', '--disable-software-rasterizer',
+    '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-proxy-server']
+    : shaderContract ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu']),
   ...(rendererSelection && !shaderContract ? ['--disable-software-rasterizer'] : []),
   '--disable-dev-shm-usage', '--no-first-run',
   '--user-data-dir=' + profile, '--remote-debugging-port=0', 'about:blank'
@@ -218,6 +257,26 @@ browser.on('error', error => { browserFailure = error })
 let browserMessages = ''
 browser.stderr.on('data', data => { browserMessages = (browserMessages + data).slice(-2000) })
 let socket
+let browserEndpoint
+
+async function browserCommand(method) {
+  const connection = new WebSocket(browserEndpoint)
+  let timer
+  const command = async () => {
+    await once(connection, 'open')
+    const response = once(connection, 'message')
+    connection.send(JSON.stringify({ id: 1, method }))
+    const [{ data }] = await response
+    const reply = JSON.parse(data)
+    if (reply.error) throw Error(reply.error.message)
+    return reply.result
+  }
+  try {
+    return await Promise.race([command(), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('Browser command timed out: ' + method)), 5000)
+    })])
+  } finally { clearTimeout(timer); connection.close() }
+}
 
 async function until(probe) {
   const deadline = Date.now() + 20000
@@ -232,10 +291,11 @@ async function until(probe) {
 }
 
 try {
-  const port = await until(async () => {
-    try { return (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0] }
+  const [port, browserPath] = await until(async () => {
+    try { return (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).trim().split(/\r?\n/) }
     catch (error) { if (error.code !== 'ENOENT') throw error }
   })
+  browserEndpoint = 'ws://127.0.0.1:' + port + browserPath
   const tabs = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json()
   socket = new WebSocket(tabs.find(tab => tab.type === 'page').webSocketDebuggerUrl)
   await Promise.race([once(socket, 'open'), once(socket, 'error').then(() => { throw Error('Chrome socket failed') })])
@@ -330,8 +390,33 @@ try {
 
   if (matrixFile) {
     await visit('freej-live/examples/', 'button[data-play]')
-    await runBrowserMatrix({ root, base, assets, assetPath, matrixFile, matrixRevision, matrixWorker, matrixVariants,
-      browserPid: browser.pid, version: await call('Browser.getVersion'), evaluate })
+    const browserVersion = await call('Browser.getVersion')
+    const runtime = physicalBrowser && { browser: browserVersion,
+      executable_sha256: sha256(await readFile(process.env.CHROME_BIN)), node: process.version }
+    const getGpu = async () => (await browserCommand('SystemInfo.getInfo')).gpu
+    if (physicalTrial) {
+      await runBrowserPhysicalTrial({ cohort: physicalTrial, root, base, assetPath, evaluate, matrixFile,
+        matrixRevision, packageIdentity, runtime, matrixWorker, matrixVariants, captureURL: physicalCaptureURL,
+        getGpu, getProcesses: async () => (await browserCommand('SystemInfo.getProcessInfo')).processInfo })
+    } else if (physicalIdentity) {
+      await runBrowserPhysicalIdentity({ assetPath, evaluate, matrixFile, matrixRevision, packageIdentity,
+        runtime, getGpu,
+        recoveryCheck: async () => {
+          const recovery = await evaluate(`(${exerciseRecovery})(${JSON.stringify(assetPath('player.mjs'))},
+            (${installRecoveryWorker}))`, 30_000)
+          assert.equal(recovery.supported, true, 'physical lane requires real context loss and restoration')
+          assert.deepEqual(recovery.frames.map(frame => frame.fault),
+            ['before-upload', 'between-passes', 'before-publication', 'draw-error', 'fence-timeout'])
+          for (const { recovered, restored } of recovery.frames) {
+            assert.equal(recovered.counts.fallbacks, 1)
+            assert.equal(recovered.counts.scene_calls, 1)
+            assert.equal(restored.counts.scene_calls, 1)
+            assert.equal(restored.counts.fallbacks, 0)
+          }
+          return recovery
+        } })
+    } else await runBrowserMatrix({ root, base, assets, assetPath, matrixFile, matrixRevision, matrixWorker, matrixVariants,
+      browserPid: browser.pid, version: browserVersion, evaluate })
   } else {
 
   async function verifyHdPaths() {
@@ -1196,7 +1281,8 @@ try {
     assert.deepEqual(recovery.frames.map(({ fault }) => fault), [
       'before-upload', 'between-passes', 'before-publication', 'draw-error', 'fence-timeout'
     ])
-    for (const [index, { fault, recovered, restored, heldDrain }] of recovery.frames.entries()) {
+    let earlierDrainFrames = 0
+    for (const [index, { fault, recovered, restored, heldDrain, drain }] of recovery.frames.entries()) {
       assert.equal(recovered.counts.scene_calls, 1)
       assert.equal(recovered.counts.plugin_updates, 1)
       assert.equal(recovered.counts.wasm_output_copy_calls, 1)
@@ -1207,9 +1293,9 @@ try {
       assert.equal(recovered.resources.textureBytes, recovered.test.textures * 8 * 8 * 4)
       assert.equal(recovered.resources.pendingFence, false)
       assert.equal(recovered.resources.retiredFence, retires)
-      assert.equal(recovered.test.evaluations, 2 * (index + 1))
-      assert.equal(recovered.test.materializations, index + 1)
-      assert.equal(recovered.test.transferReservations, index + 1)
+      assert.equal(recovered.test.evaluations, 2 * (index + 1) + earlierDrainFrames)
+      assert.equal(recovered.test.materializations, index + 1 + earlierDrainFrames)
+      assert.equal(recovered.test.transferReservations, index + 1 + earlierDrainFrames)
       assert.equal(recovered.test.fences, Number(retires))
       assert.equal(restored.counts.scene_calls, 1)
       assert.equal(restored.counts.wasm_output_copy_calls, 0)
@@ -1224,8 +1310,8 @@ try {
       assert.equal(restored.resources.textureBytes, restored.test.textures * 8 * 8 * 4)
       assert.equal(restored.resources.pendingFence, false)
       assert.equal(restored.resources.retiredFence, false)
-      assert.equal(restored.test.materializations, index + 1 + heldDrain.length)
-      assert.equal(restored.test.transferReservations, index + 2 + heldDrain.length)
+      assert.equal(restored.test.materializations, index + 1 + earlierDrainFrames + heldDrain.length)
+      assert.equal(restored.test.transferReservations, index + 2 + earlierDrainFrames + heldDrain.length)
       if (fault === 'before-upload') assert.equal(recovered.counts.draw_passes, 0)
       if (fault === 'between-passes') {
         assert.equal(recovered.counts.composition_passes, 0)
@@ -1235,11 +1321,13 @@ try {
         assert.equal(recovered.counts.draw_passes, 6)
         assert.equal(recovered.test.closedBitmaps, 2, 'the rejected bitmap is closed in its producing worker')
       }
-      if (fault === 'fence-timeout') {
-        assert.ok(recovered.test.waits > 1)
-        assert.equal(heldDrain.length, 4)
+      if (fault === 'fence-timeout') assert.ok(recovered.test.waits > 1)
+      assert.equal(heldDrain.length, fault === 'fence-timeout' ? 4 : Number(fault === 'draw-error'))
+      if (retires) {
+        assert.equal(drain.signalCount, 1)
         for (const point of heldDrain) {
           assert.equal(point.counts.scene_calls, 1)
+          assert.equal(point.counts.plugin_updates, 1)
           assert.equal(point.counts.draw_passes, 0)
           assert.equal(point.counts.upload_calls, 0)
           assert.equal(point.counts.fallbacks, 1)
@@ -1247,6 +1335,7 @@ try {
           assert.deepEqual(point.resources, recovered.resources)
         }
       }
+      earlierDrainFrames += heldDrain.length
     }
     const isolated = recovery.frames[0].isolated
     assert.equal(isolated.recovery, undefined)
@@ -2558,6 +2647,8 @@ try {
   }
 } finally {
   socket?.close()
+  if (physicalBrowser && browserEndpoint && browser.exitCode === null)
+    await browserCommand('Browser.close').catch(() => {}) // The browser may close the socket before replying.
   if (browser.exitCode === null && browser.pid) {
     browser.kill()
     await once(browser, 'exit')
