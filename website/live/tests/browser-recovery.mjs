@@ -323,7 +323,7 @@ export function installRecoveryWorker(playerURL) {
       return readPixels.apply(this, args)
     }
 
-    self.onmessage = event => {
+    self.onmessage = async event => {
       const { data } = event
       if (data.type === 'test-arm') {
         fault = data.fault
@@ -333,7 +333,21 @@ export function installRecoveryWorker(playerURL) {
       } else if (data.type === 'test-restore') {
         if (context?.isContextLost()) extension.restoreContext()
       } else if (data.type === 'test-drain') {
+        // A retired fence can still report TIMEOUT_EXPIRED after finish()
+        // until this worker returns to the event loop.
         context.finish()
+        const deadline = performance.now() + 2000
+        for (const fence of tracked.fences) {
+          while (tracked.fences.has(fence)) {
+            const status = wait.call(context, fence, 0, 0)
+            if (status === context.ALREADY_SIGNALED || status === context.CONDITION_SATISFIED) break
+            if (status !== context.TIMEOUT_EXPIRED || performance.now() >= deadline) {
+              send({ type: 'error', message: 'Test WebGL fence did not finish draining' })
+              return
+            }
+            await new Promise(resolve => setTimeout(resolve, 10))
+          }
+        }
         send({ type: 'test-drained' })
       } else {
         if (data.type === 'load') frameBytes = data.width * data.height * 4

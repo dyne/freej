@@ -28,7 +28,7 @@ def run(driver,name,control):
     if p.returncode==77 and not forced:sys.exit(77)
     if p.returncode:raise RuntimeError(f'{name} exit{p.returncode}; {target}/driver.log')
     result=json.loads((target/'results.json').read_text());data=(target/'frames.rgba').read_bytes()
-    if result['frames']!=640 or len(result['rejected'])!=16:raise RuntimeError('coverage')
+    if result['frames']!=784 or len(result['rejected'])!=16:raise RuntimeError('coverage')
     if result['mode']=='vulkan':
         m=result['memory'];c=result['cache']
         if m!={'frames':513,'warmAllocations':2,'warmBytes':1224,'heldBytes':1224,'retiredBytes':0,'allocations':2,'releases':2,'uploadBytes':0,'downloadBytes':0}:raise RuntimeError('scratch ledger/transfer lifetime')
@@ -59,7 +59,7 @@ def source(case):
             else:p=((x+phase+(seed&255))%256,(y+phase+((seed>>8)&255))%256,((x//8+y//8+phase+((seed>>16)&255))%2)*255,seed>>24)
             result.append(p)
     return result
-def blur(pixels,w,h,radius,weights,edge='clamp',vertical=True):
+def blur(pixels,w,h,radius,weights,edge='clamp',vertical=True,defer_rounding=False):
     for axis in range(2 if vertical else 1):
         result=[]
         for y in range(h):
@@ -70,11 +70,14 @@ def blur(pixels,w,h,radius,weights,edge='clamp',vertical=True):
                     if edge=='zero' and not(0<=sx<w and 0<=sy<h):continue
                     p=pixels[min(h-1,max(0,sy))*w+min(w-1,max(0,sx))]
                     for c in range(4):sums[c]+=p[c]*weights[abs(d)]
-                result.append(tuple(min(255,(s+8192)//16384) for s in sums))
+                divisor=16384**(2 if defer_rounding and axis==1 else 1)
+                result.append(tuple(sums) if defer_rounding and axis==0 else
+                              tuple(min(255,(s+divisor//2)//divisor) for s in sums))
         pixels=result
     return bytes(c for p in pixels for c in p)
 
 _,result,actual=run(scalar,'scalar','normal');reference=bytearray();edge=bytearray();axis=bytearray();normalization=bytearray()
+deferred=bytearray()
 for case in result['cases']:
     w,h,r=case['width'],case['height'],case['radius'];weights=kernel(r)
     if case['weights']!=weights:raise RuntimeError('independent Gaussian coefficient mismatch')
@@ -82,6 +85,7 @@ for case in result['cases']:
     reference.extend(blur(pixels,w,h,r,weights))
     edge.extend(blur(pixels,w,h,r,weights,'zero'))
     axis.extend(blur(pixels,w,h,r,weights,vertical=False))
+    deferred.extend(blur(pixels,w,h,r,weights,defer_rounding=True))
     wrong=list(weights);wrong[0]+=128
     normalization.extend(blur(pixels,w,h,r,wrong))
 def compare(name,actual,mutated):
@@ -92,7 +96,8 @@ def compare(name,actual,mutated):
     (out/(name+'-verified.json')).write_text(json.dumps(report,indent=2)+'\n')
     if bool(mismatches)!=mutated:raise RuntimeError(f'{name} semantic mismatch coverage {report}')
 compare('scalar',actual,False)
-for name,value in [('zero-edge',edge),('missing-axis',axis),('wrong-normalization',normalization)]:compare(name,value,True)
+for name,value in [('zero-edge',edge),('missing-axis',axis),('deferred-rounding',deferred),
+                   ('wrong-normalization',normalization)]:compare(name,value,True)
 for control in ('radius','clock','seed','hidden'):
     _,_,data=run(scalar,'scalar-'+control,control);compare('scalar-'+control,data,True)
 if gpu:
@@ -100,6 +105,7 @@ if gpu:
         _,r,data=run(gpu,'gpu-'+control,control)
         if r['cases']!=result['cases']:raise RuntimeError('case identity')
         expectedDraws=513*3+sum((3 if c['fixture']==4 else 2) if c['radius'] and control!='radius' else 1 for c in r['cases'])
-        if r['mode']=='vulkan' and (r['cache']['drawsBeforeRetry']!=expectedDraws or r['cache']['generatedBeforeRetry']!=513+496):raise RuntimeError('measured draw/generation counts')
+        expectedGenerations=513+sum(c['fixture']>=4 for c in r['cases'])
+        if r['mode']=='vulkan' and (r['cache']['drawsBeforeRetry']!=expectedDraws or r['cache']['generatedBeforeRetry']!=expectedGenerations):raise RuntimeError('measured draw/generation counts')
         compare('gpu-'+control,data,control!='normal')
-print(f'PASS gpu-spatial:640 exact scalar cases,16 invalid inputs,7 semantic controls'+(';640 Vulkan/disabled comparisons and bounded scratch lifecycle' if gpu else '')+f'; {out}')
+print(f'PASS gpu-spatial:784 exact scalar cases,16 invalid inputs,8 semantic controls'+(';784 Vulkan/disabled comparisons and bounded scratch lifecycle' if gpu else '')+f'; {out}')

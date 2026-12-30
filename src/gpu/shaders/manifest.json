@@ -85,10 +85,10 @@
     {
       "source": "blur.frag",
       "stage": "fragment",
-      "samplers": 1,
+      "samplers": 2,
       "uniform_buffers": 1,
-      "source_sha256": "6fdbf624ff6222d03bdd48a56903ba277294f3ad824f87da926757e79805faab",
-      "artifact_sha256": "8b487714f7bd2ed9f3fe4d2b77a24de690b3467e26af0716f0be7e0ce1d1b6fd"
+      "source_sha256": "a55a1ec06f37dc2eacd85ba4638116327c4569b39b609b9bea21b9b66216e336",
+      "artifact_sha256": "3b04e9444be0f3bbdfa61bfc073f66cfedb3836a44b49bf5899f63839f74158f"
     },
     {
       "source": "fusion.frag",
@@ -107,5 +107,5 @@
       "artifact_sha256": "0408900594c0092465d57fa6b6e71f8980553e8061aa2f02ec2bef57d39779bc"
     }
   ],
-  "portable_sha256": "e672b1942b50e09758685e339f95facbf4fec32a56bd7d629e4a0b99111760fc"
+  "portable_sha256": "4508d5ce602c072f0bfb033e427481005876599e365f2202b14855f9e9be96d9"
 }

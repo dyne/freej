@@ -80,7 +80,7 @@ def check(cli, helper, root):
     frames = [json.loads(v) for v in example_run.stdout.splitlines() if v.startswith(b'{"width"') or v.startswith(b'{"height"')]
     assert len(frames) == 1 and len(frames[0]['pixels']) == 153
     assert frames[0]['pixels'][0] == 0xff2a1a1a, frames[0]['pixels'][0]
-    print('PASS native Picture: checker and solid oracles, all 13 operations, shared controls, GC, depth, errors, render/dispose')
+    print('PASS native Picture: generator and effect oracles, convolution and glow, shared controls, GC, depth, errors, render/dispose')
 
 
 if __name__ == '__main__':

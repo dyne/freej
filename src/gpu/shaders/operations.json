@@ -15,7 +15,9 @@
     { "id": 11, "name": "gaussian_blur", "arity": 1, "kernel": "blur" },
     { "id": 12, "name": "checker", "arity": 0, "kernel": "checker" },
     { "id": 13, "name": "straight_over", "arity": 2, "kernel": "over" },
-    { "id": 14, "name": "solid", "arity": 0, "kernel": "solid" }
+    { "id": 14, "name": "solid", "arity": 0, "kernel": "solid" },
+    { "id": 15, "name": "convolution", "arity": 1, "kernel": "blur", "mode": 2 },
+    { "id": 16, "name": "glow", "arity": 1, "kernel": "blur", "mode": 3 }
   ],
   "kernels": {
     "color": {
@@ -29,9 +31,9 @@
       "constants": { "luma": [77, 150, 29], "q16_denominator": 65536 }
     },
     "blur": {
-      "native": { "source": "blur.frag", "uniform_bytes": 64, "sampler_bindings": [0] },
-      "fixtures": ["spatial"],
-      "constants": { "q14_denominator": 16384, "max_radius": 8 }
+      "native": { "source": "blur.frag", "uniform_bytes": 64, "sampler_bindings": [0, 1] },
+      "fixtures": ["spatial", "convolution", "glow"],
+      "constants": { "q14_denominator": 16384, "max_radius": 8, "convolution_q8_denominator": 256, "convolution_taps": 9, "glow_composite_mode": 4 }
     },
     "checker": {
       "native": { "source": "generate.frag", "uniform_bytes": 16, "sampler_bindings": [] },
@@ -56,8 +58,10 @@
   "fixtures": {
     "color": { "file": "tests/gpu/color.py", "sha256": "f19d5719fdb0705d63a9f4e665d0e50665edd91229c0a5792f0e065a7a98c0b2" },
     "transition": { "file": "tests/gpu/transition.py", "sha256": "79dd1fdb8007bf55a41109fb926072b2cf1dfe24cd1524cd24de80db00df5d3e" },
-    "spatial": { "file": "tests/gpu/spatial.py", "sha256": "6c8b44dda1b4b32f371365a6707a03ace5cd74526da63d41aff8397c6023ec13" },
+    "spatial": { "file": "tests/gpu/spatial.py", "sha256": "a62e183fc7107b9c6a98dac56fccb71ab198199663020cd8e88b39f593aee5b0" },
+    "convolution": { "file": "tests/gpu/convolution.py", "sha256": "bf98361bf0fcae92beb69747a5a41052eda0fa424b6bc6eecb80515162dc242e" },
     "fusion": { "file": "tests/gpu/fusion.py", "sha256": "70504456c2549fd0806889e973d8d80c79ce3fb5770c11292a7707cf202772a5" },
+    "glow": { "file": "tests/gpu/glow.py", "sha256": "cd533a1c036ba1a819aa3212902ea221f1a26af130f805521b3f7aefa98b4608" },
     "wasm_cpu": { "file": "website/live/tests/cpu-reference.json", "sha256": "b7293665099962b3f3fedcb30c8d18af385710a076e62680b7bb4a90b519b988" },
     "webgl_checker": { "file": "tests/gpu/shader-checker.json", "sha256": "fc62c08cb6aa05f776e6024f09a8c351df79ae8441a9c21fac92425f15bb2351" }
   },

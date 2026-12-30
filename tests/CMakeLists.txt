@@ -217,6 +217,12 @@ endif()
 add_test(NAME gpu-spatial COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/spatial.py"
     "$<TARGET_FILE:spatial-scalar-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-spatial" ${spatial_gpu_args})
 set_tests_properties(gpu-spatial PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77)
+add_test(NAME gpu-convolution COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/convolution.py"
+    "$<TARGET_FILE:spatial-scalar-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-convolution" ${spatial_gpu_args})
+set_tests_properties(gpu-convolution PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77)
+add_test(NAME gpu-glow COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/glow.py"
+    "$<TARGET_FILE:spatial-scalar-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-glow" ${spatial_gpu_args})
+set_tests_properties(gpu-glow PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77)
 option(FREEJ_INSTALLED_GPU_PROBE "Build the test-only installed Linux GPU probe" OFF)
 set(transition_fixture builtin)
 if(NOT FREEJ_FREI0R_BUNDLED AND NOT FREEJ_STRICT_STATIC)

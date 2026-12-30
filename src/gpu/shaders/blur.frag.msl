@@ -1,3 +1,5 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
 #include <metal_stdlib>
 #include <simd/simd.h>
 
@@ -14,29 +16,104 @@ struct main0_out
     float4 pixel [[color(0)]];
 };
 
-fragment main0_out main0(constant Blur& operation [[buffer(0)]], texture2d<float> source [[texture(0)]], sampler sourceSmplr [[sampler(0)]], float4 gl_FragCoord [[position]])
+static inline __attribute__((always_inline))
+int4 sampleBytes(thread const int2& position, thread const int2& size, texture2d<float> source, sampler sourceSmplr)
+{
+    return int4(round(source.read(uint2(clamp(position, int2(0), size - int2(1))), 0) * 255.0));
+}
+
+fragment main0_out main0(constant Blur& operation [[buffer(0)]], texture2d<float> source [[texture(0)]], texture2d<float> halo [[texture(1)]], sampler sourceSmplr [[sampler(0)]], sampler haloSmplr [[sampler(1)]], float4 gl_FragCoord [[position]])
 {
     main0_out out = {};
     int2 at = int2(gl_FragCoord.xy);
     int4 p = operation.axis_radius_size;
-    int4 sum = int4(0);
-    int _38 = -p.y;
-    int2 _54;
-    for (int d = _38; d <= p.y; d++)
+    if (p.x == 3)
     {
-        if (p.x == 0)
+        int2 param = at;
+        int2 param_1 = p.zw;
+        int4 value = sampleBytes(param, param_1, source, sourceSmplr);
+        int peak = max(value.x, max(value.y, value.z));
+        int threshold = operation.weights[0].x;
+        int spread = operation.weights[0].y;
+        int mask = 0;
+        if (peak >= threshold)
         {
-            _54 = int2(d, 0);
+            mask = value.w;
         }
         else
         {
-            _54 = int2(0, d);
+            if ((peak + spread) > threshold)
+            {
+                mask = ((value.w * ((peak + spread) - threshold)) + (spread / 2)) / spread;
+            }
         }
-        int2 delta = _54;
-        int2 pos = clamp(at + delta, int2(0), p.zw - int2(1));
-        int i = abs(d);
-        int weight = operation.weights[i / 4][i % 4];
-        sum += (int4(round(source.read(uint2(pos), 0) * 255.0)) * int4(weight));
+        out.pixel = float4(0.0, 0.0, 0.0, float(mask) / 255.0);
+        return out;
+    }
+    if (p.x == 4)
+    {
+        int2 param_2 = at;
+        int2 param_3 = p.zw;
+        int4 original = sampleBytes(param_2, param_3, source, sourceSmplr);
+        int4 control = operation.weights[0];
+        int a = original.w;
+        int strength = ((int(round(halo.read(uint2(at), 0).w * 255.0)) * control.x) + 127) / 255;
+        if ((strength == 0) || (a == 255))
+        {
+            out.pixel = float4(original) / float4(255.0);
+        }
+        else
+        {
+            if (a == 0)
+            {
+                out.pixel = float4(int4(control.yzw, strength)) / float4(255.0);
+            }
+            else
+            {
+                int foreground = a * 255;
+                int background = strength * (255 - a);
+                int alpha = foreground + background;
+                int3 rgb = (((original.xyz * int3(foreground)) + (control.yzw * int3(background))) + int3(alpha / 2)) / int3(alpha);
+                out.pixel = float4(int4(rgb, (alpha + 127) / 255)) / float4(255.0);
+            }
+        }
+        return out;
+    }
+    if (p.x == 2)
+    {
+        int3 rgb_1 = int3(operation.weights[2].y);
+        for (int i = 0; i < 9; i++)
+        {
+            int2 delta = int2((i % 3) - 1, (i / 3) - 1);
+            int2 param_4 = at + delta;
+            int2 param_5 = p.zw;
+            rgb_1 += (sampleBytes(param_4, param_5, source, sourceSmplr).xyz * int3(operation.weights[i / 4][i % 4]));
+        }
+        rgb_1 = min(int3(255), ((max(rgb_1, int3(0)) + int3(128)) / int3(256)));
+        int2 param_6 = at;
+        int2 param_7 = p.zw;
+        out.pixel = float4(int4(rgb_1, sampleBytes(param_6, param_7, source, sourceSmplr).w)) / float4(255.0);
+        return out;
+    }
+    int4 sum = int4(0);
+    int _315 = -p.y;
+    int2 _329;
+    for (int d = _315; d <= p.y; d++)
+    {
+        if (p.x == 0)
+        {
+            _329 = int2(d, 0);
+        }
+        else
+        {
+            _329 = int2(0, d);
+        }
+        int2 delta_1 = _329;
+        int i_1 = abs(d);
+        int weight = operation.weights[i_1 / 4][i_1 % 4];
+        int2 param_8 = at + delta_1;
+        int2 param_9 = p.zw;
+        sum += (sampleBytes(param_8, param_9, source, sourceSmplr) * int4(weight));
     }
     out.pixel = float4((sum + int4(8192)) / int4(16384)) / float4(255.0);
     return out;

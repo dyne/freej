@@ -13,6 +13,8 @@ continues to use the exact catalog IDs. Native IDs are separate from that catalo
 | `native:contrast`, `native:saturation` | `[A]` | `amount` in [0,2] (1) |
 | `native:chroma-key` | `[A]` | RGB `key` ([0,1,0]), `threshold`, `softness` in [0,1] (0) |
 | `native:gaussian-blur` | `[A]` | Integer `radius` in [0,8] (0) |
+| `native:convolution3x3` | `[A]` | Nine signed Q8 `weights` (identity) and Q8 `bias` (0), or `preset` (`sharpen` or `edge`) |
+| `native:glow` | `[A]` | Integer `radius` (4), byte `threshold` (192), `spread` (48), `gain` (255), and RGB24 `color` (0xffb05b) |
 | `native:crossfade`, `native:wipe-left`, `native:wipe-right`, `native:wipe-up`, `native:wipe-down` | `[A,B]` | `progress` in [0,1] (0) |
 | `native:luma-matte` | `[A,B,matte]` | `progress` in [0,1] (0) |
 
@@ -38,6 +40,30 @@ Native crossfade uses rounded Q16 mixing and exact endpoints. Wipes select
 discrete pixels; matte uses encoded RGB luma. Color math preserves straight
 alpha and hidden RGB; chroma key changes alpha only. Blur uses a finite separable
 Gaussian with clamped edges, rounding after each axis on all four channels.
+Convolution takes nine row-major signed 16-bit integers and a signed 32-bit
+bias. A Q8 value of 256 represents 1. Omitted weights use 256 at the center
+and zero elsewhere, with bias defaulting to zero. A preset supplies its own
+weights and bias. The stencil samples the nearest edge pixel outside the
+image, rounds RGB to the nearest byte with half ties rounded up, saturates
+to [0,255], and carries through the center pixel's alpha. The stencil also
+processes hidden RGB.
+
+The combined accumulator must satisfy
+`abs(bias) + 255 * sum(abs(weights)) + 128 <= 2147483647`.
+When controls vary, the weights and bias resolved for each sample are checked
+together before rendering. Live functions are deferred until sampling or
+rendering.
+
+Glow builds a mask from source alpha and max(R,G,B). Pixels at or above
+the threshold contribute their full alpha. Spread extends a linear ramp
+below the threshold, in byte values. A spread of zero makes a hard cutoff.
+The clamped Gaussian radius ranges from 0 to 8. Radius zero skips the blur;
+gain zero preserves every source byte. Gain scales the blurred mask by
+`gain / 255`. The halo uses the supplied `0xRRGGBB` tint and sits under
+the original image with straight-alpha composition. Fully transparent
+source pixels emit no halo, and hidden RGB is preserved where halo alpha
+is zero. The same controls are available as `frame.glow` in the web player.
+
 With explicit Vulkan selected, a live native output can execute eligible native
 regions on resident GPU textures. Controls resolve once on the JS owner before
 the graph is handed to the native host. Plugins always receive owned CPU bytes.

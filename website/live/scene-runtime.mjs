@@ -16,6 +16,9 @@ const shell = String.raw`
   const renderColor = globalThis.__freejColor;
   const renderTransition = globalThis.__freejTransition;
   const renderGenerate = globalThis.__freejGenerate;
+  const renderBlur = globalThis.__freejBlur;
+  const renderConvolution = globalThis.__freejConvolve;
+  const renderGlow = globalThis.__freejGlow;
   delete globalThis.__freejVectorApi;
   delete globalThis.__freejInstallRender;
   delete globalThis.__freejVector;
@@ -25,6 +28,9 @@ const shell = String.raw`
   delete globalThis.__freejColor;
   delete globalThis.__freejTransition;
   delete globalThis.__freejGenerate;
+  delete globalThis.__freejBlur;
+  delete globalThis.__freejConvolve;
+  delete globalThis.__freejGlow;
   const createSvg = globalThis.__freejSvgCreate;
   const accessSvg = globalThis.__freejSvgAccess;
   const renderSvg = globalThis.__freejSvgNode;
@@ -176,6 +182,40 @@ installRender(function(time, width, height, input) {
     solid(rgba) {
       requireFrame();
       return layer(renderGenerate(true, rgba));
+    },
+    blur(input, radius = 0) {
+      const id = renderBlur(layerId(input), radius);
+      return radius === 0 ? input : layer(id);
+    },
+    convolve(input, controls = {}) {
+      const id = layerId(input);
+      if (typeof controls === "string")
+        return layer(renderConvolution(id, controls, undefined, 0));
+      const prototype = controls && typeof controls === "object" ? getPrototypeOf(controls) : undefined;
+      if (prototype !== objectPrototype && prototype !== null)
+        throw TypeError("expected convolution preset or controls object");
+      let weights, bias = 0;
+      for (const [key, value] of entries(controls)) {
+        if (key === "weights") weights = value;
+        else if (key === "bias") bias = value;
+        else throw TypeError("invalid native convolution control");
+      }
+      return layer(renderConvolution(id, undefined, weights, bias));
+    },
+    glow(input, controls = {}) {
+      const id = layerId(input);
+      const prototype = controls && typeof controls === "object" ? getPrototypeOf(controls) : undefined;
+      if (prototype !== objectPrototype && prototype !== null)
+        throw TypeError("expected native glow controls object");
+      const fields = ["radius", "threshold", "spread", "gain", "color"];
+      const values = [undefined, undefined, undefined, undefined, undefined];
+      for (const [key, value] of entries(controls)) {
+        const index = fields.indexOf(key);
+        if (index < 0 || value === undefined) throw TypeError("invalid native glow control");
+        values[index] = value;
+      }
+      const output = renderGlow(id, ...values);
+      return output === id ? input : layer(output);
     },
     filter(input, id, controls = {}) { return effect(id, [input], controls); },
     mix(id, layers, controls = {}) { return effect(id, layers, controls); },

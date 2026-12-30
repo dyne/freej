@@ -22,6 +22,10 @@ import { exerciseWorkerGenerators } from './browser-generator.mjs'
 import { generatorCases, generatorPixels, generatorScene, pluginSource } from './generator-reference.mjs'
 import { exerciseProceduralChain } from './browser-procedural.mjs'
 import { proceduralPixels, proceduralTicks } from './procedural-reference.mjs'
+import { exerciseConvolutionControl, exerciseGaussianBudget, exerciseGlowControls, exerciseWorkerSpatial } from './browser-gaussian.mjs'
+import { gaussianFixtures, gaussianPixels, gaussianScene, gaussianWeights } from './gaussian-reference.mjs'
+import { convolutionFixtures, convolutionPixels, convolutionScene, kernels } from './convolution-reference.mjs'
+import { glowDefaults, glowFixtures, glowFixturePixels, glowFixtureScene, glowPixels } from './glow-reference.mjs'
 
 const root = resolve(process.argv[2])
 const base = process.argv[3] ?? '/freej/'
@@ -58,6 +62,9 @@ const reversedBlendFixture = base + '__test/webgl-blend-reversed.mjs'
 const channelColorFixture = base + '__test/webgl-color-channels.mjs'
 const thresholdColorFixture = base + '__test/webgl-color-threshold.mjs'
 const reversedMatteFixture = base + '__test/webgl-transition-matte.mjs'
+const truncatedGaussianFixture = base + '__test/webgl-gaussian-truncated.mjs'
+const reversedConvolutionFixture = base + '__test/webgl-convolution-reversed.mjs'
+const hiddenGlowFixture = base + '__test/webgl-glow-hidden.mjs'
 const composeSource = webglRequired ? await readFile(new URL('../webgl-compose.mjs', import.meta.url), 'utf8') : ''
 const alphaMath = 'Math.round(a * node.opacity)'
 const subtraction = 'after = max(over, under) - under;'
@@ -65,6 +72,11 @@ const shaderMutations = new Map([
   [channelColorFixture, ['ivec4(texelFetch(sourceTexture, ivec2(gl_FragCoord.xy), 0).bgra)',
                          'ivec4(texelFetch(sourceTexture, ivec2(gl_FragCoord.xy), 0))']],
   [thresholdColorFixture, ['distance <= p.z ? 0 : 255', 'distance < p.z ? 0 : 255']],
+  [truncatedGaussianFixture, ['pixel = (sum + 8192u) / 16384u;',
+    'pixel = (sum + (direction.x != 0 ? 0u : 8192u)) / 16384u;']],
+  [reversedConvolutionFixture, ['sum += ivec3(texelFetch(sourceTexture, sampleAt, 0).rgb) * weights[i];',
+    'sum += ivec3(texelFetch(sourceTexture, sampleAt, 0).rgb) * weights[8 - i];']],
+  [hiddenGlowFixture, ['if (peak >= p.y) maskAlpha = source.a;', 'if (peak >= p.y) maskAlpha = 255u;']],
   [reversedMatteFixture, ['texelFetch(matteTexture, at, 0).bgr', 'texelFetch(matteTexture, at, 0).rgb']]
 ])
 const references = await cpuReferences(name => readFile(join(root, 'freej-live', 'examples', name), 'utf8'))
@@ -505,7 +517,7 @@ try {
         assert.equal(frame.gl.integerTargets, true)
         assert.equal(frame.gl.graphFrames, index + 1)
         assert.equal(frame.gl.materializations, 0)
-        assert.deepEqual(frame.gl.graph, { version: 5, nodes: index === 0 ? 1 : 2 })
+        assert.deepEqual(frame.gl.graph, { version: 8, nodes: index === 0 ? 1 : 2 })
         expectTraffic(gpu.stats.frames[index].counts, {
           scene_calls: 1, plugin_updates: Number(index === 2), upload_calls: 1, upload_bytes: bytes, draw_passes: index === 1 ? 2 : 1,
           composition_passes: Number(index === 1), texture_bytes: index <= 1 ? bytes : 0,
@@ -540,7 +552,7 @@ try {
       for (const [index, frame] of fixture.frames.entries()) {
         assert.deepEqual(frame.difference, null)
         assert.deepEqual(frame.opaqueDifference, null)
-        assert.deepEqual(frame.gl.graph, { version: 5, nodes: expectedNodes[index] })
+        assert.deepEqual(frame.gl.graph, { version: 8, nodes: expectedNodes[index] })
         assert.equal(frame.gl.graphFrames, index + 1)
         assert.equal(frame.gl.materializations, 0)
         assert.equal(frame.gl.readbacks, 0)
@@ -1188,6 +1200,91 @@ try {
   const colorRequests = requests.length
   const colorRenderer = webglRequired ? 'webgl2' : 'cpu'
   if (!viewport) {
+    const fixtures = gaussianFixtures()
+    const gaussians = await evaluate(`(${exerciseWorkerSpatial})(${JSON.stringify(assetPath('player.mjs'))},
+      (${installRecoveryWorker}), ${JSON.stringify(colorRenderer)}, ${JSON.stringify(gaussianScene)},
+      ${JSON.stringify(fixtures)})`)
+    const gaussianRaw = []
+    assert.equal(gaussians.length, 4)
+    for (const { width, height, captures, display, held, drained, restored } of gaussians) {
+      assert.equal(captures.length, fixtures.length)
+      const bytes = width * height * 4
+      for (const [i, capture] of captures.entries()) {
+        const fixture = fixtures[i]
+        const input = Number(webglRequired && fixture.fixture !== 'checker')
+        const draws = webglRequired ? 1 + Number(fixture.fixture === 'checker') + 2 * Number(fixture.radius > 0) : 0
+        const readback = Number(webglRequired && (fixture.radius > 0 || !input))
+        assert.equal(capture.bitmap, webglRequired)
+        assert.equal(capture.recovery, undefined)
+        assert.equal(capture.counts.scene_calls, 1)
+        assert.equal(capture.counts.spatial_passes, webglRequired && fixture.radius ? 2 : 0)
+        assert.equal(capture.counts.draw_passes, draws)
+        assert.equal(capture.actual.frameDraws, draws)
+        assert.equal(capture.counts.upload_calls, input)
+        assert.equal(capture.actual.frameUploads, input)
+        assert.equal(capture.counts.download_calls, readback)
+        assert.equal(capture.counts.download_bytes, readback * bytes)
+        assert.equal(capture.counts.wasm_output_copy_calls, 1 - readback)
+        assert.equal(capture.counts.fallbacks, 0)
+        const raw = Buffer.from(capture.rgba, 'base64')
+        assert.deepEqual(raw, Buffer.from(gaussianPixels(width, height, fixture)),
+          `${width}x${height} ${fixture.fixture} radius ${fixture.radius}`)
+        gaussianRaw.push(raw)
+        if (webglRequired && fixture.radius) assert.equal(capture.resources.textureBytes, 3 * bytes)
+        delete capture.rgba
+      }
+      assert.equal(display.bitmap, webglRequired)
+      assert.equal(display.counts.spatial_passes, webglRequired ? 2 : 0)
+      assert.equal(display.actual.frameDraws, webglRequired ? 3 : 0)
+      assert.equal(display.counts.download_calls, 0)
+      if (held) {
+        for (const result of [held, drained, restored]) {
+          assert.deepEqual(Buffer.from(result.rgba, 'base64'),
+            Buffer.from(gaussianPixels(width, height, { fixture: 'corner', radius: 5 })))
+          assert.equal(result.counts.scene_calls, 1)
+        }
+        assert.equal(held.recovery?.code, 'webgl2-timeout')
+        assert.equal(drained.recovery?.code, 'webgl2-draining')
+        for (const result of [held, drained]) {
+          assert.equal(result.resources.textureBytes, 3 * bytes)
+          assert.equal(result.resources.retiredFence, true)
+          assert.equal(result.actual.fences, 1)
+        }
+        assert.equal(held.actual.frameDraws, 3)
+        assert.equal(drained.actual.frameDraws, 0)
+        assert.equal(drained.actual.allocations, held.actual.allocations)
+        assert.equal(restored.recovery, undefined)
+        assert.equal(restored.resources.retiredFence, false)
+        assert.equal(restored.actual.frameDraws, 3)
+        assert.equal(restored.actual.evaluations, drained.actual.evaluations + 1)
+      }
+    }
+    if (webglRequired) {
+      const budget = await evaluate(`(${exerciseGaussianBudget})(${JSON.stringify(composeFixture)},
+        ${JSON.stringify(truncatedGaussianFixture)}, ${JSON.stringify(gaussianWeights(5))})`)
+      assert.deepEqual([budget.peak, budget.passes, budget.effects], [3, 2, 2])
+      assert.equal(budget.tooSmall.admitted, false)
+      assert.equal(budget.tooSmall.counts.upload_calls, 0)
+      assert.equal(budget.tooSmall.counts.draw_passes, 0)
+      assert.equal(budget.tooSmall.resident, 256)
+      const expected = Buffer.from(gaussianPixels(8, 8, { fixture: 'corner', radius: 5 }))
+      assert.equal(budget.exact.resident, 768)
+      assert.equal(budget.exact.counts.upload_calls, 1)
+      assert.equal(budget.exact.counts.download_calls, 1)
+      assert.equal(budget.exact.counts.spatial_passes, 2)
+      assert.deepEqual(Buffer.from(budget.exact.rgba, 'base64'), expected)
+      assert.notDeepEqual(Buffer.from(budget.mutated.rgba, 'base64'), expected)
+      if (screenshots) await writeFile(join(screenshots, 'gaussian-budget.json'), JSON.stringify(budget, null, 2) + '\n')
+    }
+    if (screenshots) {
+      const rgba = Buffer.concat(gaussianRaw)
+      await writeFile(join(screenshots, 'gaussian-parity.rgba'), rgba)
+      await writeFile(join(screenshots, 'gaussian-receipts.json'), JSON.stringify({
+        renderer: colorRenderer, fixtures, gaussians, rgbaSHA256: sha256(rgba)
+      }, null, 2) + '\n')
+    }
+    console.log(`PASS ${colorRenderer} Gaussian blur: ${gaussianRaw.length} exact RGBA frames, distinct axes and bounded scratch`)
+
     const generators = await evaluate(`(${exerciseWorkerGenerators})(${JSON.stringify(assetPath('worker.mjs'))},
       ${JSON.stringify(colorRenderer)}, ${JSON.stringify(generatorCases)}, ${JSON.stringify(generatorScene)},
       ${JSON.stringify(pluginSource)})`)
@@ -1642,6 +1739,215 @@ try {
     renderer: colorRenderer, layout: proceduralLayout, proceduralRequests
   }, null, 2) + '\n')
   console.log('PASS procedural demo controls: CSS-scaled pointer, foreground toggle, pause/resume, restart and visible error')
+  if (!viewport) {
+    const displayFixture = { fixture: 'noise', kernel: kernels[3] }
+    const spatialOptions = { extents: [[8, 24], [24, 8]], displayFixture, holdFence: false }
+    const convolutions = await evaluate(`(${exerciseWorkerSpatial})(${JSON.stringify(assetPath('player.mjs'))},
+      (${installRecoveryWorker}), ${JSON.stringify(colorRenderer)}, ${JSON.stringify(convolutionScene)},
+      ${JSON.stringify(convolutionFixtures)}, ${JSON.stringify(spatialOptions)})`)
+    const convolutionRaw = []
+    assert.equal(convolutions.length, spatialOptions.extents.length)
+    for (const { width, height, captures, display } of convolutions) {
+      const gpu = Number(webglRequired), bytes = width * height * 4
+      assert.equal(captures.length, convolutionFixtures.length)
+      for (const [i, capture] of captures.entries()) {
+        const fixture = convolutionFixtures[i], noise = Number(fixture.fixture === 'noise')
+        const raw = Buffer.from(capture.rgba, 'base64')
+        assert.deepEqual(raw, Buffer.from(convolutionPixels(width, height, fixture)),
+          `${width}x${height} ${fixture.fixture} ${fixture.kernel.name}`)
+        assert.equal(capture.bitmap, webglRequired)
+        assert.equal(capture.recovery, undefined)
+        assert.equal(capture.counts.scene_calls, 1)
+        assert.equal(capture.counts.spatial_passes, gpu)
+        assert.equal(capture.counts.generation_passes, gpu * (1 - noise))
+        assert.equal(capture.actual.frameDraws, gpu * (3 - noise))
+        assert.equal(capture.counts.upload_calls, noise * gpu)
+        assert.equal(capture.actual.frameUploads, noise * gpu)
+        assert.equal(capture.counts.download_calls, gpu)
+        assert.equal(capture.counts.download_bytes, gpu * bytes)
+        assert.equal(capture.counts.wasm_output_copy_calls, 1 - gpu)
+        assert.equal(capture.counts.fallbacks, 0)
+        if (gpu) assert.equal(capture.resources.textureBytes, 2 * bytes)
+        convolutionRaw.push(raw)
+        delete capture.rgba
+      }
+      assert.equal(display.bitmap, webglRequired)
+      assert.equal(display.counts.spatial_passes, gpu)
+      assert.equal(display.counts.download_calls, 0)
+      assert.equal(display.actual.frameDraws, 2 * gpu)
+    }
+    if (webglRequired) {
+      const input = convolutionPixels(8, 24, { fixture: 'noise', kernel: kernels[0] })
+      const {normal, reversed} = await evaluate(`(${exerciseConvolutionControl})(${JSON.stringify(composeFixture)},
+        ${JSON.stringify(reversedConvolutionFixture)}, 8, 24, ${JSON.stringify(Array.from(input))},
+        ${JSON.stringify(displayFixture.kernel)})`)
+      const expected = Buffer.from(convolutionPixels(8, 24, displayFixture))
+      const flipped = Buffer.from(convolutionPixels(8, 24, displayFixture, 'reversed'))
+      assert.notDeepEqual(flipped, expected)
+      for (const [output, oracle] of [[normal, expected], [reversed, flipped]]) {
+        assert.equal(output.counts.spatial_passes, 1)
+        assert.equal(output.counts.draw_passes, 1)
+        assert.equal(output.counts.download_calls, 1)
+        assert.deepEqual(Buffer.from(output.rgba, 'base64'), oracle)
+      }
+      if (screenshots) await writeFile(join(screenshots, 'convolution-controls.json'),
+        JSON.stringify({ normal, reversed }, null, 2) + '\n')
+    }
+    if (screenshots) {
+      const rgba = Buffer.concat(convolutionRaw)
+      await writeFile(join(screenshots, 'convolution-parity.rgba'), rgba)
+      await writeFile(join(screenshots, 'convolution-receipts.json'), JSON.stringify({
+        renderer: colorRenderer, convolutionFixtures, convolutions, rgbaSHA256: sha256(rgba)
+      }, null, 2) + '\n')
+    }
+    const route = webglRequired ? 'one resident pass' : 'scalar output'
+    console.log(`PASS ${colorRenderer} convolution: ${convolutionRaw.length} exact RGBA frames, signed bounds and ${route}`)
+
+    const options = { extents: [[16, 16], [24, 8]], displayFixture: glowFixtures[4] }
+    const glows = await evaluate(`(${exerciseWorkerSpatial})(${JSON.stringify(assetPath('player.mjs'))},
+      (${installRecoveryWorker}), ${JSON.stringify(colorRenderer)}, ${JSON.stringify(glowFixtureScene)},
+      ${JSON.stringify(glowFixtures)}, ${JSON.stringify(options)})`)
+    const raw = []
+    for (const {width, height, captures, display, held, drained, restored} of glows) {
+      assert.equal(captures.length, glowFixtures.length)
+      const gpu = Number(webglRequired), bytes = width * height * 4
+      for (const [i, capture] of captures.entries()) {
+        const {fixture, controls} = glowFixtures[i]
+        const active = controls.gain !== 0
+        const passes = active ? (controls.radius === 0 ? 2 : 4) : 0
+        const generate = Number(fixture === 'hidden')
+        const composite = Number(fixture === 'overlap' && active)
+        const source = glowFixturePixels(width, height, fixture)
+        const expected = Buffer.from(glowPixels(source, width, height, controls))
+        const pixels = Buffer.from(capture.rgba, 'base64')
+        assert.deepEqual(pixels, expected, `${width}x${height} glow case ${i}`)
+        assert.equal(capture.bitmap, webglRequired)
+        assert.equal(capture.recovery, undefined)
+        assert.equal(capture.counts.scene_calls, 1)
+        assert.equal(capture.counts.spatial_passes, gpu * passes)
+        assert.equal(capture.counts.generation_passes, gpu * generate)
+        assert.equal(capture.counts.composition_passes, gpu * composite)
+        assert.equal(capture.actual.frameDraws, gpu * (passes + generate + composite + 1))
+        assert.equal(capture.actual.frameUploads, gpu * (1 + composite - generate))
+        assert.equal(capture.counts.download_calls, gpu * Number(active))
+        assert.equal(capture.counts.wasm_output_copy_calls, 1 - gpu * Number(active))
+        assert.equal(capture.counts.fallbacks, 0)
+        if (gpu) {
+          assert.equal(capture.resources.textureBytes, 3 * bytes)
+          assert.equal(capture.actual.allocations, captures[0].actual.allocations)
+        }
+        raw.push(pixels)
+        delete capture.rgba
+      }
+      assert.equal(display.bitmap, webglRequired)
+      assert.equal(display.counts.spatial_passes, 4 * gpu)
+      assert.equal(display.actual.frameDraws, 6 * gpu)
+      assert.equal(display.counts.download_calls, 0)
+      if (gpu && width === 16) {
+        const { fixture, controls } = options.displayFixture
+        const expected = Buffer.from(glowPixels(glowFixturePixels(width, height, fixture), width, height, controls))
+        for (const result of [held, drained, restored]) {
+          assert.deepEqual(Buffer.from(result.rgba, 'base64'), expected)
+          assert.equal(result.counts.scene_calls, 1)
+        }
+        assert.equal(held.recovery?.code, 'webgl2-timeout')
+        assert.equal(drained.recovery?.code, 'webgl2-draining')
+        assert.equal(drained.actual.frameDraws, 0)
+        assert.equal(drained.actual.allocations, held.actual.allocations)
+        assert.equal(held.resources.retiredFence, true)
+        assert.equal(held.resources.textureBytes, 3 * bytes)
+        assert.equal(restored.recovery, undefined)
+        assert.equal(restored.counts.spatial_passes, 4)
+      }
+    }
+    if (webglRequired) {
+      const input = glowFixturePixels(16, 16, 'hidden')
+      const glow = {...glowDefaults, weights: gaussianWeights(glowDefaults.radius)}
+      const controls = await evaluate(`(${exerciseGlowControls})(${JSON.stringify(composeFixture)},
+        ${JSON.stringify(hiddenGlowFixture)}, 16, 16, ${JSON.stringify(Array.from(input))}, ${JSON.stringify(glow)})`)
+      assert.deepEqual([controls.peak, controls.passes, controls.effects], [3, 4, 4])
+      assert.equal(controls.below.admitted, false)
+      assert.equal(controls.below.counts.draw_passes, 0)
+      assert.equal(controls.below.counts.upload_calls, 0)
+      assert.equal(controls.normal.bytes, 3 * input.length)
+      assert.equal(controls.normal.counts.download_calls, 1)
+      assert.equal(controls.normal.counts.upload_calls, 1)
+      assert.equal(controls.normal.counts.spatial_passes, 4)
+      assert.deepEqual(Buffer.from(controls.normal.rgba, 'base64'), Buffer.from(input))
+      const altered = Buffer.from(glowPixels(input, 16, 16, {}, 'hidden'))
+      assert.notDeepEqual(altered, Buffer.from(input))
+      assert.deepEqual(Buffer.from(controls.altered.rgba, 'base64'), altered)
+      if (screenshots) await writeFile(join(screenshots, 'glow-controls.json'), JSON.stringify(controls, null, 2) + '\n')
+    }
+    if (screenshots) {
+      const rgba = Buffer.concat(raw)
+      await writeFile(join(screenshots, 'glow-parity.rgba'), rgba)
+      await writeFile(join(screenshots, 'glow-receipts.json'), JSON.stringify({
+        renderer: colorRenderer, glowFixtures, glows, rgbaSHA256: sha256(rgba)
+      }, null, 2) + '\n')
+    }
+    console.log(`PASS ${colorRenderer} glow: ${raw.length} exact RGBA frames, alpha and edge oracle, scratch reuse`)
+  }
+  const glowStart = requests.length
+  await visit('freej-live/examples/glow.html?renderer=' + colorRenderer, '#play')
+  const glowLayout = await evaluate(`(() => {
+    const box = document.querySelector('#output').getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2, width: box.width,
+      viewport: innerWidth, height: innerHeight, dpr: devicePixelRatio,
+      font: getComputedStyle(document.documentElement).fontSize, scroll: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth };
+  })()`)
+  assert.notEqual(glowLayout.width, 320)
+  assert.equal(glowLayout.scroll, glowLayout.clientWidth)
+  const haloPressed = () => evaluate("document.querySelector('#halo').getAttribute('aria-pressed')")
+  const haloGreen = () => evaluate(`(() => {
+    const pixel = document.querySelector('#output').getContext('2d').getImageData(147, 38, 27, 2).data;
+    return pixel.reduce((sum, value, index) => sum + (index % 4 === 1 ? value : 0), 0);
+  })()`)
+  await colorClick('play')
+  await until(async () => await colorStatus() === 'Playing')
+  const enabled = await haloGreen()
+  await screenshot('glow-enabled')
+  const glowPointer = { x: glowLayout.x, y: glowLayout.y, button: 'left', clickCount: 1 }
+  await call('Input.dispatchMouseEvent', {type: 'mousePressed', ...glowPointer})
+  await call('Input.dispatchMouseEvent', {type: 'mouseReleased', ...glowPointer})
+  assert.equal(await haloPressed(), 'false')
+  const disabled = await until(async () => {
+    const green = await haloGreen()
+    return green + 10 < enabled ? green : false
+  })
+  await screenshot('glow-pointer-off')
+  await colorClick('pause')
+  assert.equal(await colorStatus(), 'Paused')
+  const pausedGlow = await paint()
+  await delay(120)
+  assert.equal(await paint(), pausedGlow)
+  await screenshot('glow-paused')
+  await colorClick('play')
+  await until(async () => await colorStatus() === 'Playing' && await paint() !== pausedGlow)
+  await colorClick('stop')
+  await colorClick('play')
+  await until(async () => await colorStatus() === 'Playing')
+  assert.equal(await haloPressed(), 'true')
+  await until(async () => (await haloGreen()) > disabled + 10)
+  await screenshot('glow-restarted')
+  await colorClick('stop')
+  await evaluate(`window.GlowTestWorker = Worker;
+    window.Worker = class { constructor() { throw Error('Glow worker unavailable'); } };`)
+  try {
+    await colorClick('play')
+    const expected = webglRequired ? 'FreeJ worker could not start.' : 'Glow worker unavailable'
+    await until(async () => await colorStatus() === expected)
+    assert.ok(await evaluate("document.querySelector('#status').getBoundingClientRect().bottom <= innerHeight"))
+    await screenshot('glow-error')
+  } finally { await evaluate('window.Worker = window.GlowTestWorker') }
+  const glowRequests = [...new Set([...requests.slice(glowStart), ...await pageResources()])]
+  for (const file of ['examples/glow.js', 'player.mjs'])
+    assert.ok(glowRequests.includes(assetPath(file)), 'missing fingerprinted glow request for ' + file)
+  if (screenshots) await writeFile(join(screenshots, 'glow-layout.json'), JSON.stringify({
+    renderer: colorRenderer, layout: glowLayout, enabled, disabled, glowRequests
+  }, null, 2) + '\n')
+  console.log('PASS glow demo controls: visible halo, CSS-scaled pointer, pause/resume, restart and visible error')
 } finally {
   socket?.close()
   if (browser.exitCode === null && browser.pid) {

@@ -26,10 +26,32 @@ inline double number(const Json &v,const std::string &key,double lo,double hi,bo
     invalid("native parameter "+key+" is out of range");
   return n;
 }
+inline freej_ops::Convolution convolution_parameters(const Json::Object &object) {
+  freej_ops::Convolution kernel;
+  for(const auto &[key,value]:object) {
+    if(key=="preset") {
+      const auto *name=std::get_if<std::string>(&value.value);
+      if(object.size()!=1 || !name || !freej_ops::convolution_preset(*name,kernel))
+        invalid("invalid native convolution preset");
+    } else if(key=="weights") {
+      const auto *weights=std::get_if<Json::Array>(&value.value);
+      if(!weights || weights->size()!=kernel.weights.size())invalid("convolution weights require nine Q8 integers");
+      for(unsigned i=0;i<weights->size();++i)
+        kernel.weights[i]=std::int32_t(number((*weights)[i],key,INT16_MIN,INT16_MAX,true));
+    } else if(key=="bias")kernel.bias=std::int32_t(number(value,key,INT32_MIN,INT32_MAX,true));
+    else invalid("unknown native parameter: "+key);
+  }
+  if(!freej_ops::valid_convolution(kernel))invalid("native convolution accumulator exceeds signed 32-bit bounds");
+  return kernel;
+}
 inline Json parameters(const std::string &id,const Json &raw) {
   const auto count=arity(id);
   auto *object=std::get_if<Json::Object>(&raw.value);
   if(!object)invalid("native parameters must be an object");
+  if(id=="native:convolution3x3") {
+    convolution_parameters(*object);
+    return raw;
+  }
   if(!count && !raw.has("width"))invalid("native source requires width");
   if(!count && !raw.has("height"))invalid("native source requires height");
   if(id=="native:solid" && !raw.has("color"))invalid("native solid requires color");
@@ -38,6 +60,11 @@ inline Json parameters(const std::string &id,const Json &raw) {
   else if(!count)defaults={{"width",nullptr},{"height",nullptr},{"seed",std::int64_t(0xff000000)}};
   else if(count>1)defaults={{"progress",0.0}};
   else if(id=="native:gaussian-blur")defaults={{"radius",0}};
+  else if(id=="native:glow") {
+    const freej_ops::Glow glow;
+    defaults={{"radius",int(glow.radius)},{"threshold",int(glow.threshold)},{"spread",int(glow.spread)},
+              {"gain",int(glow.gain)},{"color",int(glow.color)}};
+  }
   else if(id=="native:chroma-key")defaults={{"key",Json::Array{0,1,0}},{"threshold",0.0},{"softness",0.0}};
   else defaults={{"amount",id=="native:brightness"?0.0:1.0}};
   for(const auto &[key,value]:*object) {
@@ -49,7 +76,9 @@ inline Json parameters(const std::string &id,const Json &raw) {
       auto *a=std::get_if<Json::Array>(&value.value);
       if(!a || a->size()!=3)invalid("native parameter key requires three RGB numbers");
       for(const auto &c:*a)number(c,key,0,1);
-    } else if(key=="width" || key=="height")number(value,key,1,8192,true);
+    } else if(id=="native:glow")
+      number(value,key,0,key=="radius"?8:key=="color"?0xffffff:255,true);
+    else if(key=="width" || key=="height")number(value,key,1,8192,true);
     else if(key=="seed" || key=="color")number(value,key,0,4294967295.0,true);
     else if(key=="radius")number(value,key,0,8,true);
     else if(key=="amount")number(value,key,id=="native:brightness"?-1:0,id=="native:brightness"?1:2);
@@ -100,9 +129,18 @@ inline Plan plan(const std::string &id,const Json &params,
     in.duration=std::chrono::nanoseconds(65536);in.clock=std::chrono::nanoseconds(std::int64_t(std::floor(n("progress")*65536)));
     auto plan=freej_gpu::plan_transition(in);if(!plan)invalid(plan.reason);
     return plan;
-  } else if(!count || id=="native:gaussian-blur") {
+  } else if(!count || operation==freej_ops::Operation::gaussian_blur ||
+            operation==freej_ops::Operation::convolution || operation==freej_ops::Operation::glow) {
     freej_gpu::SpatialInput in;in.clock=timestamp;
-    if(count){in.frame=leases[0];in.radius=unsigned(n("radius"));}
+    if(count){
+      in.frame=leases[0];
+      if(operation==freej_ops::Operation::convolution)
+        in.convolution=convolution_parameters(std::get<Json::Object>(params.value));
+      else if(operation==freej_ops::Operation::glow)
+        in.glow=freej_ops::Glow{unsigned(n("radius")),unsigned(n("threshold")),unsigned(n("spread")),
+                              unsigned(n("gain")),std::uint32_t(n("color"))};
+      else in.radius=unsigned(n("radius"));
+    }
     else {
       in.source=operation;
       in.width=unsigned(n("width"));in.height=unsigned(n("height"));

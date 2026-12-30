@@ -154,7 +154,7 @@ A supplied 2D context may already be bound. The player restores its drawing
 properties after each frame, and the canvas clip needs to cover the full frame.
 Scale the canvas with CSS to change its on-page size while keeping the scene's
 logical resolution. The optional frame counters report uploads, composition
-passes, `color_passes`, `transition_passes`, `generation_passes`, `plugin_updates`,
+passes, `color_passes`, `transition_passes`, `generation_passes`, `spatial_passes`, `plugin_updates`,
 total draws, allocated texture bytes, peak texture storage, fallbacks,
 worker bitmap transfer and logical canvas presentation. Bitmap transfer byte
 counts remain unknown because the browser manages its internal copies.
@@ -289,6 +289,38 @@ return frame.over(background, graded);
 Try the packaged <a href="./examples/color.html">color and key example</a>, or render
 the same scene from the package directory with
 `node examples/render-node.mjs examples/color.js color.rgba`.
+
+`frame.blur(layer, radius = 0)` applies the native Gaussian to a current-frame
+layer at its existing extent. Radius is an integer from 0 to 8. Radius zero
+returns the input layer itself. The horizontal and vertical passes each
+round to bytes with Q14 coefficients. The filter samples the nearest edge
+pixel outside the image and treats all straight RGBA channels independently,
+including hidden RGB. The WebGL path keeps the rounded first pass on the
+device. This operation is separate from Cairo mask blur and frei0r filters.
+
+`frame.convolve(layer, "sharpen")` and `frame.convolve(layer, "edge")` apply
+the two built-in 3×3 convolution presets. For a custom operation pass
+`{ weights, bias = 0 }` as controls. Weights are nine signed 16-bit Q8
+integers in row-major order. Bias is a signed 32-bit Q8 value added to each
+RGB sum before rounding and saturation. A weight of 256 represents 1.
+Samples clamp to the nearest edge pixel and alpha is copied from the center
+sample. The same stencil applies to hidden RGB. Kernels whose largest possible
+sum plus the rounding offset exceeds signed 32-bit bounds are rejected.
+
+`frame.glow(layer, controls)` places a tinted halo behind a layer. The byte
+`threshold` defaults to 192 and selects bright source pixels by max(R,G,B).
+The byte `spread` defaults to 48 and extends a linear ramp below that
+threshold. Source alpha scales the mask, so hidden RGB emits no glow. The
+clamped Gaussian `radius` defaults to 4, runs from 0 to 8, and rounds after
+each axis. The byte `gain` defaults to 255 and controls halo opacity. At
+gain zero the input layer is returned directly. The `color` is a packed
+RGB integer, default `0xffb05b`. Radius zero skips the blur. Final
+composition keeps the original straight RGBA where the halo has zero
+alpha, including hidden RGB.
+
+Try the packaged <a href="./examples/glow.html">Orbital glow</a> demo. Click
+the canvas or the Glow control to compare the same strokes with the halo
+on and off.
 
 `frame.transition` accepts `native:crossfade`, `native:wipe-left`,
 `native:wipe-right`, `native:wipe-up`, `native:wipe-down` and

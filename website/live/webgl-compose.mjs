@@ -192,9 +192,76 @@ export function requireUniform(gl, program, name) {
   return location
 }
 
+const gaussianFragment = `#version 300 es
+precision highp int;
+uniform highp usampler2D sourceTexture;
+uniform ivec2 direction;
+uniform int radius;
+uniform highp uint weights[9];
+layout(location=0) out highp uvec4 pixel;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  ivec2 last = textureSize(sourceTexture, 0) - 1;
+  uvec4 sum = uvec4(0u);
+  for (int d = -radius; d <= radius; ++d) {
+    ivec2 sampleAt = clamp(at + d * direction, ivec2(0), last);
+    sum += texelFetch(sourceTexture, sampleAt, 0) * weights[abs(d)];
+  }
+  pixel = (sum + 8192u) / 16384u;
+}`
+
+const convolutionFragment = `#version 300 es
+precision highp int;
+uniform highp usampler2D sourceTexture;
+uniform int weights[9];
+uniform int bias;
+layout(location=0) out highp uvec4 pixel;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  ivec2 last = textureSize(sourceTexture, 0) - 1;
+  ivec3 sum = ivec3(bias);
+  for (int i = 0; i < 9; ++i) {
+    ivec2 sampleAt = clamp(at + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), last);
+    sum += ivec3(texelFetch(sourceTexture, sampleAt, 0).rgb) * weights[i];
+  }
+  uvec3 rgb = uvec3(min(ivec3(255), (max(sum, ivec3(0)) + 128) / 256));
+  pixel = uvec4(rgb, texelFetch(sourceTexture, at, 0).a);
+}`
+
+const glowFragment = `#version 300 es
+precision highp int;
+uniform highp usampler2D sourceTexture;
+uniform highp usampler2D haloTexture;
+uniform uvec4 compositeThresholdSpreadGain;
+uniform uvec3 tint;
+layout(location=0) out highp uvec4 pixel;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  uvec4 source = texelFetch(sourceTexture, at, 0);
+  uvec4 p = compositeThresholdSpreadGain;
+  if (p.x == 0u) {
+    uint peak = max(source.r, max(source.g, source.b));
+    uint maskAlpha = 0u;
+    if (peak >= p.y) maskAlpha = source.a;
+    else if (peak + p.z > p.y) maskAlpha = (source.a * (peak + p.z - p.y) + p.z / 2u) / p.z;
+    pixel = uvec4(0u, 0u, 0u, maskAlpha);
+    return;
+  }
+  uint haloAlpha = (texelFetch(haloTexture, at, 0).a * p.w + 127u) / 255u;
+  if (haloAlpha == 0u || source.a == 255u) pixel = source;
+  else if (source.a == 0u) pixel = uvec4(tint, haloAlpha);
+  else {
+    uint foreground = source.a * 255u, background = haloAlpha * (255u - source.a);
+    uint alpha = foreground + background;
+    pixel = uvec4((source.rgb * foreground + tint * background + alpha / 2u) / alpha,
+                  (alpha + 127u) / 255u);
+  }
+}`
+
 function inputs(node) {
   if (node.kind === 'source' || node.kind === 'generate') return []
-  if (node.kind === 'color') return [node.source]
+  if (node.kind === 'color' || node.kind === 'gaussian' || node.kind === 'convolution' || node.kind === 'glow')
+    return [node.source]
   if (node.kind === 'transition')
     return node.matte ? [node.first, node.second, node.matte] : [node.first, node.second]
   return [node.background, node.foreground]
@@ -211,10 +278,17 @@ export function planComposition(graph) {
   let live = 0, peak = 0, passes = 0, effectPasses = 0, generationPasses = 0
   for (let id = 1; id <= output; ++id) {
     if (!uses[id]) continue
-    peak = Math.max(peak, ++live)
     const node = nodes[id - 1]
-    if (node.kind !== 'source') passes++
-    if (node.kind === 'color' || node.kind === 'transition') effectPasses++
+    const scratch = Number(node.kind === 'gaussian' || node.kind === 'glow')
+    peak = Math.max(peak, ++live + scratch)
+    if (scratch) {
+      const spatialPasses = node.kind === 'glow' && node.radius ? 4 : 2
+      passes += spatialPasses
+      effectPasses += spatialPasses
+    } else {
+      if (node.kind !== 'source') passes++
+      if (node.kind === 'color' || node.kind === 'transition' || node.kind === 'convolution') effectPasses++
+    }
     if (node.kind === 'generate') generationPasses++
     for (const input of inputs(node)) if (--remaining[input] === 0) --live
   }
@@ -229,6 +303,9 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
   let colorProgram, colorControls, colorKey
   let transitionProgram, transitionControls
   let generateProgram, generateControls
+  let gaussianProgram, gaussianDirection, gaussianRadius, gaussianWeights
+  let convolutionProgram, convolutionWeights, convolutionBias
+  let glowProgram, glowControls, glowTint
 
   function close() {
     for (const texture of slots.splice(0)) gl.deleteTexture(texture)
@@ -237,7 +314,11 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     if (colorProgram) gl.deleteProgram(colorProgram)
     if (transitionProgram) gl.deleteProgram(transitionProgram)
     if (generateProgram) gl.deleteProgram(generateProgram)
-    framebuffer = program = colorProgram = transitionProgram = generateProgram = null
+    if (gaussianProgram) gl.deleteProgram(gaussianProgram)
+    if (convolutionProgram) gl.deleteProgram(convolutionProgram)
+    if (glowProgram) gl.deleteProgram(glowProgram)
+    framebuffer = program = colorProgram = transitionProgram = generateProgram = gaussianProgram = null
+    convolutionProgram = glowProgram = null
   }
 
   function makeTexture() {
@@ -402,43 +483,148 @@ export function createWebglCompositor(gl, budget = compositionBudget) {
     gl.uniform3ui(generateControls, Number(node.solid), node.phase, node.value)
   }
 
+  function setGaussian(node) {
+    if (!gaussianProgram) {
+      const prepared = createWebglProgram(gl, gaussianFragment, 'Gaussian')
+      try {
+        gl.useProgram(prepared)
+        gl.uniform1i(requireUniform(gl, prepared, 'sourceTexture'), 0)
+        gaussianDirection = requireUniform(gl, prepared, 'direction')
+        gaussianRadius = requireUniform(gl, prepared, 'radius')
+        gaussianWeights = requireUniform(gl, prepared, 'weights[0]')
+        gaussianProgram = prepared
+      } catch (error) {
+        gl.deleteProgram(prepared)
+        throw error
+      }
+    }
+    gl.useProgram(gaussianProgram)
+    gl.uniform1i(gaussianRadius, node.radius)
+    gl.uniform1uiv(gaussianWeights, node.weights)
+  }
+
+  function submitSpatialPass(counts) {
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+    counts.spatial_passes++
+    counts.draw_passes++
+    checkWebgl(gl, 'webgl2-draw', 'The WebGL 2 spatial draw failed.')
+  }
+
+  function drawGaussianAxes(node, source, horizontal, vertical, counts) {
+    setGaussian(node)
+    for (const [output, input, dx, dy] of [[horizontal, source, 1, 0], [vertical, horizontal, 0, 1]]) {
+      bindTarget(output)
+      bindInput(gl.TEXTURE0, input)
+      gl.uniform2i(gaussianDirection, dx, dy)
+      submitSpatialPass(counts)
+    }
+  }
+
+  function glowPass(node, source, target, halo, counts) {
+    if (!glowProgram) {
+      const prepared = createWebglProgram(gl, glowFragment, 'glow')
+      try {
+        gl.useProgram(prepared)
+        gl.uniform1i(requireUniform(gl, prepared, 'sourceTexture'), 0)
+        gl.uniform1i(requireUniform(gl, prepared, 'haloTexture'), 1)
+        glowControls = requireUniform(gl, prepared, 'compositeThresholdSpreadGain')
+        glowTint = requireUniform(gl, prepared, 'tint')
+        glowProgram = prepared
+      } catch (error) {
+        gl.deleteProgram(prepared)
+        throw error
+      }
+    }
+    gl.useProgram(glowProgram)
+    bindTarget(target)
+    bindInput(gl.TEXTURE0, source)
+    bindInput(gl.TEXTURE1, halo ?? source)
+    gl.uniform4ui(glowControls, Number(Boolean(halo)), node.threshold, node.spread, node.gain)
+    // The logical texture is BGRA, including the final tint.
+    gl.uniform3ui(glowTint, node.color & 255, (node.color >>> 8) & 255, node.color >>> 16)
+    submitSpatialPass(counts)
+  }
+
+  function drawSpatial(node, source, scratch, target, counts) {
+    requireWebgl(source && scratch && target && source !== scratch && source !== target && scratch !== target,
+      'webgl2-bindings', 'The spatial effect needs distinct input, scratch and output textures.')
+    if (node.kind === 'glow') {
+      glowPass(node, source, scratch, null, counts)
+      if (node.radius) drawGaussianAxes(node, scratch, target, scratch, counts)
+      glowPass(node, source, target, scratch, counts)
+    } else drawGaussianAxes(node, source, scratch, target, counts)
+  }
+
+  function setConvolution(node, source, target) {
+    requireWebgl(source && target !== source, 'webgl2-bindings', 'The convolution needs distinct textures.')
+    if (!convolutionProgram) {
+      const prepared = createWebglProgram(gl, convolutionFragment, 'convolution')
+      try {
+        gl.useProgram(prepared)
+        gl.uniform1i(requireUniform(gl, prepared, 'sourceTexture'), 0)
+        convolutionWeights = requireUniform(gl, prepared, 'weights[0]')
+        convolutionBias = requireUniform(gl, prepared, 'bias')
+        convolutionProgram = prepared
+      } catch (error) {
+        gl.deleteProgram(prepared)
+        throw error
+      }
+    }
+    gl.useProgram(convolutionProgram)
+    bindInput(gl.TEXTURE0, source)
+    gl.uniform1iv(convolutionWeights, node.weights)
+    gl.uniform1i(convolutionBias, node.bias)
+  }
+
   function render(graph, sourcePixels, counts, { uses, peak } = planComposition(graph)) {
     requireWebgl(graph.width === width && graph.height === height, 'webgl2-limits',
       'The frame graph extent differs from the scene textures.')
     if (peak * bytes > budget) return null
     const available = slots.slice()
     const textures = []
+    function acquire() {
+      const reused = available.pop()
+      if (reused) return reused
+      const texture = makeTexture()
+      counts.texture_bytes += bytes
+      counts.texture_peak_bytes = slots.length * bytes
+      return texture
+    }
+    counts.texture_peak_bytes = slots.length * bytes
     gl.viewport(0, 0, width, height)
     try {
       for (let id = 1; id <= graph.output; ++id) {
         if (!uses[id]) continue
         const node = graph.nodes[id - 1]
-        let target = available.pop()
-        if (!target) {
-          target = makeTexture()
-          counts.texture_bytes += bytes
-        }
-        counts.texture_peak_bytes = slots.length * bytes
+        const target = acquire()
         textures[id] = target
         if (node.kind === 'source') {
           upload(target, sourcePixels(id), counts)
           continue
         }
 
-        bindTarget(target)
-        if (node.kind === 'color') setColor(textures[node.source], node.controls)
-        else if (node.kind === 'transition')
-          setTransition(node, textures[node.first], textures[node.second], textures[node.matte])
-        else if (node.kind === 'generate') setGenerator(node)
-        else setComposition(node, textures[node.background], textures[node.foreground])
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
-        if (node.kind === 'color') counts.color_passes++
-        else if (node.kind === 'transition') counts.transition_passes++
-        else if (node.kind === 'generate') counts.generation_passes++
-        else counts.composition_passes++
-        counts.draw_passes++
-        const pass = node.kind === 'blend' || node.kind === 'over' ? 'composition' : node.kind
-        checkWebgl(gl, 'webgl2-draw', `The WebGL 2 ${pass} draw failed.`)
+        if (node.kind === 'gaussian' || node.kind === 'glow') {
+          const scratch = acquire()
+          drawSpatial(node, textures[node.source], scratch, target, counts)
+          available.push(scratch)
+        } else {
+          bindTarget(target)
+          if (node.kind === 'color') setColor(textures[node.source], node.controls)
+          else if (node.kind === 'transition')
+            setTransition(node, textures[node.first], textures[node.second], textures[node.matte])
+          else if (node.kind === 'generate') setGenerator(node)
+          else if (node.kind === 'convolution') setConvolution(node, textures[node.source], target)
+          else setComposition(node, textures[node.background], textures[node.foreground])
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+          if (node.kind === 'color') counts.color_passes++
+          else if (node.kind === 'transition') counts.transition_passes++
+          else if (node.kind === 'generate') counts.generation_passes++
+          else if (node.kind === 'convolution') counts.spatial_passes++
+          else counts.composition_passes++
+          counts.draw_passes++
+          const pass = node.kind === 'blend' || node.kind === 'over' ? 'composition' : node.kind
+          checkWebgl(gl, 'webgl2-draw', `The WebGL 2 ${pass} draw failed.`)
+        }
         // Commands in this context execute in order. A slot only comes back
         // into the pool after its last sampling draw has been submitted.
         for (const input of inputs(node)) if (--uses[input] === 0) {

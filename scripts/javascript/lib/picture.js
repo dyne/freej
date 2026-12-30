@@ -100,6 +100,8 @@ var Picture = (function () {
         'native:brightness': {amount:[-1,1]}, 'native:contrast': {amount:[0,2]},
         'native:saturation': {amount:[0,2]}, 'native:chroma-key': {key:'rgb',threshold:[0,1],softness:[0,1]},
         'native:gaussian-blur': {radius:[0,8,true]},
+        'native:convolution3x3': {weights:'kernel',bias:[-2147483648,2147483647,true],preset:'convolution-preset'},
+        'native:glow': {radius:[0,8,true],threshold:[0,255,true],spread:[0,255,true],gain:[0,255,true],color:[0,16777215,true]},
         'native:crossfade': {progress:[0,1]}, 'native:wipe-left': {progress:[0,1]},
         'native:wipe-right': {progress:[0,1]}, 'native:wipe-up': {progress:[0,1]},
         'native:wipe-down': {progress:[0,1]}, 'native:luma-matte': {progress:[0,1]}
@@ -108,12 +110,22 @@ var Picture = (function () {
         var types = nativeTypes[id], result = {};
         if (!types) throw new Error('unknown native operation: '+id);
         if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('native parameters must be an object');
+        var convolution = id === 'native:convolution3x3';
+        var has = Object.prototype.hasOwnProperty;
+        if (convolution && has.call(params, 'preset') && (has.call(params, 'weights') || has.call(params, 'bias')))
+            throw new Error('a native convolution preset cannot be combined with weights or bias');
         function typed(key, value) {
             var type = types[key];
             if (type === 'rgb') {
                 if (!Array.isArray(value) || value.length !== 3 || value.some(function(v) {
                     return typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1;
                 })) throw new Error('native parameter '+key+' requires three RGB numbers');
+            } else if (type === 'kernel') {
+                if (!Array.isArray(value) || value.length !== 9 || Array.from(value).some(function(v) {
+                    return !Number.isInteger(v) || v < -32768 || v > 32767;
+                })) throw new Error('convolution weights require nine signed 16-bit integers');
+            } else if (type === 'convolution-preset') {
+                if (value !== 'sharpen' && value !== 'edge') throw new Error('invalid native convolution preset');
             } else if (typeof value !== 'number' || !Number.isFinite(value) || value < type[0] || value > type[1] ||
                        (type[2] && !Number.isInteger(value))) throw new Error('native parameter '+key+' is out of range');
             return value;
@@ -126,6 +138,9 @@ var Picture = (function () {
                 // Native construction requires a color. Until the first
                 // sample, use transparent black for an explicit live color.
                 else if (id === 'native:solid' && key === 'color') result[key] = 0;
+                // Zero taps let construction validate a static bias without
+                // treating pending live weights as the default identity.
+                else if (convolution && key === 'weights') result[key] = Array(9).fill(0);
             } else {
                 if (value && !Array.isArray(value) && typeof value === 'object') {
                     typed(key,value.value);

@@ -6,6 +6,9 @@ import { pathToFileURL } from 'node:url'
 import { WASI } from 'node:wasi'
 import { frameGraph } from '../frame-graph.mjs'
 import { createSceneRuntime } from '../scene-runtime.mjs'
+import { gaussianPixels, gaussianWeights } from './gaussian-reference.mjs'
+import { convolutionPixels, kernels } from './convolution-reference.mjs'
+import { glowDefaults, glowFixturePixels, glowPixels } from './glow-reference.mjs'
 
 const module = await WebAssembly.compile(await readFile(process.env.FREEJ_TEST_WASM))
 const size = 8
@@ -316,6 +319,135 @@ function scene(frame, time) {
     assert.equal(published, 0)
     next(0, [], publish)
     assert.equal(published, 1)
+  } finally { runtime.close() }
+})
+
+test('Gaussian records resident dependencies and recovers the same spatial graph', async () => {
+  const runtime = await open(`
+let calls = 0;
+function scene(frame, time) {
+  if (++calls !== time + 1) throw Error("duplicate evaluation");
+  const a = frame.source(0x00105a33);
+  if (frame.blur(a, 0) !== a) throw Error("zero radius must alias its input");
+  const blurred = frame.blur(a, 5);
+  const unchanged = frame.color("native:brightness", blurred);
+  if (time === 1) return frame.blur(unchanged, 3);
+  return unchanged;
+}
+`)
+  try {
+    const next = frameGraph.get(runtime)
+    const expected = gaussianPixels(8, 8, { fixture: 'checker', radius: 5 })
+    const recorded = next(0, [], (graph, bgra) => {
+      assert.equal(graph.output, 3)
+      assert.deepEqual(graph.nodes[1], { kind: 'gaussian', source: 1, radius: 5, weights: gaussianWeights(5) })
+      assert.equal(graph.nodes[2].kind, 'color')
+      assert.throws(() => bgra(2), /CPU source/)
+    })
+    assert.deepEqual(new Uint8Array(recorded()), expected)
+    const control = await open(`
+function scene(frame) {
+  return frame.blur(frame.blur(frame.source(0x00105a33), 5), 3);
+}
+`)
+    try {
+      const nested = next(1, [], (graph, bgra) => {
+        assert.deepEqual(graph.nodes[3], { kind: 'gaussian', source: 3, radius: 3, weights: gaussianWeights(3) })
+        assert.throws(() => bgra(4), /CPU source/)
+      })
+      assert.deepEqual(nested(), control.frame(1))
+    } finally { control.close() }
+  } finally { runtime.close() }
+})
+
+test('Gaussian bridge rejects malformed offsets, radius and Q14 weights', async t => {
+  const instantiate = WebAssembly.instantiate
+  let corrupt
+  t.mock.method(WebAssembly, 'instantiate', async (...args) => {
+    const { exports } = await instantiate(...args)
+    return { exports: { ...exports, freej_frame_graph(...input) {
+      const offset = exports.freej_frame_graph(...input)
+      if (corrupt) {
+        const [word, value] = corrupt
+        new DataView(exports.memory.buffer).setUint32(offset + word * 4, value, true)
+      }
+      return offset
+    } } }
+  })
+  const runtime = await open('function scene(frame) { return frame.blur(frame.source(), 1); }')
+  try {
+    const next = frameGraph.get(runtime)
+    const invalid = [[0, 5], [15, 0], [15, 2], [16, 0], [16, 9], [17, 0], [18, 1], [21, 65536], [22, 1]]
+    for (corrupt of invalid) {
+      assert.throws(() => next(0, [], () => assert.fail('invalid Gaussian graph consumed')),
+        /Invalid WASI frame graph descriptor/)
+    }
+    corrupt = null
+    next(0, [], graph => assert.equal(graph.nodes[1].radius, 1))
+  } finally { runtime.close() }
+})
+
+test('convolution bridge preserves signed Q8 controls and rejects forged bounds', async t => {
+  const instantiate = WebAssembly.instantiate
+  let corrupt
+  t.mock.method(WebAssembly, 'instantiate', async (...args) => {
+    const { exports } = await instantiate(...args)
+    return { exports: { ...exports, freej_frame_graph(...input) {
+      const offset = exports.freej_frame_graph(...input)
+      if (corrupt) {
+        const [word, value] = corrupt
+        new DataView(exports.memory.buffer).setUint32(offset + word * 4, value, true)
+      }
+      return offset
+    } } }
+  })
+  const kernel = kernels[3]
+  const runtime = await open(`
+function scene(frame) {
+  return frame.convolve(frame.source(0x00105a33), { weights: ${JSON.stringify(kernel.weights)}, bias: ${kernel.bias} });
+}
+`)
+  try {
+    const next = frameGraph.get(runtime)
+    const consume = () => assert.fail('invalid convolution descriptor consumed')
+    for (corrupt of [[0, 6], [15, 0], [15, 2], [16, 0x7fffffff], [16, 0x80000000], [21, 65536], [22, 1]])
+      assert.throws(() => next(0, [], consume), /Invalid WASI frame graph descriptor/)
+    corrupt = null
+    const recover = next(0, [], (graph, bgra) => {
+      assert.deepEqual(graph.nodes[1], { kind: 'convolution', source: 1, bias: kernel.bias, weights: kernel.weights })
+      assert.throws(() => bgra(2), /CPU source/)
+    })
+    assert.deepEqual(new Uint8Array(recover()), convolutionPixels(8, 8, { fixture: 'hidden', kernel }))
+  } finally { runtime.close() }
+})
+
+test('glow bridge validates packed controls and recovers hidden source bytes', async t => {
+  const instantiate = WebAssembly.instantiate
+  let corrupt
+  t.mock.method(WebAssembly, 'instantiate', async (...args) => {
+    const { exports } = await instantiate(...args)
+    return { exports: { ...exports, freej_frame_graph(...input) {
+      const offset = exports.freej_frame_graph(...input)
+      if (corrupt) {
+        const [word, value] = corrupt
+        new DataView(exports.memory.buffer).setUint32(offset + word * 4, value, true)
+      }
+      return offset
+    } } }
+  })
+  const runtime = await open('function scene(frame) { return frame.glow(frame.solid(0xff9aff00)); }')
+  try {
+    const next = frameGraph.get(runtime)
+    const consume = () => assert.fail('invalid glow descriptor consumed')
+    for (corrupt of [[0, 7], [15, 0], [15, 2], [16, 0xff30c009], [16, 0x0030c004],
+      [17, 0x1000000], [18, 0], [22, 65536]])
+      assert.throws(() => next(0, [], consume), /Invalid WASI frame graph descriptor/)
+    corrupt = null
+    const recover = next(0, [], (graph, bgra) => {
+      assert.deepEqual(graph.nodes[1], { kind: 'glow', source: 1, ...glowDefaults, weights: gaussianWeights(4) })
+      assert.throws(() => bgra(2), /CPU source/)
+    })
+    assert.deepEqual(new Uint8Array(recover()), glowPixels(glowFixturePixels(8, 8, 'hidden'), 8, 8, {}))
   } finally { runtime.close() }
 })
 
