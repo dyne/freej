@@ -52,6 +52,10 @@ inline Json parameters(const std::string &id,const Json &raw) {
     convolution_parameters(*object);
     return raw;
   }
+  if(freej_ops::exact_filter(freej_ops::native_operation(id))) {
+    if(!object->empty())invalid("native filter takes no parameters");
+    return raw;
+  }
   if(!count && !raw.has("width"))invalid("native source requires width");
   if(!count && !raw.has("height"))invalid("native source requires height");
   if(id=="native:solid" && !raw.has("color"))invalid("native solid requires color");
@@ -130,11 +134,13 @@ inline Plan plan(const std::string &id,const Json &params,
     auto plan=freej_gpu::plan_transition(in);if(!plan)invalid(plan.reason);
     return plan;
   } else if(!count || operation==freej_ops::Operation::gaussian_blur ||
-            operation==freej_ops::Operation::convolution || operation==freej_ops::Operation::glow) {
+            operation==freej_ops::Operation::convolution || operation==freej_ops::Operation::glow ||
+            freej_ops::exact_filter(operation)) {
     freej_gpu::SpatialInput in;in.clock=timestamp;
     if(count){
       in.frame=leases[0];
-      if(operation==freej_ops::Operation::convolution)
+      if(freej_ops::exact_filter(operation))in.filter=operation;
+      else if(operation==freej_ops::Operation::convolution)
         in.convolution=convolution_parameters(std::get<Json::Object>(params.value));
       else if(operation==freej_ops::Operation::glow)
         in.glow=freej_ops::Glow{unsigned(n("radius")),unsigned(n("threshold")),unsigned(n("spread")),

@@ -10,6 +10,21 @@ ivec4 sampleBytes(ivec2 position,ivec2 size) {
 void main() {
     ivec2 at=ivec2(gl_FragCoord.xy);
     ivec4 p=operation.axis_radius_size;
+    if(p.x==5 || p.x==6) {
+        ivec4 value=sampleBytes(at,p.zw);
+        if(p.x==5) value.rgb=255-value.rgb;
+        else if(all(greaterThan(at,ivec2(0))) && all(lessThan(at,p.zw-1))) {
+            ivec3 tl=sampleBytes(at+ivec2(-1,-1),p.zw).rgb;
+            ivec3 tr=sampleBytes(at+ivec2(1,-1),p.zw).rgb;
+            ivec3 bl=sampleBytes(at+ivec2(-1,1),p.zw).rgb;
+            ivec3 br=sampleBytes(at+ivec2(1,1),p.zw).rgb;
+            ivec3 gx=tr+br-tl-bl+2*(sampleBytes(at+ivec2(1,0),p.zw).rgb-sampleBytes(at+ivec2(-1,0),p.zw).rgb);
+            ivec3 gy=tl+tr-bl-br+2*(sampleBytes(at+ivec2(0,-1),p.zw).rgb-sampleBytes(at+ivec2(0,1),p.zw).rgb);
+            value.rgb=min(ivec3(255),abs(gx)+abs(gy));
+        }
+        pixel=vec4(value)/255.0;
+        return;
+    }
     if(p.x==3) {
         ivec4 value=sampleBytes(at,p.zw);
         int peak=max(value.r,max(value.g,value.b));

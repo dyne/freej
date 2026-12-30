@@ -14,6 +14,33 @@ const module = await WebAssembly.compile(await readFile(process.env.FREEJ_TEST_W
 const size = 8
 const firstPixel = pixels => Array.from(pixels.subarray(0, 4))
 
+test('audited invert0r and Sobel substitute only in a recorded graph', async () => {
+  for (const [provider, mode] of [['invert0r', 0], ['sobel', 1]]) {
+    const source = `
+function scene(frame, time) {
+  return frame.filter(frame.source(time > 1 ? 0x40102030 : 0x00102030), "${provider}");
+}`
+    const eager = await open(source)
+    const recorded = await open(source)
+    const disabled = await open(source, module,
+      (engine, host) => createSceneRuntime(engine, host, { substituteAuditedEffects: false }))
+    try {
+      for (const seconds of [0, 0, 0.125, 2]) {
+        const expected = eager.frame(seconds)
+        frameGraph.get(recorded)(seconds, [], (graph, _bgra, pixels) => {
+          assert.deepEqual(graph.nodes[1], { kind: 'audited-filter', source: 1, mode })
+          assert.deepEqual(pixels(), expected)
+          assert.deepEqual(pixels(), expected)
+        })
+        frameGraph.get(disabled)(seconds, [], (graph, _bgra, pixels) => {
+          assert.equal(graph.nodes[1].kind, 'source')
+          assert.deepEqual(pixels(), expected)
+        })
+      }
+    } finally { eager.close(); recorded.close(); disabled.close() }
+  }
+})
+
 const temporal = `
 let evaluations = 0, order = [];
 function scene(frame, seconds) {
@@ -234,8 +261,8 @@ function scene(frame, time) {
     })
     assert.deepEqual(firstPixel(first()), [0, 0, 26, 0])
     next(1, [], (graph, bgra, pixels) => {
-      assert.equal(graph.nodes[graph.output - 2].kind, 'source', 'the frei0r input was materialized before its update')
-      assert.equal(graph.nodes[graph.output - 1].kind, 'source')
+      assert.equal(graph.nodes[graph.output - 2].kind, 'color')
+      assert.deepEqual(graph.nodes[graph.output - 1], { kind: 'audited-filter', source: 3, mode: 0 })
       assert.deepEqual(firstPixel(pixels()), [255, 255, 229, 0])
     })
     assert.throws(() => first(), /stale|revision|outside/i)
@@ -451,7 +478,7 @@ test('glow bridge validates packed controls and recovers hidden source bytes', a
   } finally { runtime.close() }
 })
 
-test('procedural bridge preserves graph identity when the plugin materializes its input', async () => {
+test('procedural bridge preserves graph identity across substituted filters', async () => {
   const runtime = await open(`
 function scene(frame, time) {
   const a = frame.source(0xff001045);
@@ -471,7 +498,7 @@ function scene(frame, time) {
           {kind: 'generate', solid: false, value: 0xff001045, phase},
           {kind: 'generate', solid: true, value: 0x407abc00, phase: 0}
         ])
-        assert.equal(graph.nodes[2].kind, 'source')
+        assert.deepEqual(graph.nodes[2], { kind: 'audited-filter', source: 1, mode: 0 })
         assert.throws(() => bgra(1), /CPU source/)
         assert.throws(() => bgra(2), /CPU source/)
         assert.deepEqual(firstPixel(rgba()), first)

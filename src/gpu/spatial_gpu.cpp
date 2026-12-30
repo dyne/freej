@@ -70,6 +70,11 @@ public:
     }
     if(!plan.input.radius && generated)return;
     int uniform[16]={0,int(plan.input.radius),int(plan.width),int(plan.height)};
+    if(plan.input.filter!=freej_ops::Operation{}) {
+      uniform[0]=plan.input.filter==freej_ops::Operation::invert?5:6;
+      draw(command,target,source,blur,uniform,sizeof(uniform),recorded);
+      return;
+    }
     if(plan.input.glow && plan.input.glow->gain) {
       if(!source || source==target || source==scratch)throw std::runtime_error("glow feedback");
       const auto &glow=*plan.input.glow;

@@ -33,24 +33,93 @@ void frag_main()
 {
     int2 at = int2(gl_FragCoord.xy);
     int4 p = operation_axis_radius_size;
-    if (p.x == 3)
+    bool _62 = p.x == 5;
+    bool _70;
+    if (!_62)
+    {
+        _70 = p.x == 6;
+    }
+    else
+    {
+        _70 = _62;
+    }
+    if (_70)
     {
         int2 param = at;
         int2 param_1 = p.zw;
         int4 value = sampleBytes(param, param_1);
-        int peak = max(value.x, max(value.y, value.z));
+        if (p.x == 5)
+        {
+            int4 _87 = value;
+            int3 _90 = int3(255, 255, 255) - _87.xyz;
+            value.x = _90.x;
+            value.y = _90.y;
+            value.z = _90.z;
+        }
+        else
+        {
+            bool _103 = all(bool2(at.x > int2(0, 0).x, at.y > int2(0, 0).y));
+            bool _113;
+            if (_103)
+            {
+                int2 _110 = p.zw - int2(1, 1);
+                _113 = all(bool2(at.x < _110.x, at.y < _110.y));
+            }
+            else
+            {
+                _113 = _103;
+            }
+            if (_113)
+            {
+                int2 param_2 = at + int2(-1, -1);
+                int2 param_3 = p.zw;
+                int3 tl = sampleBytes(param_2, param_3).xyz;
+                int2 param_4 = at + int2(1, -1);
+                int2 param_5 = p.zw;
+                int3 tr = sampleBytes(param_4, param_5).xyz;
+                int2 param_6 = at + int2(-1, 1);
+                int2 param_7 = p.zw;
+                int3 bl = sampleBytes(param_6, param_7).xyz;
+                int2 param_8 = at + int2(1, 1);
+                int2 param_9 = p.zw;
+                int3 br = sampleBytes(param_8, param_9).xyz;
+                int2 param_10 = at + int2(1, 0);
+                int2 param_11 = p.zw;
+                int2 param_12 = at + int2(-1, 0);
+                int2 param_13 = p.zw;
+                int3 gx = (((tr + br) - tl) - bl) + (int3(2, 2, 2) * (sampleBytes(param_10, param_11).xyz - sampleBytes(param_12, param_13).xyz));
+                int2 param_14 = at + int2(0, -1);
+                int2 param_15 = p.zw;
+                int2 param_16 = at + int2(0, 1);
+                int2 param_17 = p.zw;
+                int3 gy = (((tl + tr) - bl) - br) + (int3(2, 2, 2) * (sampleBytes(param_14, param_15).xyz - sampleBytes(param_16, param_17).xyz));
+                int3 _225 = min(int3(255, 255, 255), (abs(gx) + abs(gy)));
+                value.x = _225.x;
+                value.y = _225.y;
+                value.z = _225.z;
+            }
+        }
+        pixel = float4(value) / 255.0f.xxxx;
+        return;
+    }
+    if (p.x == 3)
+    {
+        int2 param_18 = at;
+        int2 param_19 = p.zw;
+        int4 value_1 = sampleBytes(param_18, param_19);
+        int peak = max(value_1.x, max(value_1.y, value_1.z));
         int threshold = operation_weights[0].x;
         int spread = operation_weights[0].y;
         int mask = 0;
         if (peak >= threshold)
         {
-            mask = value.w;
+            mask = value_1.w;
         }
         else
         {
             if ((peak + spread) > threshold)
             {
-                mask = ((value.w * ((peak + spread) - threshold)) + (spread / 2)) / spread;
+                mask = ((value_1.w * ((peak + spread) - threshold)) + (spread / 2)) / spread;
             }
         }
         pixel = float4(0.0f, 0.0f, 0.0f, float(mask) / 255.0f);
@@ -58,9 +127,9 @@ void frag_main()
     }
     if (p.x == 4)
     {
-        int2 param_2 = at;
-        int2 param_3 = p.zw;
-        int4 original = sampleBytes(param_2, param_3);
+        int2 param_20 = at;
+        int2 param_21 = p.zw;
+        int4 original = sampleBytes(param_20, param_21);
         int4 control = operation_weights[0];
         int a = original.w;
         int strength = ((int(round(halo.Load(int3(at, 0)).w * 255.0f)) * control.x) + 127) / 255;
@@ -91,35 +160,35 @@ void frag_main()
         for (int i = 0; i < 9; i++)
         {
             int2 delta = int2((i % 3) - 1, (i / 3) - 1);
-            int2 param_4 = at + delta;
-            int2 param_5 = p.zw;
-            rgb_1 += (sampleBytes(param_4, param_5).xyz * operation_weights[i / 4][i % 4].xxx);
+            int2 param_22 = at + delta;
+            int2 param_23 = p.zw;
+            rgb_1 += (sampleBytes(param_22, param_23).xyz * operation_weights[i / 4][i % 4].xxx);
         }
         rgb_1 = min(int3(255, 255, 255), ((max(rgb_1, int3(0, 0, 0)) + int3(128, 128, 128)) / int3(256, 256, 256)));
-        int2 param_6 = at;
-        int2 param_7 = p.zw;
-        pixel = float4(int4(rgb_1, sampleBytes(param_6, param_7).w)) / 255.0f.xxxx;
+        int2 param_24 = at;
+        int2 param_25 = p.zw;
+        pixel = float4(int4(rgb_1, sampleBytes(param_24, param_25).w)) / 255.0f.xxxx;
         return;
     }
     int4 sum = int4(0, 0, 0, 0);
-    int _315 = -p.y;
-    int2 _329;
-    for (int d = _315; d <= p.y; d++)
+    int _486 = -p.y;
+    int2 _500;
+    for (int d = _486; d <= p.y; d++)
     {
         if (p.x == 0)
         {
-            _329 = int2(d, 0);
+            _500 = int2(d, 0);
         }
         else
         {
-            _329 = int2(0, d);
+            _500 = int2(0, d);
         }
-        int2 delta_1 = _329;
+        int2 delta_1 = _500;
         int i_1 = abs(d);
         int weight = operation_weights[i_1 / 4][i_1 % 4];
-        int2 param_8 = at + delta_1;
-        int2 param_9 = p.zw;
-        sum += (sampleBytes(param_8, param_9) * weight.xxxx);
+        int2 param_26 = at + delta_1;
+        int2 param_27 = p.zw;
+        sum += (sampleBytes(param_26, param_27) * weight.xxxx);
     }
     pixel = float4((sum + int4(8192, 8192, 8192, 8192)) / int4(16384, 16384, 16384, 16384)) / 255.0f.xxxx;
 }

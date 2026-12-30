@@ -12,7 +12,7 @@ function scene(frame, seconds) {
   const deadline = AbortSignal.timeout(20000)
 
   async function run(allowReadback, use) {
-    const worker = openWorker({ allowReadback })
+    const worker = openWorker({ allowReadback, disableAuditedEffects: true })
     const queued = []
     let waiting, id = 0
     const take = type => {

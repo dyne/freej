@@ -357,7 +357,7 @@
             "storage_textures": 0,
             "vertex_inputs": []
           },
-          "input_sha256": "3b04e9444be0f3bbdfa61bfc073f66cfedb3836a44b49bf5899f63839f74158f",
+          "input_sha256": "11934ba3667b0191ee510069cc48b6efa9066d3fb20f5d1069189d7ed12b86a5",
           "bindings": {
             "uniforms": [
               {
@@ -377,7 +377,7 @@
             ]
           },
           "artifact": "blur.frag.spv",
-          "sha256": "3b04e9444be0f3bbdfa61bfc073f66cfedb3836a44b49bf5899f63839f74158f"
+          "sha256": "11934ba3667b0191ee510069cc48b6efa9066d3fb20f5d1069189d7ed12b86a5"
         },
         {
           "source": "fusion.frag",
@@ -862,7 +862,7 @@
             "storage_textures": 0,
             "vertex_inputs": []
           },
-          "input_sha256": "3b04e9444be0f3bbdfa61bfc073f66cfedb3836a44b49bf5899f63839f74158f",
+          "input_sha256": "11934ba3667b0191ee510069cc48b6efa9066d3fb20f5d1069189d7ed12b86a5",
           "bindings": {
             "uniforms": [
               {
@@ -892,8 +892,8 @@
             ]
           },
           "artifact": "blur.frag.dxil",
-          "sha256": "0f66e7e8be96877e51cfadd2edddf0658ead4941faa9bc493c6291aa7967cd8d",
-          "hlsl_sha256": "5616424e422cfcfdbec5d7789d03b8609290875bd4cb3e7d180bc199b072a51a"
+          "sha256": "cee896ba0cef270d910b4caad965fe9ce35c5f977aefd4c94d9e2d675fd2a5f4",
+          "hlsl_sha256": "9c0c014b208e0fb3c08c1ddd86c34d9e835afd12fdbee529f7352f628fe4ab7e"
         },
         {
           "source": "fusion.frag",
@@ -1316,7 +1316,7 @@
             "storage_textures": 0,
             "vertex_inputs": []
           },
-          "input_sha256": "3b04e9444be0f3bbdfa61bfc073f66cfedb3836a44b49bf5899f63839f74158f",
+          "input_sha256": "11934ba3667b0191ee510069cc48b6efa9066d3fb20f5d1069189d7ed12b86a5",
           "bindings": {
             "buffers": [
               0
@@ -1331,7 +1331,7 @@
             ]
           },
           "artifact": "blur.frag.msl",
-          "sha256": "428e52e9c6a91a9d6993426c44c408413add4d8c743836fa432b8d16b5354783"
+          "sha256": "eea02bcec48ad27512e9a5fac424e7606d9e6d5f9314d88b59db2f281cea69f6"
         },
         {
           "source": "fusion.frag",

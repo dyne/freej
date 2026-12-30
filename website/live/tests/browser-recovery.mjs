@@ -269,6 +269,7 @@ export function installRecoveryWorker(playerURL) {
       const { exports } = await instantiate(...args)
       return { exports: { ...exports, freej_frame_graph(...input) {
         evaluations++
+        if (options.disableAuditedEffects) input[2] = 0
         return exports.freej_frame_graph(...input)
       }, freej_frame_pixels() {
         materializations++

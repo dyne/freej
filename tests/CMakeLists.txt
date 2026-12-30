@@ -1594,6 +1594,7 @@ endif()
 
 if(FREEJ_FREI0R_BUNDLED)
     freej_engine_test(frei0r-still-audit show-replay/still-effect-audit.cpp)
+    target_include_directories(frei0r-still-audit PRIVATE "${PROJECT_SOURCE_DIR}/src")
     freej_engine_test(frei0r-still-cache show-replay/still-filter-cache.cpp)
     set_tests_properties(frei0r-still-cache PROPERTIES TIMEOUT 60
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")

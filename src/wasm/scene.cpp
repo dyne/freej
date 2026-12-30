@@ -1,5 +1,6 @@
 // WASI scene reactor. The host supplies source text, time, and pointer input.
 #include "frei0r_pixels.h"
+#include "engine/frei0r_effect_audit.h"
 #include "engine/linear_blend.h"
 #include "engine/portable_operations.h"
 #include "rgba_pixels.h"
@@ -39,8 +40,9 @@ namespace {
 constexpr uint32_t max_nodes = 16;
 constexpr uint32_t max_source_bytes = 2 * 1024 * 1024;
 // Private little-endian bridge. See website/live/frame-graph.mjs for the reader.
-constexpr uint32_t graph_version = 10, graph_color = 8, graph_transition = 9, graph_checker = 10, graph_solid = 11,
-                   graph_gaussian = 12, graph_convolution = 13, graph_glow = 14, graph_svg_place = 15;
+constexpr uint32_t graph_version = 11, graph_color = 8, graph_transition = 9, graph_checker = 10, graph_solid = 11,
+                   graph_gaussian = 12, graph_convolution = 13, graph_glow = 14, graph_svg_place = 15,
+                   graph_exact_filter = 16;
 constexpr uint32_t graph_header_words = 5, graph_node_words = 9;
 const JSClass global_class = {"FreeJScene", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps};
 
@@ -67,10 +69,11 @@ struct Layer {
   std::optional<freej_ops::Generator> generator;
   std::optional<freej_ops::Convolution> convolution;
   std::optional<freej_ops::Glow> glow;
+  freej_ops::Operation exactFilter{};
   unsigned radius = 0;
   bool materialized = false;
 
-  bool spatial() const { return radius || convolution || glow; }
+  bool spatial() const { return radius || convolution || glow || exactFilter != freej_ops::Operation{}; }
   const std::vector<uint32_t> &words() const { return svg ? svg->words : pixels; }
 
   uint32_t dependencies() const {
@@ -137,7 +140,7 @@ struct Scene {
   std::array<uint32_t, graph_header_words + max_nodes * graph_node_words> descriptor;
   std::string source, error;
   uint32_t nodes = 0, effects = 0, rendered = 0, plugin_updates = 0;
-  bool active = false, failed = false, recording = false, packed = false;
+  bool active = false, failed = false, recording = false, packed = false, substitute = false;
   double time = 0;
 
   Scene(JSContext *context, uint32_t w, uint32_t h)
@@ -219,6 +222,9 @@ struct Scene {
       } else if (layer.convolution) {
         const auto &source = materialize(layer.foreground);
         freej_ops::convolve(source.data(), layer.pixels.data(), width, height, *layer.convolution);
+      } else if (layer.exactFilter != freej_ops::Operation{}) {
+        const auto &source = materialize(layer.foreground);
+        freej_ops::exact_filter_pixels(layer.exactFilter, source.data(), layer.pixels.data(), width, height);
       } else if (layer.glow) {
         const auto &source = materialize(layer.foreground);
         freej_ops::glow_pixels(source.data(), spatial_scratch.data(), layer.pixels.data(), width, height, *layer.glow);
@@ -418,7 +424,7 @@ struct Scene {
   }
 
   bool spatial(uint32_t source, unsigned radius, std::optional<freej_ops::Convolution> convolution = {},
-               std::optional<freej_ops::Glow> glow = {}) {
+               std::optional<freej_ops::Glow> glow = {}, freej_ops::Operation filter = {}) {
     if (nodes == max_nodes) return false;
     auto &layer = layers[nodes++];
     layer.background = 0;
@@ -428,6 +434,7 @@ struct Scene {
     layer.generator.reset();
     layer.convolution = convolution;
     layer.glow = glow;
+    layer.exactFilter = filter;
     layer.radius = radius;
     layer.materialized = false;
     // Reserve all storage needed to materialize this neighborhood and its
@@ -508,6 +515,10 @@ struct Scene {
         const auto &weights = freej_ops::gaussian_weights[glow.radius];
         for (unsigned i = 0; i < weights.size(); ++i)
           record[4 + i / 2] |= uint32_t(weights[i]) << (16 * (i % 2));
+      } else if (!layer.materialized && layer.exactFilter != freej_ops::Operation{}) {
+        record[0] = graph_exact_filter;
+        record[1] = layer.foreground;
+        record[2] = layer.exactFilter == freej_ops::Operation::sobel;
       } else if (!layer.materialized) {
         record[1] = layer.background;
         record[2] = layer.foreground;
@@ -730,6 +741,14 @@ bool parameters(JSContext *cx, Effect &effect, JS::HandleValue input, int parame
   return true;
 }
 
+freej_engine::EffectAudit audit_wasi_effect(const f0r_plugin_descriptor_t *selected,
+                                           const f0r_plugin_info_t &info) {
+  if (!FREEJ_WASI_FREI0R_SOURCES_VERIFIED)
+    return {freej_engine::AuditedFilter::none, "unverified-source"};
+  return freej_engine::audit_effect(freej_engine::Frei0rBundle::wasi,
+      FREEJ_WASI_FREI0R_SHA256, selected, info);
+}
+
 bool effect_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   const auto args = JS::CallArgsFromVp(argc, vp);
   if (!scene->active || (argc != 3 && argc != 4))
@@ -748,6 +767,8 @@ bool effect_node(JSContext *cx, unsigned argc, JS::Value *vp) {
     return scene->fail("frei0r effect received the wrong number of input layers");
   const bool rgba = info.color_model == F0R_COLOR_MODEL_RGBA8888;
   const uint32_t *inputs[3]{};
+  const auto audited = scene->substitute ? audit_wasi_effect(plugin, info).filter : freej_engine::AuditedFilter::none;
+  uint32_t audited_input = 0;
   for (uint32_t i = 0; i < count; ++i) {
     JS::RootedValue handle(cx);
     if (!JS_GetElement(cx, layer_ids, i, &handle)) return false;
@@ -761,6 +782,10 @@ bool effect_node(JSContext *cx, unsigned argc, JS::Value *vp) {
     }
     const auto id = scene->layer_id(handle);
     if (!id) return scene->fail("unknown input layer");
+    if (audited != freej_engine::AuditedFilter::none) {
+      audited_input = id;
+      continue;
+    }
     const auto &input = scene->materialize(id);
     if (rgba) {
       auto &temp = scene->filter_inputs[i];
@@ -778,6 +803,14 @@ bool effect_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   auto *effect = scene->effect(plugin);
   if (!effect || !parameters(cx, *effect, args[2], info.num_params))
     return scene->fail("frei0r effect could not start or rejected its controls");
+  if (audited_input) {
+    const auto filter = audited == freej_engine::AuditedFilter::invert0r ?
+        freej_ops::Operation::invert : freej_ops::Operation::sobel;
+    if (!scene->spatial(audited_input, 0, {}, {}, filter))
+      return scene->fail("too many layers and effects in a frame");
+    args.rval().setInt32(scene->nodes);
+    return true;
+  }
   auto *out = scene->output();
   if (!out) return scene->fail("too many layers and effects in a frame");
   if (arity <= 1 && plugin->update)
@@ -1009,6 +1042,19 @@ bool convolution_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   return true;
 }
 
+bool exact_filter_node(JSContext *cx, unsigned argc, JS::Value *vp) {
+  const auto args = JS::CallArgsFromVp(argc, vp);
+  if (!scene->active || argc != 2 || !args[1].isBoolean())
+    return scene->fail("native filter needs an input layer");
+  const auto source = scene->layer_id(args[0]);
+  if (!source) return scene->fail("invalid native filter layer");
+  const auto filter = args[1].toBoolean() ? freej_ops::Operation::sobel : freej_ops::Operation::invert;
+  if (!scene->spatial(source, 0, {}, {}, filter))
+    return scene->fail("too many layers and effects in a frame");
+  args.rval().setInt32(scene->nodes);
+  return true;
+}
+
 bool glow_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   const auto args = JS::CallArgsFromVp(argc, vp);
   if (!scene->active || argc != 6) return scene->fail("native glow needs an input and controls");
@@ -1079,6 +1125,7 @@ extern "C" int freej_init(uint32_t width, uint32_t height) {
          JS_DefineFunction(cx, scene->global, "__freejGenerate", generator_node, 2, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejBlur", gaussian_node, 2, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejConvolve", convolution_node, 4, 0) &&
+         JS_DefineFunction(cx, scene->global, "__freejExactFilter", exact_filter_node, 2, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejGlow", glow_node, 6, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgCreate", svg_create, 1, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgAccess", svg_access, 3, 0) &&
@@ -1113,7 +1160,7 @@ extern "C" int freej_load() {
   return 1;
 }
 
-static bool evaluate_frame(double time, bool with_input, bool recording) {
+static bool evaluate_frame(double time, bool with_input, bool recording, bool substitute = false) {
   if (!scene || !scene->global) return false;
   scene->rendered = 0;
   scene->packed = false;
@@ -1122,6 +1169,7 @@ static bool evaluate_frame(double time, bool with_input, bool recording) {
   for (auto &layer : scene->layers) {
     layer.svg.reset();
     layer.svgPlacement.reset();
+    layer.exactFilter = {};
   }
   auto *cx = scene->cx;
   JSAutoRealm realm(cx, scene->global);
@@ -1145,6 +1193,7 @@ static bool evaluate_frame(double time, bool with_input, bool recording) {
   scene->nodes = scene->effects = 0;
   scene->time = time;
   scene->recording = recording;
+  scene->substitute = substitute;
   scene->active = true;
   scene->failed = false;
   render = scene->render.get();
@@ -1174,8 +1223,8 @@ extern "C" const uint8_t *freej_frame_input(double time) {
   return evaluate_frame(time, true, false) ? freej_frame_pixels() : nullptr;
 }
 
-extern "C" const uint32_t *freej_frame_graph(double time, int with_input) {
-  return evaluate_frame(time, with_input != 0, true) ? scene->graph() : nullptr;
+extern "C" const uint32_t *freej_frame_graph(double time, int with_input, int substitute) {
+  return evaluate_frame(time, with_input != 0, true, substitute != 0) ? scene->graph() : nullptr;
 }
 
 extern "C" uint32_t freej_plugin_updates() {
@@ -1192,6 +1241,27 @@ extern "C" uint32_t freej_svg_unpacks() {
 
 extern "C" const char *freej_error() {
   return scene ? scene->error.c_str() : startup_error.c_str();
+}
+
+extern "C" const char *freej_effect_audit() {
+  static const std::string result = [] {
+    std::string out = "[";
+    for (const auto &provider : freej_engine::audited_providers) {
+      if (out.size() > 1) out += ',';
+      const auto *selected = f0r_bundle_plugin_by_id(provider.id);
+      f0r_plugin_info_t info{};
+      if (selected) selected->get_plugin_info(&info);
+      const auto audit = audit_wasi_effect(selected, info);
+      out += "{\"id\":";
+      json_string(out, provider.id);
+      out += ",\"status\":";
+      json_string(out, audit.status);
+      out += '}';
+    }
+    out += ']';
+    return out;
+  }();
+  return result.c_str();
 }
 
 extern "C" const char *freej_inventory() {

@@ -18,13 +18,13 @@ enum class Operation : std::uint16_t {
   brightness = 1, contrast = 2, saturation = 3, chroma_key = 4,
   crossfade = 5, wipe_left = 6, wipe_right = 7, wipe_up = 8, wipe_down = 9,
   luma_matte = 10, gaussian_blur = 11, checker = 12, straight_over = 13, solid = 14,
-  convolution = 15, glow = 16
+  convolution = 15, glow = 16, invert = 17, sobel = 18
 };
 
 enum class Quantization { byte_offset, q8_8, byte_distance, q16, q14_per_axis, byte_phase, opacity_alpha, rgba_bytes };
 enum class Clock { none, transition_ns, generator_ns };
 enum class Extent { match_inputs, explicit_output };
-enum class Border { none, clamp };
+enum class Border { none, clamp, copy };
 enum class Alpha { preserve, key, interpolate, select, filter, seed, straight_over };
 enum class Observation { none, output };
 enum class Seed { none, checker_xy_parity_alpha };
@@ -65,7 +65,9 @@ inline constexpr OperationInfo operations[] = {
   {{}, 2, Quantization::opacity_alpha, untimed, match, none, Alpha::straight_over},
   {"native:solid", 0, Quantization::rgba_bytes, untimed, Extent::explicit_output, none, keep},
   {"native:convolution3x3", 1, Quantization::q8_8, untimed, match, Border::clamp, keep},
-  {"native:glow", 1, Quantization::q14_per_axis, untimed, match, Border::clamp, Alpha::straight_over}
+  {"native:glow", 1, Quantization::q14_per_axis, untimed, match, Border::clamp, Alpha::straight_over},
+  {"native:invert", 1, Quantization::rgba_bytes, untimed, match, none, keep},
+  {"native:sobel", 1, Quantization::rgba_bytes, untimed, match, Border::copy, keep}
 };
 }
 
@@ -92,6 +94,38 @@ inline constexpr Operation native_operation(std::string_view name) {
 }
 
 enum class PixelEncoding { native_argb_word = 0, rgba_bytes = 1, bgra_bytes = 2, argb_bytes = 3 };
+
+inline constexpr bool exact_filter(Operation operation) {
+  return operation == Operation::invert || operation == Operation::sobel;
+}
+
+// Each lane is independent, including hidden RGB. In Sobel the original
+// alpha and the complete unfiltered outer ring pass through verbatim.
+inline void exact_filter_pixels(Operation operation, const std::uint32_t *source,
+                                std::uint32_t *target, unsigned width, unsigned height) {
+  const auto count = std::size_t(width) * height;
+  if (operation == Operation::invert) {
+    std::transform(source, source + count, target, [](auto pixel) { return pixel ^ 0x00ffffffu; });
+    return;
+  }
+  std::copy_n(source, count, target);
+  for (unsigned y = 1; y + 1 < height; ++y) {
+    for (unsigned x = 1; x + 1 < width; ++x) {
+      const auto at = std::size_t(y) * width + x;
+      auto word = source[at] & 0xff000000u;
+      for (unsigned shift : {0u, 8u, 16u}) {
+        const auto channel = [shift](std::uint32_t pixel) { return int(pixel >> shift & 255); };
+        const auto *top = source + at - width, *center = source + at, *bottom = source + at + width;
+        const int tl = channel(top[-1]), tr = channel(top[1]);
+        const int bl = channel(bottom[-1]), br = channel(bottom[1]);
+        const int gx = tr + 2 * channel(center[1]) + br - tl - 2 * channel(center[-1]) - bl;
+        const int gy = tl + 2 * channel(top[0]) + tr - bl - 2 * channel(bottom[0]) - br;
+        word |= std::uint32_t(std::min(255, std::abs(gx) + std::abs(gy))) << shift;
+      }
+      target[at] = word;
+    }
+  }
+}
 
 struct PixelStorage {
   std::size_t size, first_row;

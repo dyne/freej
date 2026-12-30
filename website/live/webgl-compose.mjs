@@ -218,17 +218,37 @@ precision highp int;
 uniform highp usampler2D sourceTexture;
 uniform int weights[9];
 uniform int bias;
+uniform int mode;
 layout(location=0) out highp uvec4 pixel;
+ivec3 sampleRgb(ivec2 position) {
+  return ivec3(texelFetch(sourceTexture, position, 0).rgb);
+}
 void main() {
   ivec2 at = ivec2(gl_FragCoord.xy);
   ivec2 last = textureSize(sourceTexture, 0) - 1;
+  uvec4 source = texelFetch(sourceTexture, at, 0);
+  if (mode == 1) {
+    pixel = uvec4(255u - source.rgb, source.a);
+    return;
+  }
+  if (mode == 2) {
+    pixel = source;
+    if (all(greaterThan(at, ivec2(0))) && all(lessThan(at, last))) {
+      ivec3 tl = sampleRgb(at + ivec2(-1, -1)), tr = sampleRgb(at + ivec2(1, -1));
+      ivec3 bl = sampleRgb(at + ivec2(-1, 1)), br = sampleRgb(at + ivec2(1, 1));
+      ivec3 gx = tr + br - tl - bl + 2 * (sampleRgb(at + ivec2(1, 0)) - sampleRgb(at + ivec2(-1, 0)));
+      ivec3 gy = tl + tr - bl - br + 2 * (sampleRgb(at + ivec2(0, -1)) - sampleRgb(at + ivec2(0, 1)));
+      pixel.rgb = uvec3(min(ivec3(255), abs(gx) + abs(gy)));
+    }
+    return;
+  }
   ivec3 sum = ivec3(bias);
   for (int i = 0; i < 9; ++i) {
     ivec2 sampleAt = clamp(at + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), last);
     sum += ivec3(texelFetch(sourceTexture, sampleAt, 0).rgb) * weights[i];
   }
   uvec3 rgb = uvec3(min(ivec3(255), (max(sum, ivec3(0)) + 128) / 256));
-  pixel = uvec4(rgb, texelFetch(sourceTexture, at, 0).a);
+  pixel = uvec4(rgb, source.a);
 }`
 
 const glowFragment = `#version 300 es
@@ -293,7 +313,7 @@ void main() {
 
 function inputs(node) {
   if (node.kind === 'source' || node.kind === 'generate') return []
-  if (['color', 'gaussian', 'convolution', 'glow', 'svg-placement'].includes(node.kind))
+  if (['color', 'gaussian', 'convolution', 'glow', 'svg-placement', 'audited-filter'].includes(node.kind))
     return [node.source]
   if (node.kind === 'transition')
     return node.matte ? [node.first, node.second, node.matte] : [node.first, node.second]
@@ -334,7 +354,7 @@ export function planComposition(graph, { fuseColor = true } = {}) {
       effectPasses += spatialPasses
     } else {
       if (node.kind !== 'source') passes++
-      if (['color', 'transition', 'convolution', 'svg-placement'].includes(node.kind)) effectPasses++
+      if (['color', 'transition', 'convolution', 'svg-placement', 'audited-filter'].includes(node.kind)) effectPasses++
     }
     if (node.kind === 'generate') generationPasses++
     for (const input of inputs) if (--remaining[input] === 0) --live
@@ -354,7 +374,7 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
   let transitionProgram, transitionControls
   let generateProgram, generateControls
   let gaussianProgram, gaussianDirection, gaussianRadius, gaussianWeights
-  let convolutionProgram, convolutionWeights, convolutionBias
+  let convolutionProgram, convolutionWeights, convolutionBias, convolutionMode
   let glowProgram, glowControls, glowTint
   let svgProgram, svgDestination, svgCrop, svgControls
 
@@ -662,7 +682,7 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
   }
 
   function setConvolution(node, source, target) {
-    requireWebgl(source && target !== source, 'webgl2-bindings', 'The convolution needs distinct textures.')
+    requireWebgl(source && target !== source, 'webgl2-bindings', 'The spatial effect needs distinct textures.')
     if (!convolutionProgram) {
       const prepared = createWebglProgram(gl, convolutionFragment, 'convolution')
       try {
@@ -670,6 +690,7 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
         gl.uniform1i(requireUniform(gl, prepared, 'sourceTexture'), 0)
         convolutionWeights = requireUniform(gl, prepared, 'weights[0]')
         convolutionBias = requireUniform(gl, prepared, 'bias')
+        convolutionMode = requireUniform(gl, prepared, 'mode')
         convolutionProgram = prepared
       } catch (error) {
         gl.deleteProgram(prepared)
@@ -677,9 +698,14 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
       }
     }
     gl.useProgram(convolutionProgram)
+    bindInput(gl.TEXTURE1, null)
     bindInput(gl.TEXTURE0, source)
-    gl.uniform1iv(convolutionWeights, node.weights)
-    gl.uniform1i(convolutionBias, node.bias)
+    if (node.kind === 'audited-filter') gl.uniform1i(convolutionMode, node.mode + 1)
+    else {
+      gl.uniform1i(convolutionMode, 0)
+      gl.uniform1iv(convolutionWeights, node.weights)
+      gl.uniform1i(convolutionBias, node.bias)
+    }
   }
 
   function render(graph, sourcePixels, counts, { steps, uses, peak } = planComposition(graph)) {
@@ -766,14 +792,15 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
           else if (node.kind === 'transition')
             setTransition(node, textures[node.first], textures[node.second], textures[node.matte])
           else if (node.kind === 'generate') setGenerator(node)
-          else if (node.kind === 'convolution') setConvolution(node, textures[node.source], target)
+          else if (node.kind === 'convolution' || node.kind === 'audited-filter')
+            setConvolution(node, textures[node.source], target)
           else if (node.kind === 'svg-placement') setSvgPlacement(node, textures[node.source])
           else setComposition(node, textures[node.background], textures[node.foreground])
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
           if (node.kind === 'color') counts.color_passes++
           else if (node.kind === 'transition') counts.transition_passes++
           else if (node.kind === 'generate') counts.generation_passes++
-          else if (node.kind === 'convolution') counts.spatial_passes++
+          else if (node.kind === 'convolution' || node.kind === 'audited-filter') counts.spatial_passes++
           else if (node.kind === 'svg-placement') counts.svg_placement_passes++
           else counts.composition_passes++
           counts.draw_passes++

@@ -207,7 +207,22 @@ unsigned picture_freeze(JSContext *cx,JS::HandleValue value,freej_engine::Pictur
     frozen.frame=frame;frozen.layout=frame->layout;frozen.id="source";
   }
   frozen.layout.stride_bytes=std::size_t(frozen.layout.width)*4;frozen.layout.format=freej_engine::FrameFormat::rgba32;
-  if(frozen.kind==freej_engine::PictureGraphNode::native) {
+  std::string native_id;
+  if(frozen.kind==freej_engine::PictureGraphNode::native)native_id=frozen.id;
+#if FREEJ_NATIVE_GPU_EFFECTS
+  std::int64_t tick=0;
+  if(frozen.kind==freej_engine::PictureGraphNode::plugin &&
+     node->arity==1 && node->effect.parameters.empty() &&
+     freej_ops::spatial_nanoseconds(graph.seconds,tick)) {
+    const auto *selected=static_cast<const Freior *>(node->effect.prototype.get());
+    switch(selected->audited_still_effect()) {
+      case Freior::StillEffect::invert0r: native_id="native:invert";break;
+      case Freior::StillEffect::sobel: native_id="native:sobel";break;
+      case Freior::StillEffect::none: break;
+    }
+  }
+#endif
+  if(!native_id.empty()) {
     std::vector<freej_engine::FrameLease> inputs;
     for(auto input:frozen.inputs) {
       const auto &layout=graph.nodes.at(input).layout;const auto size=std::make_pair(layout.width,layout.height);
@@ -217,7 +232,8 @@ unsigned picture_freeze(JSContext *cx,JS::HandleValue value,freej_engine::Pictur
       }
       inputs.push_back(shape);
     }
-    frozen.plan=freej_picture::plan(frozen.id,frozen.parameters,inputs,graph.seconds);
+    frozen.plan=freej_picture::plan(native_id,frozen.kind==freej_engine::PictureGraphNode::native
+        ? frozen.parameters : freej_edit::Json(freej_edit::Json::Object{}),inputs,graph.seconds);
   }
   unsigned index=graph.nodes.size();indices.emplace(key,index);graph.nodes.push_back(std::move(frozen));owners.push_back(node);return index;
 }
@@ -230,13 +246,20 @@ freej_engine::PictureGraph picture_graph(JSContext *cx,JS::HandleValue value,dou
     const auto &frozen=graph.nodes[i];auto *node=owners[i];
     if(frozen.kind!=freej_engine::PictureGraphNode::plugin)continue;
     auto placement=node->placement;
-    graph.placements[i]=[placement,effect=node->effect,seconds,layout=frozen.layout](const std::vector<freej_engine::FrameLease> &inputs) {
+    auto prepare=[placement,effect=node->effect,layout=frozen.layout] {
       if(!placement->instance || placement->width!=layout.width || placement->height!=layout.height) {
         placement->instance=freej_edit::effect_instance(effect,layout.width,layout.height);
         if(!placement->instance)throw std::runtime_error("plugin construction failed");
         placement->width=layout.width;placement->height=layout.height;
       }
       freej_edit::effect_parameters(effect,*placement->instance,{});
+    };
+    if(std::holds_alternative<freej_gpu::SpatialPlan>(frozen.plan)) {
+      if(graph.prepare_audited.empty())graph.prepare_audited.resize(graph.nodes.size());
+      graph.prepare_audited[i]=prepare;
+    }
+    graph.placements[i]=[placement,prepare=std::move(prepare),seconds,layout=frozen.layout](const std::vector<freej_engine::FrameLease> &inputs) {
+      prepare();
       std::vector<Frei0rFrame> frames;for(const auto &frame:inputs)frames.push_back({frame->pixels.data(),frame->layout.width,frame->layout.height});
       auto *pixels=placement->instance->process_frames_at(seconds,frames.data(),frames.size());
       if(!pixels)throw std::runtime_error("picture plugin dispatch failed");

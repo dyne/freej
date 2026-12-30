@@ -587,7 +587,7 @@ try {
         assert.equal(frame.gl.integerTargets, true)
         assert.equal(frame.gl.graphFrames, index + 1)
         assert.equal(frame.gl.materializations, 0)
-        assert.deepEqual(frame.gl.graph, { version: 10, nodes: index === 0 ? 1 : 2 })
+        assert.deepEqual(frame.gl.graph, { version: 11, nodes: index === 0 ? 1 : 2 })
         expectTraffic(gpu.stats.frames[index].counts, {
           scene_calls: 1, plugin_updates: Number(index === 2), upload_calls: 1, upload_bytes: bytes, draw_passes: index === 1 ? 2 : 1,
           composition_passes: Number(index === 1), texture_bytes: index <= 1 ? bytes : 0,
@@ -609,8 +609,8 @@ try {
     }
     console.log('PASS browser worker integer frame graph, no CPU materialization, exact display pixels at 8 and 1024')
     const fixtures = [
-      [evidence.demos.original, [3, 4, 4], 1, [2, 1, 1], [3, 4, 4], [1, 2, 2]],
-      [evidence.demos.chain, [4, 5, 5], 2, [2, 1, 1], [4, 5, 5], [1, 2, 2]],
+      [evidence.demos.original, [3, 4, 4], 1, [2, 1, 1], [3, 4, 4], [1, 1, 1]],
+      [evidence.demos.chain, [4, 5, 5], 2, [2, 1, 1], [4, 5, 5], [1, 1, 1]],
       [evidence.mixed, [6, 6, 6], 3, [3, 1, 1], [6, 6, 6], [1, 1, 1]],
       [evidence.linear, [8, 8, 8], 5, [3, 0, 0], [5, 5, 5], [1, 1, 1]]
     ]
@@ -623,12 +623,14 @@ try {
       for (const [index, frame] of fixture.frames.entries()) {
         assert.deepEqual(frame.difference, null)
         assert.deepEqual(frame.opaqueDifference, null)
-        assert.deepEqual(frame.gl.graph, { version: 10, nodes: expectedNodes[index] })
+        assert.deepEqual(frame.gl.graph, { version: 11, nodes: expectedNodes[index] })
         assert.equal(frame.gl.graphFrames, index + 1)
         assert.equal(frame.gl.materializations, 0)
         assert.equal(frame.gl.readbacks, 0)
         assert.equal(frame.gl.feedback, 0)
-        assert.equal(frame.gl.compositionDraws, passes * (index + 1))
+        const auditedDemo = fixture === evidence.demos.original || fixture === evidence.demos.chain
+        const spatial = Number(auditedDemo && index > 0)
+        assert.equal(frame.gl.compositionDraws, passes * (index + 1) + (auditedDemo ? index : 0))
         const uploads = uploadsByFrame[index]
         totalUploads += uploads
         assert.equal(frame.gl.uploads, totalUploads)
@@ -636,13 +638,13 @@ try {
         expectTraffic(fixture.gpu.stats.frames[index].counts, {
           scene_calls: 1, plugin_updates: pluginUpdates[index], upload_calls: uploads, upload_bytes: uploads * bytes,
           svg_rasters: Number(fixture === evidence.mixed), svg_unpacks: Number(fixture === evidence.mixed),
-          composition_passes: passes, draw_passes: passes + 1,
+          composition_passes: passes, spatial_passes: spatial, draw_passes: passes + spatial + 1,
           texture_bytes: (slots[index] - (slots[index - 1] ?? 0)) * bytes, texture_peak_bytes: slots[index] * bytes,
           worker_transfer_calls: 1, present_calls: 1, present_bytes: bytes
         })
       }
     }
-    console.log('PASS packaged demo, CPU-filtered two-upload chain, and a mixed SVG/vector/filter branch'
+    console.log('PASS packaged demo with audited invert0r and a mixed SVG/vector/filter branch'
       + ' match CPU display with no intermediate or final downloads')
     console.log('PASS worker executes four explicit LINEAR operations followed by frame.over with exact CPU display')
     const { pixel, gl: fallbackGL, counts } = evidence.fallback
@@ -1393,6 +1395,77 @@ try {
 
   const colorRequests = requests.length
   const colorRenderer = webglRequired ? 'webgl2' : 'cpu'
+  if (!viewport && webglRequired) {
+    const example = await (await fetch(origin + assetPath('examples/audited-filters.js'))).text()
+    const exampleControls = [
+      { clock: 0 }, { clock: 0 }, { clock: 1 }, { clock: 1.25 }, { clock: 2, native: true }
+    ]
+    const source = example.replace('function scene(', 'function example(') + `
+      let evaluations = 0;
+      function scene(frame) {
+        const event = frame.pointerEvents[0];
+        if (++evaluations !== event.frameId) throw Error("audited filter replayed the scene");
+        if (event.clock !== undefined && !event.native) return example(frame, event.clock);
+        const base = event.hidden ? frame.source(0x00102030) : frame.vector(g => {
+          g.clear(0x314261ff);
+          g.color(0xfa10257f); g.fillRect(frame.width - 1, 0, 1, 1);
+          g.color(0x5f0177ff); g.fillRect(0, frame.height - 2, 1, 1);
+        });
+        const patch = frame.solid(0x04060840);
+        const input = event.clip ? frame.blend("add", patch, base, 255, [-1, 2, 6, 8]) : base;
+        const filter = event.sobel ? "sobel" : "invert0r";
+        const output = event.native ? frame[event.sobel ? "sobel" : "invert"](input) : frame.filter(input, filter);
+        if (!event.mixed) return output;
+        const temporal = frame.filter(input, "delay0r", { p1: 0.25 });
+        return frame.over(output, temporal, 0);
+      }
+    `
+    const fixtures = [...exampleControls, { sobel: true, hidden: true }, { hidden: true }, {},
+      { sobel: true }, { sobel: true }, { sobel: true, clip: true, mixed: true },
+      { native: true, sobel: true, hidden: true }, { native: true, hidden: true }]
+    const displayFixture = fixtures[10]
+    const extents = [[8, 24], [24, 8]]
+    const run = renderer => evaluate(`(${exerciseWorkerSpatial})(${JSON.stringify(assetPath('player.mjs'))},
+      (${installRecoveryWorker}), ${JSON.stringify(renderer)}, ${JSON.stringify(source)},
+      ${JSON.stringify(fixtures)}, ${JSON.stringify({ extents, displayFixture })})`)
+    const cpu = await run('cpu')
+    const gpu = await run('webgl2')
+    for (const [extent, { captures, display, held, drained, restored }] of gpu.entries()) {
+      for (const [i, capture] of captures.entries()) {
+        const fixture = fixtures[i]
+        assert.equal(capture.rgba, cpu[extent].captures[i].rgba, 'real frei0r byte oracle at case ' + i)
+        assert.equal(capture.counts.scene_calls, 1)
+        assert.equal(capture.counts.plugin_updates, Number(Boolean(fixture.mixed)))
+        assert.equal(capture.counts.spatial_passes, 1)
+        assert.equal(capture.counts.download_calls, 1)
+        assert.equal(capture.counts.wasm_output_copy_calls, 0)
+        assert.equal(capture.actual.frameDraws, capture.counts.draw_passes)
+      }
+      assert.equal(captures[1].actual.frameUploads, 0)
+      assert.equal(captures[9].actual.frameUploads, 0)
+      assert.notEqual(captures[7].rgba, captures[8].rgba, 'Sobel must differ from inversion on border impulses')
+      assert.equal(captures[11].rgba, cpu[extent].captures[5].rgba, 'explicit Sobel matches the actual plugin')
+      assert.equal(captures[12].rgba, cpu[extent].captures[6].rgba, 'explicit inversion matches the actual plugin')
+      assert.equal(display.counts.download_calls, 0)
+      assert.equal(display.counts.spatial_passes, 1)
+      if (held) {
+        assert.equal(held.recovery?.code, 'webgl2-timeout')
+        assert.equal(drained.recovery?.code, 'webgl2-draining')
+        assert.ok(held.actual.frameDraws > 1)
+        assert.equal(drained.actual.frameDraws, 0)
+        assert.equal(restored.recovery, undefined)
+        for (const [i, frame] of [held, drained, restored].entries()) {
+          assert.equal(frame.rgba, cpu[extent].captures[10].rgba)
+          assert.equal(frame.counts.scene_calls, 1)
+          assert.equal(frame.counts.plugin_updates, 1)
+          assert.equal(frame.actual.evaluations, display.actual.evaluations + i + 1)
+        }
+      }
+    }
+    if (screenshots) await writeFile(join(screenshots, 'audited-effects-receipts.json'),
+      JSON.stringify({ fixtures, cpu, gpu }, null, 2) + '\n')
+    console.log('PASS audited WebGL invert0r and Sobel: actual worker draws, real plugin bytes and once-only recovery')
+  }
   if (!viewport) {
     const fixtures = gaussianFixtures()
     const gaussians = await evaluate(`(${exerciseWorkerSpatial})(${JSON.stringify(assetPath('player.mjs'))},
@@ -1561,7 +1634,7 @@ try {
           key: [.76, .66, .23], threshold: .06
         }), 3);
         if (name === 'no-key') return grade(first, 3);
-        if (name === 'plugin') return grade(frame.filter(first, 'invert0r'), 3);
+        if (name === 'plugin') return grade(frame.filter(first, 'brightness', { p1: 0.75 }), 3);
         if (name === 'fork') return frame.over(grade(first, 2), grade(first, 3));
         return frame.over(first, first);
       }`

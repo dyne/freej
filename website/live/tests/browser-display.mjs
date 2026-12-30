@@ -282,7 +282,7 @@ export async function exerciseWorkerDisplay(url, demoURL) {
           g.color(0xff00217f); g.fillRect(0, 0, 4, 4);
           g.color(0x5782ff8f); g.fillRect(4, 4, 4, 4);
         });
-        const filtered = frame.filter(ink, "invert0r");
+        const filtered = frame.filter(ink, "brightness", { p1: 0.75 });
         const shared = frame.over(art, filtered, 0.72);
         const branch = frame.over(shared, ink, 0.5);
         return frame.over(branch, shared, 0.31);

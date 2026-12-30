@@ -122,9 +122,10 @@ window.addEventListener("pagehide", () => player.stop(), {once: true});
 
 WebGL 2 uses a private canvas in the worker and presents to the caller's
 existing 2D context, or opens one after selection. Each tick evaluates the
-scene once and runs frei0r calls in script order. The worker validates a
-frame-local graph, uploads each referenced CPU source once, and runs
-`frame.over`, `frame.blend` and `frame.color` in straight-alpha integer textures.
+scene once and preserves script order for effect setup, control validation
+and CPU plug-in updates. The worker validates a frame-local graph, uploads
+referenced CPU pixels as needed, and runs `frame.over`, `frame.blend`,
+`frame.color` and eligible spatial operations in straight-alpha integer textures.
 Each color operation rounds to bytes before the next operation samples it.
 The final texture goes directly to a separate display pass. If the scene
 exceeds the worker's 32 MiB logical texture budget, WASI materializes the
@@ -266,12 +267,39 @@ that frame. The first playback frame has time 0. A layer covers
 | `frame.generator(id, controls = {})` | A GeneratorLayer rendered by the named frei0r generator. |
 | `frame.source(seed = 0xff000000)` | A procedural layer with native checker and coordinate pattern. |
 | `frame.solid(rgba)` | A constant layer from an unsigned integer in straight `0xRRGGBBAA` order. |
-| `frame.filter(layer, id, controls = {})` | A new layer with one frei0r filter applied to the input. Leave the call out to remove that pass. |
+| `frame.filter(layer, id, controls = {})` | A new layer with one frei0r filter applied to the input. Verified invert0r and Sobel providers can use a WebGL pass. |
+| `frame.invert(layer)` | A new layer with each straight RGB byte replaced by `255 - channel`. Alpha is copied. |
+| `frame.sobel(layer)` | A new layer with a per-channel 3×3 Sobel gradient. The first and last rows and columns are copied, and alpha is preserved. |
 | `frame.mix(id, layers, controls = {})` | A new layer produced by a two- or three-input frei0r mixer. The input array supplies the plug-in's input order. |
 | `frame.over(background, foreground, opacity = 1)` | A new layer with source-over alpha compositing. Opacity is in `[0, 1]`. |
 | `frame.blend(mode, source, destination, opacity = 255, clip)` | A new layer using one of the explicit LINEAR byte operations below. Opacity is an integer in `[0, 255]`. |
 | `frame.color(mode, layer, controls = {})` | A new layer using one of the native straight-RGBA8 color operations below. |
 | `frame.transition(mode, first, second, controls = {})` | A new layer transitioning from the first input to the second on the supplied scene timeline. |
+
+`frame.invert` and `frame.sobel` use the portable operations directly. Both
+process RGB under zero alpha. Sobel clamps the sum of the absolute horizontal
+and vertical gradients to 255 in each RGB channel. The methods have no
+controls and work in CPU playback and Node as well as WebGL 2.
+
+Existing calls to `frame.filter` with `invert0r` or `sobel` can use the same
+operations when the WebGL 2 worker records a frame. The runtime verifies the
+linked bundle and source digests, the canonical descriptors and the provider
+versions, RGBA layout and zero controls. Other providers, copied or replaced
+descriptors and unaudited bundles use their original CPU callbacks. Ordinary
+CPU playback also calls the original frei0r implementations. A downstream CPU
+consumer can materialize the recorded operation. Recovery uses the same scene
+evaluation and retains any CPU plug-in outputs already produced that tick.
+Host embeddings can set `substituteAuditedEffects: false` on
+`createSceneRuntime` to keep the original catalog callbacks when recording
+a frame graph.
+
+An eligible, reachable filter uses one `spatial_passes` draw when the worker
+submits it to WebGL 2. `plugin_updates` counts actual frei0r update calls.
+The retained canvas display pass is counted separately from the filter draw.
+The packaged scene `examples/audited-filters.js` alternates between the two
+catalog providers. Load it in `createFreejPlayer` with `renderer: "webgl2"`
+to exercise both passes, or use the default CPU renderer to replay the same
+scene through the original providers.
 
 The checker interprets the uint32 seed bytes from low to high as the red X
 offset, green Y offset, blue checker parity offset and straight alpha. The

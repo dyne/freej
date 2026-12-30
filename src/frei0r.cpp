@@ -57,7 +57,7 @@
 #ifdef FREEJ_FREI0R_BUNDLED
 #include <frei0r/bundle.h>
 #include <frei0r-inventory.h>
-#include "engine/still_effect_audit.h"
+#include "engine/frei0r_effect_audit.h"
 #endif
 #include <layer.h>
 #include <jutils.h>
@@ -306,15 +306,12 @@ void Freior::forget_still(const FilterInstance *instance) {
 
 Freior::StillEffect Freior::audited_still_effect() const {
 #ifdef FREEJ_FREI0R_BUNDLED
-  if (!module || !freej_engine::audited_still_archive(FREEJ_INVENTORY_ARCHIVE_SHA256) ||
-      module->info.plugin_type != F0R_PLUGIN_TYPE_FILTER || module->info.num_params != 0 ||
-      module->info.color_model != F0R_COLOR_MODEL_RGBA8888)
-    return StillEffect::none;
-  // Neither display names nor descriptor IDs supplied by an embedding prove
-  // provenance. Directory/DLL module identities are library handles, and a
-  // copied bundle descriptor has a different address from the linked registry.
-  if (module->identity == f0r_bundle_plugin_by_id("sobel")) return StillEffect::sobel;
-  if (module->identity == f0r_bundle_plugin_by_id("invert0r")) return StillEffect::invert0r;
+  if (module) {
+    const auto audit = freej_engine::audit_effect(freej_engine::Frei0rBundle::native,
+        FREEJ_INVENTORY_ARCHIVE_SHA256, module->identity, module->info);
+    if (audit.filter == freej_engine::AuditedFilter::sobel) return StillEffect::sobel;
+    if (audit.filter == freej_engine::AuditedFilter::invert0r) return StillEffect::invert0r;
+  }
 #endif
   return StillEffect::none;
 }

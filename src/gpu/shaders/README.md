@@ -77,6 +77,13 @@ are needed by an installed executable.
 | fusion.frag | RGBA output at 0 | set 2 binding 0 source sampler2D; set 3 binding 0 Fusion | 1 sampler, 1 uniform buffer |
 | editor.frag | RGBA output at 0 | set 2 bindings 0 source, 1 previous and 2 coordinate-map sampler2D; set 3 binding 0 Editor | 3 samplers, 1 uniform buffer |
 
+The spatial fragment's modes 5 and 6 implement the exact invert and Sobel
+operations. Invert XORs the RGB bytes with 255. Sobel copies the border and
+computes the saturated sum of absolute horizontal and vertical gradients
+independently in each RGB byte. Both preserve alpha and use straight RGB
+including under zero alpha. They use the existing 64-byte Blur block and
+one draw per operation.
+
 SVG raster placement uses the existing 80-byte Placement block. Mode 3 reads
 destination width and height from the first two inverse fields, and source
 extent from the last two base fields. Its flags encode clockwise quarter turns

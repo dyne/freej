@@ -28,6 +28,8 @@ PictureGraph {
   std::vector<PictureGraphNode> nodes;
   // Mutable native placements have separate ownership from immutable descriptors.
   std::vector<PicturePlugin> placements;
+  // Audited placements keep their setup and reset path before a shader draw.
+  std::vector<std::function<void()>> prepare_audited;
   double seconds=0;
   bool render=false;
   std::shared_ptr<PictureOwner> owner;

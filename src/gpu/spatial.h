@@ -15,6 +15,7 @@ struct SpatialInput {
   std::string plugin;
   std::optional<freej_ops::Convolution> convolution;
   std::optional<freej_ops::Glow> glow;
+  freej_ops::Operation filter{};
   bool generates() const { return source != freej_ops::Operation{}; }
 };
 struct SpatialPlan {

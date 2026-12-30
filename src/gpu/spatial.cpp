@@ -6,6 +6,9 @@ SpatialPlan plan_spatial(const SpatialInput &input) {
   SpatialPlan plan;auto reject=[&](const char *why){plan.reason=why;return plan;};
   if(!input.plugin.empty())return reject("unsupported-effect-plugin");
   if(input.radius>=freej_ops::gaussian_weights.size())return reject("spatial-radius");
+  if(input.filter!=freej_ops::Operation{} && (!freej_ops::exact_filter(input.filter) ||
+     input.radius || input.generates() || input.convolution || input.glow))
+    return reject("spatial-filter");
   if(input.convolution && (input.radius || input.generates() || !freej_ops::valid_convolution(*input.convolution)))
     return reject("spatial-convolution");
   if(input.glow && (input.radius || input.convolution || input.generates() || !freej_ops::valid_glow(*input.glow)))
@@ -45,6 +48,10 @@ std::vector<std::uint32_t> spatial_scalar(const SpatialPlan &plan) {
     pixels.resize(std::size_t(plan.width)*plan.height);
     for(unsigned y=0;y<plan.height;++y)for(unsigned x=0;x<plan.width;++x)
       pixels[std::size_t(y)*plan.width+x]=generator.pixel(x,y);
+  } else if(plan.input.filter!=freej_ops::Operation{}) {
+    pixels.resize(plan.input.frame->pixels.size());
+    freej_ops::exact_filter_pixels(plan.input.filter,plan.input.frame->pixels.data(),pixels.data(),plan.width,plan.height);
+    return pixels;
   } else if(plan.input.convolution) {
     pixels.resize(plan.input.frame->pixels.size());
     freej_ops::convolve(plan.input.frame->pixels.data(), pixels.data(), plan.width, plan.height, *plan.input.convolution);
