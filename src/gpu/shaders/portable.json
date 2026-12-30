@@ -342,7 +342,7 @@
           "source": "blur.frag",
           "stage": "fragment",
           "entrypoint": "main",
-          "samplers": 1,
+          "samplers": 2,
           "uniform_buffers": 1,
           "layout": {
             "uniform_bytes": 64,
@@ -350,13 +350,14 @@
             "uniform_set": 3,
             "sampler_set": 2,
             "sampler_bindings": [
-              0
+              0,
+              1
             ],
             "storage_buffers": 0,
             "storage_textures": 0,
             "vertex_inputs": []
           },
-          "input_sha256": "8b487714f7bd2ed9f3fe4d2b77a24de690b3467e26af0716f0be7e0ce1d1b6fd",
+          "input_sha256": "3b04e9444be0f3bbdfa61bfc073f66cfedb3836a44b49bf5899f63839f74158f",
           "bindings": {
             "uniforms": [
               {
@@ -368,11 +369,15 @@
               {
                 "set": 2,
                 "binding": 0
+              },
+              {
+                "set": 2,
+                "binding": 1
               }
             ]
           },
           "artifact": "blur.frag.spv",
-          "sha256": "8b487714f7bd2ed9f3fe4d2b77a24de690b3467e26af0716f0be7e0ce1d1b6fd"
+          "sha256": "3b04e9444be0f3bbdfa61bfc073f66cfedb3836a44b49bf5899f63839f74158f"
         },
         {
           "source": "fusion.frag",
@@ -842,7 +847,7 @@
           "source": "blur.frag",
           "stage": "fragment",
           "entrypoint": "main",
-          "samplers": 1,
+          "samplers": 2,
           "uniform_buffers": 1,
           "layout": {
             "uniform_bytes": 64,
@@ -850,13 +855,14 @@
             "uniform_set": 3,
             "sampler_set": 2,
             "sampler_bindings": [
-              0
+              0,
+              1
             ],
             "storage_buffers": 0,
             "storage_textures": 0,
             "vertex_inputs": []
           },
-          "input_sha256": "8b487714f7bd2ed9f3fe4d2b77a24de690b3467e26af0716f0be7e0ce1d1b6fd",
+          "input_sha256": "3b04e9444be0f3bbdfa61bfc073f66cfedb3836a44b49bf5899f63839f74158f",
           "bindings": {
             "uniforms": [
               {
@@ -868,18 +874,26 @@
               {
                 "space": 2,
                 "register": "t0"
+              },
+              {
+                "space": 2,
+                "register": "t1"
               }
             ],
             "samplers": [
               {
                 "space": 2,
                 "register": "s0"
+              },
+              {
+                "space": 2,
+                "register": "s1"
               }
             ]
           },
           "artifact": "blur.frag.dxil",
-          "sha256": "1cd665987476a2c7f61965cb012965ae63d75b4630f0e761e23eef8a33923668",
-          "hlsl_sha256": "0822fd42185b4cde5978f1756d67ad24d9d9aa003c0726d86fe09f3d8bfb7465"
+          "sha256": "0f66e7e8be96877e51cfadd2edddf0658ead4941faa9bc493c6291aa7967cd8d",
+          "hlsl_sha256": "5616424e422cfcfdbec5d7789d03b8609290875bd4cb3e7d180bc199b072a51a"
         },
         {
           "source": "fusion.frag",
@@ -1287,7 +1301,7 @@
           "source": "blur.frag",
           "stage": "fragment",
           "entrypoint": "main0",
-          "samplers": 1,
+          "samplers": 2,
           "uniform_buffers": 1,
           "layout": {
             "uniform_bytes": 64,
@@ -1295,26 +1309,29 @@
             "uniform_set": 3,
             "sampler_set": 2,
             "sampler_bindings": [
-              0
+              0,
+              1
             ],
             "storage_buffers": 0,
             "storage_textures": 0,
             "vertex_inputs": []
           },
-          "input_sha256": "8b487714f7bd2ed9f3fe4d2b77a24de690b3467e26af0716f0be7e0ce1d1b6fd",
+          "input_sha256": "3b04e9444be0f3bbdfa61bfc073f66cfedb3836a44b49bf5899f63839f74158f",
           "bindings": {
             "buffers": [
               0
             ],
             "textures": [
-              0
+              0,
+              1
             ],
             "samplers": [
-              0
+              0,
+              1
             ]
           },
           "artifact": "blur.frag.msl",
-          "sha256": "ef1b23531cf79210eeaf8d28900d8023dde07429ed847fe7a526d59ad21c94ea"
+          "sha256": "428e52e9c6a91a9d6993426c44c408413add4d8c743836fa432b8d16b5354783"
         },
         {
           "source": "fusion.frag",

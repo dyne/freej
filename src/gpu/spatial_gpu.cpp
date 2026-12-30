@@ -39,21 +39,25 @@ public:
     }catch(...){clear();throw;}
   }
   ~SpatialRenderer(){clear();}
-  void draw(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *source,Mode mode,const void *uniform,unsigned size,SpatialStats &recorded) {
-    if(!target || (mode==blur && (!source || target==source)))throw std::runtime_error("spatial feedback");
+  void draw(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *source,Mode mode,const void *uniform,
+            unsigned size,SpatialStats &recorded,SDL_GPUTexture *auxiliary=nullptr) {
+    if(!target || (mode==blur && (!source || target==source || target==auxiliary)))throw std::runtime_error("spatial feedback");
     SDL_GPUColorTargetInfo color{};color.texture=target;color.load_op=SDL_GPU_LOADOP_DONT_CARE;color.store_op=SDL_GPU_STOREOP_STORE;
     auto *pass=SDL_BeginGPURenderPass(command,&color,1,nullptr);check(pass);
     SDL_BindGPUGraphicsPipeline(pass,pipeline[mode]);const float vertexUniform[]={2,-2,-1,1};
     SDL_PushGPUVertexUniformData(command,0,vertexUniform,sizeof(vertexUniform));
     SDL_PushGPUFragmentUniformData(command,0,uniform,size);
-    if(mode==blur){const SDL_GPUTextureSamplerBinding binding{source,sampler};SDL_BindGPUFragmentSamplers(pass,0,&binding,1);}
+    if(mode==blur) {
+      const SDL_GPUTextureSamplerBinding bindings[]={{source,sampler},{auxiliary?auxiliary:source,sampler}};
+      SDL_BindGPUFragmentSamplers(pass,0,bindings,2);
+    }
     SDL_DrawGPUPrimitives(pass,6,1,0,0);++recorded.draws;
     if(mode!=blur)++recorded.generations;
     SDL_EndGPURenderPass(pass);
   }
   void encode(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *scratch,const SpatialPlan &plan,const std::vector<SDL_GPUTexture*> &sources,SpatialStats &recorded) {
     const bool generated=plan.input.generates();
-    if(sources.size()!=(generated?0:1) || (plan.input.radius && (!scratch || target==scratch)))throw std::runtime_error("spatial bindings");
+    if(sources.size()!=(generated?0:1) || (plan.needs_scratch() && (!scratch || target==scratch)))throw std::runtime_error("spatial bindings");
     SDL_GPUTexture *source=generated?target:sources[0];
     if(plan.input.source==freej_ops::Operation::solid) {
       const auto rgba=plan.input.value;
@@ -66,6 +70,30 @@ public:
     }
     if(!plan.input.radius && generated)return;
     int uniform[16]={0,int(plan.input.radius),int(plan.width),int(plan.height)};
+    if(plan.input.glow && plan.input.glow->gain) {
+      if(!source || source==target || source==scratch)throw std::runtime_error("glow feedback");
+      const auto &glow=*plan.input.glow;
+      uniform[0]=3;uniform[4]=int(glow.threshold);uniform[5]=int(glow.spread);
+      draw(command,scratch,source,blur,uniform,sizeof(uniform),recorded);
+      if(glow.radius) {
+        uniform[0]=0;uniform[1]=int(glow.radius);
+        std::copy(plan.weights.begin(),plan.weights.end(),uniform+4);
+        draw(command,target,scratch,blur,uniform,sizeof(uniform),recorded);uniform[0]=1;
+        draw(command,scratch,target,blur,uniform,sizeof(uniform),recorded);
+      }
+      uniform[0]=4;uniform[4]=int(glow.gain);
+      uniform[5]=int(glow.color>>16);uniform[6]=int((glow.color>>8)&255);uniform[7]=int(glow.color&255);
+      draw(command,target,source,blur,uniform,sizeof(uniform),recorded,scratch);
+      return;
+    }
+    if(plan.input.convolution) {
+      uniform[0]=2;
+      const auto &kernel=*plan.input.convolution;
+      std::copy(kernel.weights.begin(),kernel.weights.end(),uniform+4);
+      uniform[13]=kernel.bias;
+      draw(command,target,source,blur,uniform,sizeof(uniform),recorded);
+      return;
+    }
     std::copy(plan.weights.begin(),plan.weights.end(),uniform+4);
     if(plan.input.radius) {
       draw(command,scratch,source,blur,uniform,sizeof(uniform),recorded);uniform[0]=1;
@@ -93,14 +121,14 @@ FrameAdmission render_spatial(DeviceOwner &owner,std::uint64_t output,const Spat
   owner.operate(epoch,[&](auto *device) {
     std::vector<FrozenDraw> sources;
     if(!input.generates()){FrozenDraw draw;draw.frame=input.frame;draw.image={input.frame->source_incarnation,epoch,input.frame->generation,input.frame->layout};sources.push_back(std::move(draw));}
-    auto &pool=owner.resources(epoch);result=pool.begin(output,plan.width,plan.height,download,sources,input.radius!=0);
+    auto &pool=owner.resources(epoch);result=pool.begin(output,plan.width,plan.height,download,sources,plan.needs_scratch());
     if(!result.token)return;
     try {
       if(!owner.spatial_renderer_) {owner.spatial_renderer_=std::make_shared<SpatialRenderer>(device);owner.spatial_stats_.pipeline_builds+=SpatialRenderer::fragment_assets.size();}
       auto renderer=owner.spatial_renderer_;
       SpatialStats recorded;
       const auto encode=[&](SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *scratch,const auto &textures){renderer->encode(command,target,scratch,plan,textures,recorded);};
-      const bool submitted=input.radius?pool.submit_composite(result.token,encode):pool.submit(result.token,[&](auto *command,auto *target,const auto &textures){encode(command,target,nullptr,textures);});
+      const bool submitted=plan.needs_scratch()?pool.submit_composite(result.token,encode):pool.submit(result.token,[&](auto *command,auto *target,const auto &textures){encode(command,target,nullptr,textures);});
       if(!submitted){pool.cancel(result.token);result={{},"spatial-submit"};}
       else {owner.spatial_stats_.draws+=recorded.draws;owner.spatial_stats_.generations+=recorded.generations;}
     }catch(...){pool.cancel(result.token);throw;}

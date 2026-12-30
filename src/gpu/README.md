@@ -197,6 +197,36 @@ Filter straight RGBA channels independently, including RGB under zero alpha.
 There is no premultiplication or transparent-black extension: edge alpha is
 clamped along with RGB. This policy can reveal hidden color, deliberately.
 
+`Picture.native("native:convolution3x3", [input], {preset: "sharpen"})`
+and the `edge` preset process an immutable input at the same extent in one
+pass. A custom kernel uses `{weights, bias}`. Weights are nine signed 16-bit
+Q8 integers in row-major order, from top left to bottom right. Bias is a
+signed 32-bit Q8 offset added once per RGB channel. The default is an
+identity kernel and zero bias.
+
+Each RGB output is `min(255, floor((max(0, bias + sum(sample × weight)) + 128) / 256))`.
+An out-of-bounds sample uses the nearest edge pixel. The center pixel supplies
+alpha, and hidden RGB follows the same calculation as opaque RGB. Admission
+checks `abs(bias) + 255 * sum(abs(weights)) + 128 <= INT32_MAX` before any
+GPU work. This bounds every product, partial sum and rounding offset, even
+when positive and negative taps cancel. The scalar uses wide arithmetic
+only for admission. Both shaders accumulate the accepted kernels as signed
+32-bit integers and convert to display format after clamping to bytes.
+
+`native:glow` uses four resident passes. Extract source alpha where
+`max(R,G,B) >= threshold`. Below the threshold the mask ramps from zero
+at `threshold - spread` to source alpha at the threshold. Extraction
+rounds to the nearest byte. The two Q14 Gaussian axes clamp to the nearest
+edge and quantize independently. Gain scales the resulting mask to a byte,
+which becomes the alpha of the requested RGB tint. The source composites
+over that tint in straight-alpha space. A zero halo alpha returns the source
+byte-for-byte. Radius zero skips both axes; gain zero is exact identity.
+
+The original source stays resident while the mask and axes alternate
+between the output and one scratch texture. The final pass reads the source
+and scratch and writes the output. The pool charges those allocations and
+any input upload before submission. The display path needs no readback.
+
 The procedural source accepts positive arbitrary canvas extents through 8192
 per axis and the same 64 MiB image bound; it accepts no CPU frame. A blur of an
 immutable frame instead obtains its dimensions from that frame, with generator

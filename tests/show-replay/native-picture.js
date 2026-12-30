@@ -47,6 +47,50 @@ evidence.operations = {};
     evidence.operations[id] = node.sample(.5); node.dispose();
 });
 insist(JSON.stringify(evidence.source) === JSON.stringify(a.sample(.5)), 'held clock');
+var identityKernel = Picture.native('native:convolution3x3',[a],{});
+insist(JSON.stringify(identityKernel.sample(.5)) === JSON.stringify(evidence.source), 'identity convolution');
+identityKernel.dispose();
+bad('convolution shape','nine',function(){Picture.native('native:convolution3x3',[a],{weights:[0,256,0]});});
+bad('convolution widening','16-bit',function(){Picture.native('native:convolution3x3',[a],{weights:[65536,0,0,0,0,0,0,0,0]});});
+bad('convolution accumulator','accumulator',function(){Picture.native('native:convolution3x3',[a],{bias:2147483647});});
+bad('convolution preset conflict','preset',function(){Picture.native('native:convolution3x3',[a],{preset:'edge',bias:0});});
+bad('unexpected convolution preset','preset',function(){Picture.native('native:convolution3x3',[a],{preset:'edge\0'});});
+var kernelSource = Picture.native('native:solid', [], {width:17, height:9, color:0x45123075});
+var kernelBias = 2147483264;
+var exactKernel = [0,0,0,0,1,0,0,0,0];
+var staticKernel = Picture.native('native:convolution3x3',[kernelSource],{weights:exactKernel,bias:kernelBias});
+var expectedKernel = staticKernel.sample(0);
+insist(expectedKernel.pixels.every(function(v){return v===0x75ffffff;}), 'valid accumulator boundary');
+var kernelCalls = [];
+var liveKernel = Picture.native('native:convolution3x3',[kernelSource],{
+    weights:function(time, clock) {
+        kernelCalls.push([time, clock]);
+        return time === 1 ? [0,0,0,0,2,0,0,0,0] : exactKernel;
+    }, bias:kernelBias
+});
+var sharedKernel = Picture.native('native:crossfade',[liveKernel,liveKernel],{progress:.5});
+insist(kernelCalls.length === 0, 'live convolution weights are deferred');
+insist(JSON.stringify(sharedKernel.sample(0)) === JSON.stringify(expectedKernel), 'live and static convolution pixels');
+bad('live convolution accumulator','accumulator',function(){sharedKernel.sample(1);});
+insist(JSON.stringify(sharedKernel.sample(2)) === JSON.stringify(expectedKernel), 'live convolution recovers');
+insist(JSON.stringify(kernelCalls) === JSON.stringify([[0,0],[1,1],[2,2]]), 'live convolution called once per shared tick');
+var keyedKernel = Picture.native('native:convolution3x3',[kernelSource],{weights:exactKernel,
+    bias:{value:kernelBias,interpolation:'hold',keys:[{at:{num:1,den:1},value:kernelBias+1}]}});
+insist(JSON.stringify(keyedKernel.sample(0)) === JSON.stringify(expectedKernel), 'saved convolution initial bound');
+bad('saved convolution accumulator','accumulator',function(){keyedKernel.sample(1);});
+bad('live convolution preset conflict','preset',function(){
+    Picture.native('native:convolution3x3',[kernelSource],{preset:'edge',weights:function(){throw Error('called at construction');}});
+});
+sharedKernel.dispose();liveKernel.dispose();keyedKernel.dispose();staticKernel.dispose();kernelSource.dispose();
+var hiddenGlow = Picture.native('native:solid', [], {width:17, height:9, color:0xff9aff00});
+var noHalo = Picture.native('native:glow',[hiddenGlow],{});
+insist(noHalo.sample(0).pixels.every(function(v){return v===0x00ff9aff;}), 'hidden RGB must not emit glow');
+var noGain = Picture.native('native:glow',[a],{gain:0});
+insist(JSON.stringify(noGain.sample(.5)) === JSON.stringify(evidence.source), 'zero gain preserves source bytes');
+bad('glow radius','radius',function(){Picture.native('native:glow',[a],{radius:9});});
+bad('glow tint','color',function(){Picture.native('native:glow',[a],{color:0x1000000});});
+bad('glow gain','gain',function(){Picture.native('native:glow',[a],{gain:-1});});
+noGain.dispose();noHalo.dispose();hiddenGlow.dispose();
 var calls = 0;
 var shared = Picture.native('native:brightness', [a], {amount:function(){ ++calls; gc(); return 0; }});
 var diamond = Picture.native('native:crossfade', [shared, shared], {progress:.5});

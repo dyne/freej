@@ -2,6 +2,7 @@
 #include "engine/frame_storage.h"
 #include "engine/portable_operations.h"
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 namespace freej_gpu {
@@ -12,6 +13,8 @@ struct SpatialInput {
   std::chrono::nanoseconds clock{}; // Explicit nonnegative timeline clock.
   std::uint32_t value=0;
   std::string plugin;
+  std::optional<freej_ops::Convolution> convolution;
+  std::optional<freej_ops::Glow> glow;
   bool generates() const { return source != freej_ops::Operation{}; }
 };
 struct SpatialPlan {
@@ -19,6 +22,11 @@ struct SpatialPlan {
   unsigned width=0,height=0,phase=0;
   std::array<int,9> weights{}; // Center then symmetric distances; Q14 sum=16384.
   const char *reason="invalid-spatial";
+  bool needs_scratch() const { return input.radius || (input.glow && input.glow->gain); }
+  unsigned passes() const {
+    if (input.glow && input.glow->gain) return input.glow->radius ? 4 : 2;
+    return input.radius ? 2 + unsigned(input.generates()) : 1;
+  }
   explicit operator bool() const;
 };
 SpatialPlan plan_spatial(const SpatialInput&);

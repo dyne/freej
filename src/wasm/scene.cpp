@@ -39,7 +39,8 @@ namespace {
 constexpr uint32_t max_nodes = 16;
 constexpr uint32_t max_source_bytes = 2 * 1024 * 1024;
 // Private little-endian bridge. See website/live/frame-graph.mjs for the reader.
-constexpr uint32_t graph_version = 5, graph_color = 8, graph_transition = 9, graph_checker = 10, graph_solid = 11;
+constexpr uint32_t graph_version = 8, graph_color = 8, graph_transition = 9, graph_checker = 10, graph_solid = 11,
+                   graph_gaussian = 12, graph_convolution = 13, graph_glow = 14;
 constexpr uint32_t graph_header_words = 5, graph_node_words = 9;
 const JSClass global_class = {"FreeJScene", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps};
 
@@ -62,7 +63,20 @@ struct Layer {
   std::optional<std::array<int, 8>> color;
   std::optional<Transition> transition;
   std::optional<freej_ops::Generator> generator;
+  std::optional<freej_ops::Convolution> convolution;
+  std::optional<freej_ops::Glow> glow;
+  unsigned radius = 0;
   bool materialized = false;
+
+  bool spatial() const { return radius || convolution || glow; }
+
+  uint32_t dependencies() const {
+    if (materialized || generator) return 0;
+    auto inputs = 1u << (foreground - 1);
+    if (!color && !spatial()) inputs |= 1u << (background - 1);
+    if (transition && transition->matte) inputs |= 1u << (transition->matte - 1);
+    return inputs;
+  }
 };
 
 bool list(JSContext *cx, JS::HandleValue value, JS::MutableHandleObject object, uint32_t &size) {
@@ -113,6 +127,7 @@ struct Scene {
   freej::SceneSvgAssets svg;
   std::array<Layer, max_nodes> layers;
   std::array<std::vector<uint32_t>, 3> filter_inputs;
+  std::vector<uint32_t> spatial_scratch;
   std::array<Effect, max_nodes> instances;
   std::vector<const f0r_plugin_descriptor_t *> initialized;
   std::vector<uint8_t> rgba;
@@ -182,6 +197,16 @@ struct Scene {
                                                            first[i], second[i], mask ? mask[i] : 0);
             }
         }
+      } else if (layer.radius) {
+        const auto &source = materialize(layer.foreground);
+        freej_ops::gaussian_axis(source.data(), spatial_scratch.data(), width, height, layer.radius, false);
+        freej_ops::gaussian_axis(spatial_scratch.data(), layer.pixels.data(), width, height, layer.radius, true);
+      } else if (layer.convolution) {
+        const auto &source = materialize(layer.foreground);
+        freej_ops::convolve(source.data(), layer.pixels.data(), width, height, *layer.convolution);
+      } else if (layer.glow) {
+        const auto &source = materialize(layer.foreground);
+        freej_ops::glow_pixels(source.data(), spatial_scratch.data(), layer.pixels.data(), width, height, *layer.glow);
       } else if (layer.color) {
         const auto &foreground = materialize(layer.foreground);
         std::transform(foreground.begin(), foreground.end(), layer.pixels.begin(),
@@ -208,18 +233,15 @@ struct Scene {
   }
 
   // Replay the reachable pure nodes one pixel at a time into the output
-  // allocated at scene creation. Sources (including plugin outputs) are
-  // already pinned in their frame slots. This uses only fixed WASI stack
-  // scratch even when every graph node is needed after a device failure.
+  // allocated at scene creation. Neighborhood passes use the storage reserved
+  // while recording, and the remaining pure nodes use fixed stack scratch.
   void pack_recorded() {
     uint32_t reachable = 1u << (rendered - 1);
     for (uint32_t id = rendered; id > 0; --id) {
+      if (!(reachable & (1u << (id - 1)))) continue;
       const auto &layer = layers[id - 1];
-      if ((reachable & (1u << (id - 1))) && !layer.materialized && !layer.generator) {
-        reachable |= 1u << (layer.foreground - 1);
-        if (!layer.color) reachable |= 1u << (layer.background - 1);
-        if (layer.transition && layer.transition->matte) reachable |= 1u << (layer.transition->matte - 1);
-      }
+      if (layer.spatial()) materialize(id);
+      else reachable |= layer.dependencies();
     }
 
     std::array<uint32_t, max_nodes> order;
@@ -296,6 +318,9 @@ struct Scene {
     layer.color.reset();
     layer.transition.reset();
     layer.generator.reset();
+    layer.convolution.reset();
+    layer.glow.reset();
+    layer.radius = 0;
     layer.materialized = true;
     layer.pixels.resize(size);
     return &layer.pixels;
@@ -313,6 +338,9 @@ struct Scene {
     layer.color.reset();
     layer.transition.reset();
     layer.generator.reset();
+    layer.convolution.reset();
+    layer.glow.reset();
+    layer.radius = 0;
     layer.materialized = false;
     if (!recording) materialize(nodes);
     return true;
@@ -326,6 +354,9 @@ struct Scene {
     layer.color = uniform;
     layer.transition.reset();
     layer.generator.reset();
+    layer.convolution.reset();
+    layer.glow.reset();
+    layer.radius = 0;
     layer.materialized = false;
     if (!recording) materialize(nodes);
     return true;
@@ -340,6 +371,9 @@ struct Scene {
     layer.color.reset();
     layer.transition = Transition{operation, progress, matte};
     layer.generator.reset();
+    layer.convolution.reset();
+    layer.glow.reset();
+    layer.radius = 0;
     layer.materialized = false;
     if (!recording) materialize(nodes);
     return true;
@@ -351,7 +385,41 @@ struct Scene {
     layer.color.reset();
     layer.transition.reset();
     layer.generator = generator;
+    layer.convolution.reset();
+    layer.glow.reset();
+    layer.radius = 0;
     layer.materialized = false;
+    return true;
+  }
+
+  bool spatial(uint32_t source, unsigned radius, std::optional<freej_ops::Convolution> convolution = {},
+               std::optional<freej_ops::Glow> glow = {}) {
+    if (nodes == max_nodes) return false;
+    auto &layer = layers[nodes++];
+    layer.background = 0;
+    layer.foreground = source;
+    layer.color.reset();
+    layer.transition.reset();
+    layer.generator.reset();
+    layer.convolution = convolution;
+    layer.glow = glow;
+    layer.radius = radius;
+    layer.materialized = false;
+    // Reserve all storage needed to materialize this neighborhood and its
+    // inputs on the same evaluation if the GPU cannot publish the result.
+    if (radius || glow) spatial_scratch.resize(size);
+    layer.pixels.reserve(size);
+    if (!recording) {
+      materialize(nodes);
+    } else {
+      uint32_t reachable = 1u << (source - 1);
+      for (uint32_t id = source; id > 0; --id) {
+        if (!(reachable & (1u << (id - 1)))) continue;
+        auto &input = layers[id - 1];
+        input.pixels.reserve(size);
+        reachable |= input.dependencies();
+      }
+    }
     return true;
   }
 
@@ -381,6 +449,29 @@ struct Scene {
         record[3] = matte;
         record[4] = unsigned(operation) - unsigned(freej_ops::Operation::crossfade);
         record[5] = progress;
+      } else if (!layer.materialized && layer.radius) {
+        record[0] = graph_gaussian;
+        record[1] = layer.foreground;
+        record[2] = layer.radius;
+        const auto &weights = freej_ops::gaussian_weights[layer.radius];
+        for (unsigned d = 0; d < weights.size(); ++d)
+          record[3 + d / 2] |= uint32_t(weights[d]) << (16 * (d % 2));
+      } else if (!layer.materialized && layer.convolution) {
+        record[0] = graph_convolution;
+        record[1] = layer.foreground;
+        record[2] = uint32_t(layer.convolution->bias);
+        const auto &weights = layer.convolution->weights;
+        for (unsigned i = 0; i < weights.size(); ++i)
+          record[3 + i / 2] |= uint32_t(uint16_t(weights[i])) << (16 * (i % 2));
+      } else if (!layer.materialized && layer.glow) {
+        const auto &glow = *layer.glow;
+        record[0] = graph_glow;
+        record[1] = layer.foreground;
+        record[2] = glow.radius | (glow.threshold << 8) | (glow.spread << 16) | (glow.gain << 24);
+        record[3] = glow.color;
+        const auto &weights = freej_ops::gaussian_weights[glow.radius];
+        for (unsigned i = 0; i < weights.size(); ++i)
+          record[4 + i / 2] |= uint32_t(weights[i]) << (16 * (i % 2));
       } else if (!layer.materialized) {
         record[1] = layer.background;
         record[2] = layer.foreground;
@@ -805,6 +896,75 @@ bool generator_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   return true;
 }
 
+bool gaussian_node(JSContext *cx, unsigned argc, JS::Value *vp) {
+  const auto args = JS::CallArgsFromVp(argc, vp);
+  if (!scene->active || argc != 2) return scene->fail("Gaussian blur needs an input layer and radius");
+  const auto source = scene->layer_id(args[0]);
+  if (!source) return scene->fail("invalid Gaussian layer");
+  int32_t radius;
+  if (!integer(args[1], radius) || radius < 0 || unsigned(radius) >= freej_ops::gaussian_weights.size())
+    return scene->fail("Gaussian radius must be an integer from 0 to 8");
+  if (radius && !scene->spatial(source, unsigned(radius)))
+    return scene->fail("too many layers and effects in a frame");
+  args.rval().setInt32(radius ? scene->nodes : source);
+  return true;
+}
+
+bool convolution_node(JSContext *cx, unsigned argc, JS::Value *vp) {
+  const auto args = JS::CallArgsFromVp(argc, vp);
+  if (!scene->active || argc != 4) return scene->fail("convolution needs an input and Q8 controls");
+  const auto source = scene->layer_id(args[0]);
+  if (!source) return scene->fail("invalid convolution layer");
+  freej_ops::Convolution kernel;
+  if (args[1].isString()) {
+    const auto name = string(cx, args[1]);
+    if (name.size() != JS_GetStringLength(args[1].toString()) || !freej_ops::convolution_preset(name, kernel))
+      return scene->fail("invalid convolution preset");
+  } else {
+    if (!args[2].isUndefined()) {
+      JS::RootedObject weights(cx);
+      uint32_t count;
+      if (!list(cx, args[2], &weights, count) || count != kernel.weights.size())
+        return scene->fail("convolution weights require nine Q8 integers");
+      JS::RootedValue weight(cx);
+      for (unsigned i = 0; i < count; ++i) {
+        int32_t value;
+        if (!JS_GetElement(cx, weights, i, &weight) || !integer(weight, value) || value < INT16_MIN || value > INT16_MAX)
+          return scene->fail("convolution weight exceeds signed 16-bit range");
+        kernel.weights[i] = value;
+      }
+    }
+    if (!integer(args[3], kernel.bias))
+      return scene->fail("convolution bias requires a signed 32-bit Q8 integer");
+  }
+  if (!freej_ops::valid_convolution(kernel))
+    return scene->fail("convolution accumulator exceeds signed 32-bit bounds");
+  if (!scene->spatial(source, 0, kernel)) return scene->fail("too many layers and effects in a frame");
+  args.rval().setInt32(scene->nodes);
+  return true;
+}
+
+bool glow_node(JSContext *cx, unsigned argc, JS::Value *vp) {
+  const auto args = JS::CallArgsFromVp(argc, vp);
+  if (!scene->active || argc != 6) return scene->fail("native glow needs an input and controls");
+  const auto source = scene->layer_id(args[0]);
+  if (!source) return scene->fail("invalid native glow layer");
+  freej_ops::Glow glow;
+  unsigned *fields[] = {&glow.radius, &glow.threshold, &glow.spread, &glow.gain, &glow.color};
+  for (unsigned i = 0; i < std::size(fields); ++i) {
+    if (args[i + 1].isUndefined()) continue;
+    int32_t value;
+    if (!integer(args[i + 1], value) || value < 0)
+      return scene->fail("invalid native glow controls");
+    *fields[i] = unsigned(value);
+  }
+  if (!freej_ops::valid_glow(glow)) return scene->fail("native glow controls are out of range");
+  if (glow.gain && !scene->spatial(source, 0, {}, glow))
+    return scene->fail("too many layers and effects in a frame");
+  args.rval().setInt32(glow.gain ? scene->nodes : source);
+  return true;
+}
+
 void json_string(std::string &out, const char *text) {
   out += '"';
   for (const auto *p = reinterpret_cast<const unsigned char *>(text ? text : ""); *p; ++p) {
@@ -852,6 +1012,9 @@ extern "C" int freej_init(uint32_t width, uint32_t height) {
          JS_DefineFunction(cx, scene->global, "__freejColor", color_node, 3, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejTransition", transition_node, 6, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejGenerate", generator_node, 2, 0) &&
+         JS_DefineFunction(cx, scene->global, "__freejBlur", gaussian_node, 2, 0) &&
+         JS_DefineFunction(cx, scene->global, "__freejConvolve", convolution_node, 4, 0) &&
+         JS_DefineFunction(cx, scene->global, "__freejGlow", glow_node, 6, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgCreate", svg_create, 1, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgAccess", svg_access, 3, 0) &&
          JS_DefineFunction(cx, scene->global, "__freejSvgNode", svg_node, 1, 0);

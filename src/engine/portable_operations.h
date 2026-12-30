@@ -8,6 +8,7 @@
 #include <iterator>
 #include <limits>
 #include <string_view>
+#include "rgba_pixels.h"
 
 namespace freej_ops {
 
@@ -16,7 +17,8 @@ inline constexpr std::uint16_t version = 1;
 enum class Operation : std::uint16_t {
   brightness = 1, contrast = 2, saturation = 3, chroma_key = 4,
   crossfade = 5, wipe_left = 6, wipe_right = 7, wipe_up = 8, wipe_down = 9,
-  luma_matte = 10, gaussian_blur = 11, checker = 12, straight_over = 13, solid = 14
+  luma_matte = 10, gaussian_blur = 11, checker = 12, straight_over = 13, solid = 14,
+  convolution = 15, glow = 16
 };
 
 enum class Quantization { byte_offset, q8_8, byte_distance, q16, q14_per_axis, byte_phase, opacity_alpha, rgba_bytes };
@@ -61,7 +63,9 @@ inline constexpr OperationInfo operations[] = {
   {"native:source", 0, Quantization::byte_phase, Clock::generator_ns, Extent::explicit_output, none, Alpha::seed,
    Seed::checker_xy_parity_alpha},
   {{}, 2, Quantization::opacity_alpha, untimed, match, none, Alpha::straight_over},
-  {"native:solid", 0, Quantization::rgba_bytes, untimed, Extent::explicit_output, none, keep}
+  {"native:solid", 0, Quantization::rgba_bytes, untimed, Extent::explicit_output, none, keep},
+  {"native:convolution3x3", 1, Quantization::q8_8, untimed, match, Border::clamp, keep},
+  {"native:glow", 1, Quantization::q14_per_axis, untimed, match, Border::clamp, Alpha::straight_over}
 };
 }
 
@@ -286,6 +290,119 @@ inline constexpr std::array<std::array<int, 9>, 9> gaussian_weights{{
   {2684,2480,1951,1308,747,364,0,0,0}, {2242,2124,1798,1362,923,560,304,0,0},
   {1926,1851,1638,1336,1004,695,444,261,0}, {1690,1638,1491,1276,1025,774,549,365,229}
 }};
+
+inline void gaussian_axis(const std::uint32_t *source, std::uint32_t *target,
+                          int width, int height, unsigned radius, bool vertical) {
+  const auto &weights = gaussian_weights[radius];
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      std::array<int, 4> sums{};
+      for (int d = -int(radius); d <= int(radius); ++d) {
+        const auto sx = vertical ? x : std::clamp(x + d, 0, width - 1);
+        const auto sy = vertical ? std::clamp(y + d, 0, height - 1) : y;
+        const auto pixel = source[std::size_t(sy) * width + sx];
+        const auto weight = weights[d < 0 ? -d : d];
+        for (unsigned c = 0; c < sums.size(); ++c)
+          sums[c] += int((pixel >> (c * 8)) & 255) * weight;
+      }
+      std::uint32_t word = 0;
+      for (unsigned c = 0; c < sums.size(); ++c)
+        word |= std::uint32_t((sums[c] + 8192) / 16384) << (c * 8);
+      target[std::size_t(y) * width + x] = word;
+    }
+  }
+}
+
+struct Convolution {
+  std::array<std::int32_t, 9> weights{0, 0, 0, 0, 256, 0, 0, 0, 0};
+  std::int32_t bias = 0;
+};
+
+inline constexpr bool convolution_preset(std::string_view name, Convolution &out) {
+  if (name == "sharpen") out = {{0, -256, 0, -256, 1280, -256, 0, -256, 0}, 0};
+  else if (name == "edge") out = {{-256, -256, -256, -256, 2048, -256, -256, -256, -256}, 0};
+  else return false;
+  return true;
+}
+
+inline constexpr bool valid_convolution(const Convolution &kernel) {
+  auto magnitude = [](std::int64_t value) { return value < 0 ? -value : value; };
+  std::int64_t bound = magnitude(kernel.bias) + 128;
+  for (auto tap : kernel.weights) {
+    if (tap < INT16_MIN || tap > INT16_MAX) return false;
+    bound += 255 * magnitude(tap);
+  }
+  // The triangle inequality covers every partial sum, in either tap order,
+  // and leaves room for the half-byte offset before integer division.
+  return bound <= INT32_MAX;
+}
+
+inline void convolve(const std::uint32_t *source, std::uint32_t *target,
+                     int width, int height, const Convolution &kernel) {
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      std::array<std::int32_t, 3> sums{kernel.bias, kernel.bias, kernel.bias};
+      for (int dy = -1; dy <= 1; ++dy) {
+        const auto row = std::size_t(std::clamp(y + dy, 0, height - 1)) * width;
+        for (int dx = -1; dx <= 1; ++dx) {
+          const auto pixel = source[row + std::clamp(x + dx, 0, width - 1)];
+          const auto weight = kernel.weights[(dy + 1) * 3 + dx + 1];
+          for (unsigned c = 0; c < sums.size(); ++c)
+            sums[c] += std::int32_t((pixel >> (c * 8)) & 255) * weight;
+        }
+      }
+      const auto at = std::size_t(y) * width + x;
+      auto word = source[at] & 0xff000000u;
+      for (unsigned c = 0; c < sums.size(); ++c)
+        word |= std::uint32_t(std::min(255, (std::max(0, sums[c]) + 128) / 256)) << (c * 8);
+      target[at] = word;
+    }
+  }
+}
+
+struct Glow {
+  unsigned radius = 4;
+  unsigned threshold = 192;
+  unsigned spread = 48;
+  unsigned gain = 255;
+  std::uint32_t color = 0xffb05b;
+};
+
+inline constexpr bool valid_glow(const Glow &glow) {
+  return glow.radius < gaussian_weights.size() && glow.threshold <= 255 && glow.spread <= 255 &&
+         glow.gain <= 255 && glow.color <= 0xffffff;
+}
+
+inline constexpr unsigned glow_mask(std::uint32_t pixel, const Glow &glow) {
+  const auto peak = std::max({(pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255});
+  const auto alpha = pixel >> 24;
+  if (peak >= glow.threshold) return alpha;
+  if (peak + glow.spread <= glow.threshold) return 0;
+  return (alpha * (peak + glow.spread - glow.threshold) + glow.spread / 2) / glow.spread;
+}
+
+inline void glow_pixels(const std::uint32_t *source, std::uint32_t *scratch, std::uint32_t *target,
+                        int width, int height, const Glow &glow) {
+  const auto pixels = std::size_t(width) * height;
+  if (!glow.gain) {
+    std::copy_n(source, pixels, target);
+    return;
+  }
+  for (std::size_t i = 0; i < pixels; ++i) scratch[i] = glow_mask(source[i], glow) << 24;
+  if (glow.radius) {
+    gaussian_axis(scratch, target, width, height, glow.radius, false);
+    gaussian_axis(target, scratch, width, height, glow.radius, true);
+  }
+  for (std::size_t i = 0; i < pixels; ++i) {
+    const auto alpha = ((scratch[i] >> 24) * glow.gain + 127) / 255;
+    auto word = source[i];
+    if (alpha) {
+      word = glow.color | (alpha << 24);
+      freej_pixels::straight_over(word, source[i]);
+    }
+    target[i] = word;
+  }
+}
 
 inline std::uint32_t opacity_alpha(std::uint32_t foreground, double opacity) {
   const auto alpha = std::uint32_t(std::lround((foreground >> 24) * opacity));

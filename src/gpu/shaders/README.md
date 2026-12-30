@@ -73,7 +73,7 @@ are needed by an installed executable.
 | transition.frag | RGBA output at 0 | set 2 bindings 0 A, 1 B, 2 matte sampler2D; set 3 binding 0 Transition | 3 samplers, 1 uniform buffer |
 | color.frag | RGBA output at 0 | set 2 binding 0 source sampler2D; set 3 binding 0 Color | 1 sampler, 1 uniform buffer |
 | generate.frag | RGBA output at 0 | set 3 binding 0 Generate | 0 samplers, 1 uniform buffer |
-| blur.frag | RGBA output at 0 | set 2 binding 0 source sampler2D; set 3 binding 0 Blur | 1 sampler, 1 uniform buffer |
+| blur.frag | RGBA output at 0 | set 2 bindings 0 source and 1 halo sampler2D; set 3 binding 0 Blur | 2 samplers, 1 uniform buffer |
 | fusion.frag | RGBA output at 0 | set 2 binding 0 source sampler2D; set 3 binding 0 Fusion | 1 sampler, 1 uniform buffer |
 | editor.frag | RGBA output at 0 | set 2 bindings 0 source, 1 previous and 2 coordinate-map sampler2D; set 3 binding 0 Editor | 3 samplers, 1 uniform buffer |
 
@@ -109,6 +109,14 @@ three ivec4s of weights (center, distances 1..8, three reserved zeros). Separate
 fragment pipelines avoid binding an uninitialized sampled texture during source
 generation. Both reuse placement.vert. Integer texelFetch and explicit clamping
 implement the finite kernel/byte quantization described in ../README.md.
+Mode 2 uses the same block for convolution. It stores nine row-major Q8
+weights and the Q8 bias in the weight slots, followed by two reserved zeros.
+The source and output are distinct and no intermediate texture is needed.
+Mode 3 extracts the glow mask with threshold and spread in the first two
+parameter slots. Mode 4 uses gain and RGB tint in the first ivec4, reads
+the processed halo on the second sampler, and composites the original over
+it. The other modes bind their input on both samplers. The glow mask and
+Gaussian axes alternate distinct targets before the final composite.
 Spatial solid generation uses the existing Solid block with a straight RGBA
 vec4 normalized from the supplied bytes. Both source programs bind no
 textures. Browser generation writes straight BGRA bytes to the integer

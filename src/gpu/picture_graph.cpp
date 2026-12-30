@@ -25,7 +25,7 @@ FrameToken execute_picture_graph(DeviceOwner &owner,std::uint64_t output,freej_e
     if(!freej_ops::image_bytes(node.layout.width,node.layout.height,UINT64_MAX,bytes))
       throw std::runtime_error("invalid graph extent");
     const auto *spatial=std::get_if<SpatialPlan>(&node.plan);
-    nodes.push_back({node.inputs,bytes,kind,freej_ops::Observation::none,spatial && spatial->input.radius});
+    nodes.push_back({node.inputs,bytes,kind,freej_ops::Observation::none,spatial && spatial->needs_scratch()});
   }
   const auto schedule=freej_ops::plan_graph(nodes,graph.render,capacity);
   using Status=freej_ops::GraphStatus;
@@ -128,7 +128,7 @@ FrameToken execute_picture_graph(DeviceOwner &owner,std::uint64_t output,freej_e
           else return encode_picture_transition(owner,tokens[i],p,inputs);
         },node.plan);
         if(!submitted)throw std::runtime_error("picture graph GPU submission failed");
-        ++natives;const auto *spatial=std::get_if<SpatialPlan>(&node.plan);draws+=spatial && spatial->input.radius?2:1;
+        ++natives;const auto *spatial=std::get_if<SpatialPlan>(&node.plan);draws+=spatial?spatial->passes():1;
       } else {
         std::vector<FrameLease> inputs;for(auto index:node.inputs)inputs.push_back(materialize(index));
         FrameLease result=node.frame;

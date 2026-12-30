@@ -16,14 +16,15 @@ const operations = [
   ['chroma_key', 1, 'color', 3], ['crossfade', 2, 'transition', 0], ['wipe_left', 2, 'transition', 1],
   ['wipe_right', 2, 'transition', 2], ['wipe_up', 2, 'transition', 3], ['wipe_down', 2, 'transition', 4],
   ['luma_matte', 3, 'transition', 5], ['gaussian_blur', 1, 'blur'], ['checker', 0, 'checker'],
-  ['straight_over', 2, 'over'], ['solid', 0, 'solid']
+  ['straight_over', 2, 'over'], ['solid', 0, 'solid'], ['convolution', 1, 'blur', 2], ['glow', 1, 'blur', 3]
 ].map(([name, arity, kernel, mode], index) => ({
   id: index + 1, name, arity, kernel, ...(mode === undefined ? {} : { mode })
 }))
 const constants = {
   color: { luma: [77, 150, 29], q8_denominator: 256, byte_max: 255 },
   transition: { luma: [77, 150, 29], q16_denominator: 65536 },
-  blur: { q14_denominator: 16384, max_radius: 8 },
+  blur: { q14_denominator: 16384, max_radius: 8, convolution_q8_denominator: 256, convolution_taps: 9,
+    glow_composite_mode: 4 },
   checker: { tile: 8, byte_max: 255, seed_shifts: [0, 8, 16, 24] },
   over: { byte_max: 255 },
   solid: { byte_max: 255 },
@@ -33,6 +34,8 @@ const fixtures = {
   color: 'tests/gpu/color.py',
   transition: 'tests/gpu/transition.py',
   spatial: 'tests/gpu/spatial.py',
+  convolution: 'tests/gpu/convolution.py',
+  glow: 'tests/gpu/glow.py',
   fusion: 'tests/gpu/fusion.py',
   wasm_cpu: 'website/live/tests/cpu-reference.json',
   webgl_checker: 'tests/gpu/shader-checker.json'
@@ -42,7 +45,7 @@ const kernelSources = {
   checker: 'generate.frag', solid: 'solid.frag', fusion: 'fusion.frag'
 }
 const kernelFixtures = {
-  color: ['color'], transition: ['transition'], blur: ['spatial'],
+  color: ['color'], transition: ['transition'], blur: ['spatial', 'convolution', 'glow'],
   checker: ['spatial', 'webgl_checker'], over: ['wasm_cpu'], solid: ['spatial'], fusion: ['fusion']
 }
 

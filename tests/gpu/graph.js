@@ -24,6 +24,8 @@ function run(name,node) {
 var a=src(),b=src(0x80104060),c=src(0x201080a0);
 var allnative=native('contrast',[native('gaussian-blur',[native('brightness',[a],{amount:.1})],{radius:1})],{amount:1.2});
 run('all-native',allnative);
+run('convolution',native('convolution3x3',[a],{weights:[-105,261,0,142,-185,0,73,99,-13],bias:-1093}));
+run('glow',native('glow',[a],{radius:4,threshold:192,spread:48,gain:173,color:0x49d7ff}));
 run('all-plugin',plug(plug(a,b),b));
 run('plugin-gpu',native('contrast',[native('brightness',[plug(a,b)],{amount:.1})],{amount:1.2}));
 var up=native('brightness',[a],{amount:.1});

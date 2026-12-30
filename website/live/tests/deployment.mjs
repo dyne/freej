@@ -28,6 +28,8 @@ async function verify(directory) {
     ['examples/transition.html', './transition.js', 'examples/transition.js'],
     ['examples/procedural.html', '../player.mjs', 'player.mjs'],
     ['examples/procedural.html', './procedural.js', 'examples/procedural.js'],
+    ['examples/glow.html', '../player.mjs', 'player.mjs'],
+    ['examples/glow.html', './glow.js', 'examples/glow.js'],
     ['examples/index.html', './player-example.mjs', 'examples/player-example.mjs'],
     ['examples/index.html', './scene.js', 'examples/scene.js'],
     ['examples/svg.html', './retained-svg.js', 'examples/retained-svg.js']
@@ -55,7 +57,7 @@ test('changed Wasm bytes invalidate the worker, player and packaged example URLs
     const modified = await verify(pkg)
     for (const file of ['freej-web.wasm', 'worker.mjs', 'player.mjs', 'examples/player-example.mjs',
       'examples/index.html', 'examples/controls.html', 'examples/svg.html', 'examples/transition.html',
-      'examples/procedural.html'])
+      'examples/procedural.html', 'examples/glow.html'])
       assert.notEqual(modified[file], original.assets[file], file)
     for (const file of ['scene-runtime.mjs', 'shader-operations.mjs', 'examples/scene.js'])
       assert.equal(modified[file], original.assets[file], file)

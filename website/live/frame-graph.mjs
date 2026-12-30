@@ -1,4 +1,4 @@
-// Private WASI frame descriptor, version 5. Words are little-endian u32
+// Private WASI frame descriptor, version 8. Words are little-endian u32
 // except over opacity (f64) and color amount (i32).
 // Header: version, node count, width, height, output ID (IDs start at 1).
 // Source: 0, offset, length, then zeros (top-down straight BGRA8).
@@ -8,13 +8,25 @@
 // Transition: 9, first ID, second ID, matte ID (or 0), mode, Q16 progress, then zeros.
 // Checker: 10, uint32 seed, byte phase, then zeros.
 // Solid: 11, straight 0xRRGGBBAA, then zeros.
+// Gaussian: 12, source ID, radius 1..8, nine u16 Q14 weights, then zeros.
+// Convolution: 13, source ID, i32 Q8 bias, nine i16 Q8 weights, then zeros.
+// Glow: 14, source ID, byte radius/threshold/spread/gain, RGB24, nine u16 Q14 weights and a zero u16.
 // Sources are immutable until the next evaluation. Input IDs precede uses.
 export const frameGraph = new WeakMap()
 
-const version = 5
+const version = 8
 const headerBytes = 20
 const nodeBytes = 36
 const maxNodes = 16
+
+function gaussianWeights(node, start, radius) {
+  const weights = Array.from({ length: 9 }, (_, i) => node.getUint16(start + i * 2, true))
+  const sum = weights.reduce((total, value, i) => total + (i ? 2 * value : value), 0)
+  if (radius > 8 || sum !== 16384 || weights.some((value, i) => i <= radius ? !value : value !== 0) ||
+      node.getUint16(start + 18, true))
+    throw new RangeError('Invalid WASI frame graph descriptor.')
+  return Object.freeze(weights)
+}
 
 export function readFrameGraph(buffer, offset, width, height) {
   const invalid = () => new RangeError('Invalid WASI frame graph descriptor.')
@@ -60,6 +72,24 @@ export function readFrameGraph(buffer, offset, width, height) {
         throw invalid()
       nodes.push(Object.freeze({ kind: 'color', source: first,
         controls: Object.freeze([mode, amount, threshold, softness, red, green, blue]) }))
+    } else if (kind === 12) {
+      if (first < 1 || first >= id || second < 1 || word(node, 8))
+        throw invalid()
+      nodes.push(Object.freeze({ kind: 'gaussian', source: first, radius: second, weights: gaussianWeights(node, 12, second) }))
+    } else if (kind === 13) {
+      const bias = node.getInt32(8, true)
+      const weights = Array.from({ length: 9 }, (_, i) => node.getInt16(12 + i * 2, true))
+      const bound = weights.reduce((sum, weight) => sum + 255 * Math.abs(weight), Math.abs(bias) + 128)
+      if (first < 1 || first >= id || bound > 0x7fffffff || node.getUint16(30, true) || word(node, 8))
+        throw invalid()
+      nodes.push(Object.freeze({ kind: 'convolution', source: first, bias, weights: Object.freeze(weights) }))
+    } else if (kind === 14) {
+      const radius = second & 255, threshold = (second >>> 8) & 255
+      const spread = (second >>> 16) & 255, gain = second >>> 24
+      const color = word(node, 3)
+      if (first < 1 || first >= id || !gain || color > 0xffffff) throw invalid()
+      nodes.push(Object.freeze({ kind: 'glow', source: first, radius, threshold, spread, gain, color,
+        weights: gaussianWeights(node, 16, radius) }))
     } else {
       if (first < 1 || first >= id || second < 1 || second >= id)
         throw invalid()

@@ -11,6 +11,8 @@ import struct
 import sys
 import tempfile
 from procedural import validate as validate_procedural
+from convolution import KERNELS, oracle as convolution_oracle
+from glow import CONTROLS as GLOW_CONTROLS, oracle as glow_oracle
 
 cli, helper, output = map(lambda s: Path(s).resolve(),sys.argv[1:4])
 output.mkdir(parents=True,exist_ok=True)
@@ -66,16 +68,25 @@ try:
         assert byname['diamond']['calls']==2
         assert byname['large-clock']['sample']['pluginCalls']==1
         if fixture: assert byname['large-clock']['frame']['pixels'][-2:]==list(struct.unpack('<2I',struct.pack('<d',1e12)))
-        expected={'all-native':(4,0,0),'all-plugin':(0,0,0),'plugin-gpu':(2,1,0),
+        expected={'all-native':(4,0,0),'convolution':(2,0,0),'glow':(2,0,0),'all-plugin':(0,0,0),'plugin-gpu':(2,1,0),
                   'gpu-plugin-gpu':(4,1,1),'diamond':(5,0,0),'mixer2':(3,0,0),
                   'mixer3':(4,0,0),'cpu-diamond':(3,2,1),'screen-source':(1,1,0),'shared-plugin':(3,1,1)}
-        ordered={'all-native':'GGGG','all-plugin':'CCCC','plugin-gpu':'CCCGG','gpu-plugin-gpu':'GGCCGG',
+        ordered={'all-native':'GGGG','convolution':'GG','glow':'GG','all-plugin':'CCCC','plugin-gpu':'CCCGG','gpu-plugin-gpu':'GGCCGG',
                  'diamond':'GGGGG','mixer2':'GGG','mixer3':'GGGG','cpu-diamond':'GGCCCG','screen-source':'CG','shared-plugin':'GGCCG'}
-        sampled={'all-native':(4,0,1),'all-plugin':(0,0,0),'plugin-gpu':(2,1,1),
+        sampled={'all-native':(4,0,1),'convolution':(2,0,1),'glow':(2,0,1),'all-plugin':(0,0,0),'plugin-gpu':(2,1,1),
                  'gpu-plugin-gpu':(4,1,2),'diamond':(5,0,1),'mixer2':(3,0,1),
                  'mixer3':(4,0,1),'cpu-diamond':(2,0,1),'screen-source':(0,0,0),'shared-plugin':(2,0,1)}
         if data['builtin']:
             expected['plugin-mixer3']=(2,1,0);ordered['plugin-mixer3']='CCCCGG';sampled['plugin-mixer3']=(2,1,1)
+        input_pixels=[((x+125+48)&255,(y+125+32)&255,((x//8+y//8+125+16)&1)*255,64)
+                      for y in range(16) for x in range(32)]
+        kernel_pixels=convolution_oracle(input_pixels,32,16,*KERNELS[3])
+        expected_kernel=[(a<<24)|(r<<16)|(g<<8)|b
+                         for r,g,b,a in zip(*[iter(kernel_pixels)]*4)]
+        assert byname['convolution']['frame']['pixels']==expected_kernel,'convolution graph oracle'
+        glow_pixels=glow_oracle(input_pixels,32,16,GLOW_CONTROLS[4])
+        expected_glow=[(a<<24)|(r<<16)|(g<<8)|b for r,g,b,a in zip(*[iter(glow_pixels)]*4)]
+        assert byname['glow']['frame']['pixels']==expected_glow,'glow graph oracle'
         for name,(gpu,uploads,downloads) in expected.items():
             row=byname[name];t=row['render'];on=selected=='vulkan' and effects
             for kind,counts in [('render',(gpu,uploads,downloads)),('sample',sampled[name])]:
@@ -84,6 +95,8 @@ try:
                 if transition_only:want=(1,2 if name=='cpu-diamond' else 1,0)
                 assert (part['gpuNodes'],part['uploads'],part['downloads'])==want,(name,kind,part)
                 assert (part['uploadBytes'],part['downloadBytes'])==(want[1]*2048,want[2]*2048),(name,kind,part)
+                if name=='convolution': assert part.get('draws',0)==(2 if on else 0),(name,kind,part)
+                if name=='glow': assert part.get('draws',0)==(5 if on else 0),(name,kind,part)
                 modes=ordered[name]
                 if kind=='sample' and name=='screen-source':modes='CC'
                 if kind=='sample' and name=='shared-plugin':modes='GGCCC'

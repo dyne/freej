@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbital glow · FreeJ</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101524; color: #eef4fa; }
+  body { max-width: 46rem; margin: 0 auto; padding: 1.6rem 1rem 2rem; }
+  h1 { margin: 0 0 .75rem; font-family: Georgia, serif; font-weight: normal; font-size: 2.25rem; line-height: 1.1; }
+  canvas { display: block; width: min(100%, 640px); height: auto; border-radius: .55rem;
+    background: #1b253c; box-shadow: 0 0 0 1px #526184; cursor: pointer; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin: .95rem 0 .65rem; }
+  button { font: inherit; padding: .38em .7em; color: inherit; background: #27344e;
+    border: 1px solid #7283a2; border-radius: .28rem; }
+  #play { color: #132334; background: #a4edf0; border-color: #a4edf0; }
+  button[aria-pressed="true"] { color: #172238; background: #fcc18e; border-color: #fcc18e; }
+  button:focus-visible, canvas:focus-visible { outline: 2px solid #fcc18e; outline-offset: 3px; }
+  #status { display: block; color: #c8d6ea; }
+  @media (max-height: 600px) {
+    canvas { width: min(100%, 29rem); }
+  }
+</style>
+<main>
+  <h1>Orbital glow</h1>
+  <canvas id="output" width="320" height="192" aria-label="Animated orbital arcs. Click the canvas to toggle the halo."></canvas>
+  <div class="controls">
+    <button id="play" type="button">Play / resume</button>
+    <button id="pause" type="button">Pause</button>
+    <button id="stop" type="button">Stop</button>
+    <button id="halo" type="button" aria-pressed="true">Glow</button>
+  </div>
+  <output id="status" role="status">Ready</output>
+</main>
+<script id="scene" type="application/freej+javascript" src="./glow.js"></script>
+<script type="module">
+  import { createFreejPlayer } from '../player.mjs'
+
+  const get = id => document.getElementById(id)
+  const canvas = get('output'), status = get('status'), halo = get('halo')
+  const renderer = new URLSearchParams(location.search).get('renderer') === 'webgl2' ? 'webgl2' : 'cpu'
+  const player = createFreejPlayer(canvas, get('scene'), {
+    renderer,
+    onFrame() { status.value = 'Playing' },
+    onError: showError
+  })
+  function showError(error) {
+    halo.setAttribute('aria-pressed', 'true')
+    status.value = error.message
+  }
+  function toggle(x, y) {
+    if (player.sendPointer({type: 'click', x, y}))
+      halo.setAttribute('aria-pressed', String(halo.getAttribute('aria-pressed') !== 'true'))
+  }
+  get('play').onclick = () => {
+    status.value = 'Loading'
+    try { player.play() } catch (error) { showError(error) }
+  }
+  get('pause').onclick = () => { player.pause(); status.value = 'Paused' }
+  get('stop').onclick = () => {
+    player.stop()
+    halo.setAttribute('aria-pressed', 'true')
+    status.value = 'Stopped'
+  }
+  halo.onclick = () => toggle(canvas.width / 2, canvas.height / 2)
+  canvas.addEventListener('click', event => {
+    if (!event.detail) return
+    const box = canvas.getBoundingClientRect()
+    if (box.width && box.height)
+      toggle((event.clientX - box.left) * canvas.width / box.width,
+        (event.clientY - box.top) * canvas.height / box.height)
+  })
+  window.addEventListener('pagehide', () => player.stop(), {once: true})
+</script>
+</html>

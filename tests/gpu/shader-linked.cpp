@@ -14,7 +14,7 @@ int main(int argc, char** argv) {
         const auto& shader = shaders[i];
         if (std::strcmp(shader.name, names[i]) ||
             shader.info.stage != (i == 0 || i == 4 ? SDL_GPU_SHADERSTAGE_VERTEX : SDL_GPU_SHADERSTAGE_FRAGMENT) ||
-            shader.info.num_samplers != (i == 6 || i == 11 ? 3u : i == 3 ? 2u : i == 1 || i == 5 || i == 7 || i == 9 || i == 10 ? 1u : 0u)) return 6;
+            shader.info.num_samplers != (i == 6 || i == 11 ? 3u : i == 3 || i == 9 ? 2u : i == 1 || i == 5 || i == 7 || i == 10 ? 1u : 0u)) return 6;
         if (!freej::gpu::shader_stage_valid(shader.info) ||
             reinterpret_cast<std::uintptr_t>(shader.info.code) % 4 ||
             shader.info.num_uniform_buffers != 1 || shader.info.num_storage_buffers ||

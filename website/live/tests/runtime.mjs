@@ -11,6 +11,9 @@ import { createFrameStats } from '../frame-stats.mjs'
 import { testNativeColor } from './color-reference.mjs'
 import { testNativeTransition } from './transition-reference.mjs'
 import { testNativeGenerator } from './generator-reference.mjs'
+import { testNativeGaussian } from './gaussian-reference.mjs'
+import { testNativeConvolution } from './convolution-reference.mjs'
+import { testNativeGlow } from './glow-reference.mjs'
 import { proceduralPixels, proceduralTicks } from './procedural-reference.mjs'
 
 const root = resolve(process.argv[2])
@@ -22,6 +25,9 @@ const makeRuntime = async options =>
 testNativeColor(test, makeRuntime, () => readFile(join(root, 'examples/color.js'), 'utf8'))
 testNativeTransition(test, makeRuntime)
 testNativeGenerator(test, makeRuntime)
+testNativeGaussian(test, makeRuntime)
+testNativeConvolution(test, makeRuntime)
+testNativeGlow(test, makeRuntime)
 
 const runtime = await makeRuntime()
 const effects = runtime.effects()
