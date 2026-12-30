@@ -37,6 +37,7 @@
 #include <js/Realm.h>
 #include <js/SourceText.h>
 #include <js/String.h>
+#include <mozilla/ScopeExit.h>
 
 namespace {
 
@@ -854,7 +855,13 @@ bool effect_node(JSContext *cx, unsigned argc, JS::Value *vp) {
     return scene->fail("frei0r effect received the wrong number of input layers");
   const bool rgba = info.color_model == F0R_COLOR_MODEL_RGBA8888;
   const uint32_t *inputs[3]{};
-  const auto audited = scene->substitute ? audit_wasi_effect(plugin, info).filter : freej_engine::AuditedFilter::none;
+  // Input and parameter getters can call another effect while an outer
+  // plugin borrows filter_inputs. Keep nested calls eager so they stage
+  // the same bytes in those shared buffers as the CPU renderer.
+  const bool substitute = scene->substitute;
+  const auto restore = mozilla::MakeScopeExit([substitute] { scene->substitute = substitute; });
+  scene->substitute = false;
+  const auto audited = substitute ? audit_wasi_effect(plugin, info).filter : freej_engine::AuditedFilter::none;
   uint32_t audited_input = 0;
   for (uint32_t i = 0; i < count; ++i) {
     JS::RootedValue handle(cx);
