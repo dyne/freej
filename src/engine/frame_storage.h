@@ -6,8 +6,10 @@
 #include <cstdint>
 #include <memory>
 #include <atomic>
+#include <optional>
 #include <vector>
 #include "../media/nv12.h"
+#include "../svg_raster_placement.h"
 
 class Layer;
 class ImageLayer;
@@ -35,6 +37,7 @@ struct Frame {
   std::vector<std::uint32_t> pixels;
   std::uint64_t source_incarnation = 0;
   std::shared_ptr<const freej_media::Nv12> planes;
+  bool retained_svg = false;
 };
 
 using FrameLease = std::shared_ptr<const Frame>;
@@ -64,6 +67,9 @@ private:
   friend class ::ImageLayer;
   std::unique_ptr<StillFilterCache> still_cache_;
   std::shared_ptr<LiveShow> live_show_;
+  // Viewport-local placement belongs to the Layer's private state. Detach
+  // releases it while published source frames can outlive that attachment.
+  std::optional<freej_svg::Placement> svg_placement_;
   std::atomic<bool> source_exposed_{false};
   std::uint64_t source_revision_=1;
   std::shared_ptr<Frame> current_;
@@ -82,6 +88,10 @@ struct FramePlacement {
 struct FrameAccess {
   // Caller holds the owning layer lock, as for CPU blitting.
   static FramePlacement placement(const Blitter &blitter);
+  __attribute__((visibility("hidden"))) static const std::optional<freej_svg::Placement> &
+      svg_placement(const Layer &layer);
+  __attribute__((visibility("hidden"))) static void set_svg_placement(
+      Layer &layer, std::optional<freej_svg::Placement> placement);
   static FrameLease layer(const Layer &layer);
   __attribute__((visibility("hidden"))) static FrameLease raw_layer(const Layer &layer);
   __attribute__((visibility("hidden"))) static FrameLease cpu(FrameLease frame) {

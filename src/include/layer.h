@@ -250,6 +250,8 @@ class Layer: public Entry, public JSyncThread {
 
   friend struct freej_engine::FrameAccess;
   friend class ImageLayer;
+  friend class LunaSvgLayer;
+  __attribute__((visibility("hidden"))) void sample_and_publish();
   void *sample_source();
   void sample_show(double seconds);
   std::optional<double> show_sample_time_;

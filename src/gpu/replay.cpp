@@ -8,6 +8,7 @@
 #include <limits>
 #include "../sdl_pixels.h"
 #include "../engine/surface_lock.h"
+#include "../engine/plane_access.h"
 namespace freej_gpu {
 namespace {
 struct Raster:Layer {
@@ -47,11 +48,13 @@ freej_engine::FrameLease replay_cpu(const CanvasInput &input,const freej_engine:
     if(!frame || frame->layout.width!=draw.geometry.w || frame->layout.height!=draw.geometry.h ||
        frame->layout.stride_bytes!=std::size_t(draw.geometry.w)*4 ||
        !payload || std::uint64_t(draw.geometry.w)*draw.geometry.h>64*1024*1024/4 ||
-       !std::isfinite(draw.angle) || !std::isfinite(draw.zoom_x) || !std::isfinite(draw.zoom_y) ||
+       (!draw.raster_placement && (!std::isfinite(draw.angle) || !std::isfinite(draw.zoom_x) || !std::isfinite(draw.zoom_y))) ||
        (draw.blit_type==Blit::LINEAR&&!draw.cpu_fun) || (draw.blit_type==Blit::SDL&&!draw.cpu_sdl_fun) ||
        (draw.blit_type!=Blit::LINEAR&&draw.blit_type!=Blit::SDL&&draw.blit_type!=Blit::NONE))
       throw std::runtime_error("GPU live unsupported CPU replay input");
-    if(draw.rotating || draw.zooming) {
+    if(draw.raster_placement && !draw.raster_placement->valid())
+      throw std::runtime_error("GPU live unsupported SVG raster placement");
+    if(!draw.raster_placement && (draw.rotating || draw.zooming)) {
       // Conservative bounding rectangle, including SDL_gfx rounding margin.
       const auto w=std::abs(static_cast<long double>(draw.zoom_x))*draw.geometry.w;
       const auto h=std::abs(static_cast<long double>(draw.rotating?draw.zoom_x:draw.zoom_y))*draw.geometry.h;
@@ -59,7 +62,7 @@ freej_engine::FrameLease replay_cpu(const CanvasInput &input,const freej_engine:
       if(bound>8192 || (draw.rotating?bound*bound:(w+4)*(h+4))>64*1024*1024/4)
         throw std::runtime_error("GPU live unsupported CPU transform extent");
     }
-    if(draw.placement.enabled && (draw.placement.width<0 || draw.placement.height<0 ||
+    if(!draw.raster_placement && draw.placement.enabled && (draw.placement.width<0 || draw.placement.height<0 ||
        draw.placement.width>8192 || draw.placement.height>8192 ||
        std::uint64_t(draw.placement.width)*draw.placement.height*4>64*1024*1024 ||
        draw.placement.fit<0 || draw.placement.fit>2 ||
@@ -93,6 +96,7 @@ freej_engine::FrameLease replay_cpu(const CanvasInput &input,const freej_engine:
   for(const auto &draw:input.draws) {
     auto owned=std::make_unique<Raster>(draw);auto *layer=owned.get();
     layer->blitter=new Blitter();
+    freej_engine::FrameAccess::set_svg_placement(*layer, draw.raster_placement);
     setup_linear_blits(layer->blitter);setup_sdl_blits(layer->blitter);
     struct Release {Raster &layer;~Release(){delete layer.blitter;layer.blitter=nullptr;layer.current_blit=nullptr;}} release{*layer};
     auto *blit=static_cast<Blit*>(layer->blitter->blitlist.search(draw.blit_name.c_str()));

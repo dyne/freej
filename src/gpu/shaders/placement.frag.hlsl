@@ -31,6 +31,73 @@ void frag_main()
 {
     int2 at = int2(gl_FragCoord.xy) - placement_origin_mode_flip.xy;
     int2 source = at;
+    if (placement_origin_mode_flip.z == 3)
+    {
+        int2 size = placement_base_size.zw;
+        int flags = placement_origin_mode_flip.w;
+        int turns = flags & 3;
+        int2 _58;
+        if ((turns & 1) != 0)
+        {
+            _58 = size.yx;
+        }
+        else
+        {
+            _58 = size;
+        }
+        int2 oriented = _58;
+        int2 texel = (((int2(2, 2) * at) + int2(1, 1)) * oriented) / (int2(2, 2) * placement_inverse.xy);
+        int2 _82;
+        if (turns == 1)
+        {
+            _82 = int2(texel.y, (size.y - 1) - texel.x);
+        }
+        else
+        {
+            int2 _99;
+            if (turns == 2)
+            {
+                _99 = (size - int2(1, 1)) - texel;
+            }
+            else
+            {
+                int2 _110;
+                if (turns == 3)
+                {
+                    _110 = int2((size.x - 1) - texel.y, texel.x);
+                }
+                else
+                {
+                    _110 = texel;
+                }
+                _99 = _110;
+            }
+            _82 = _99;
+        }
+        source = _82;
+        if ((flags & 4) != 0)
+        {
+            source.x = (size.x - 1) - source.x;
+        }
+        if ((flags & 8) != 0)
+        {
+            source.y = (size.y - 1) - source.y;
+        }
+        int4 over = int4(round(image.Load(int3(source, 0)) * 255.0f));
+        int4 under = int4(round(previous.Load(int3(int2(gl_FragCoord.xy), 0)) * 255.0f));
+        int a = ((over.w * placement_blend.z) + 127) / 255;
+        int b = under.w * (255 - a);
+        int alpha = (a * 255) + b;
+        if (a == 0)
+        {
+            pixel = float4(under) / 255.0f.xxxx;
+        }
+        else
+        {
+            pixel = float4(int4(((((over.xyz * a.xxx) * int3(255, 255, 255)) + (under.xyz * b.xxx)) + (alpha / 2).xxx) / alpha.xxx, (alpha + 127) / 255)) / 255.0f.xxxx;
+        }
+        return;
+    }
     if (placement_origin_mode_flip.z != 0)
     {
         source = (int2((placement_inverse.x * at.x) + (placement_inverse.y * at.y), (placement_inverse.z * at.x) + (placement_inverse.w * at.y)) + placement_base_size.xy) >> int2(16, 16);
@@ -44,31 +111,31 @@ void frag_main()
         source.y = (placement_base_size.w - 1) - source.y;
     }
     int4 sampleBytes = int4(0, 0, 0, 0);
-    bool _108 = all(bool2(source.x >= int2(0, 0).x, source.y >= int2(0, 0).y));
-    bool _117;
-    if (_108)
+    bool _309 = all(bool2(source.x >= int2(0, 0).x, source.y >= int2(0, 0).y));
+    bool _318;
+    if (_309)
     {
-        _117 = all(bool2(source.x < placement_base_size.zw.x, source.y < placement_base_size.zw.y));
+        _318 = all(bool2(source.x < placement_base_size.zw.x, source.y < placement_base_size.zw.y));
     }
     else
     {
-        _117 = _108;
+        _318 = _309;
     }
-    if (_117)
+    if (_318)
     {
         sampleBytes = int4(round(image.Load(int3(source, 0)) * 255.0f));
     }
-    bool _135 = placement_blend.x == 0;
-    bool _142;
-    if (_135)
+    bool _330 = placement_blend.x == 0;
+    bool _336;
+    if (_330)
     {
-        _142 = placement_blend.z == 255;
+        _336 = placement_blend.z == 255;
     }
     else
     {
-        _142 = _135;
+        _336 = _330;
     }
-    if (_142)
+    if (_336)
     {
         pixel = float4(float3(sampleBytes.xyz) / 255.0f.xxx, 1.0f);
         return;
@@ -97,46 +164,46 @@ void frag_main()
         {
             after = before;
             after.x = before.x | sampleBytes.x;
-            int4 _239 = placement_blend.y.xxxx;
-            after = int4(bool4(after.x >= _239.x, after.y >= _239.y, after.z >= _239.z, after.w >= _239.w)) * int4(255, 255, 255, 255);
+            int4 _427 = placement_blend.y.xxxx;
+            after = int4(bool4(after.x >= _427.x, after.y >= _427.y, after.z >= _427.z, after.w >= _427.w)) * int4(255, 255, 255, 255);
         }
     }
     else
     {
         if (placement_blend.x != 0)
         {
-            int _256;
+            int _444;
             if (placement_blend.x == 1)
             {
-                _256 = placement_blend.y;
+                _444 = placement_blend.y;
             }
             else
             {
-                _256 = sampleBytes.w;
+                _444 = sampleBytes.w;
             }
-            int alpha = _256;
-            after = ((after * alpha.xxxx) + (before * (255 - alpha).xxxx)) / int4(255, 255, 255, 255);
+            int alpha_1 = _444;
+            after = ((after * alpha_1.xxxx) + (before * (255 - alpha_1).xxxx)) / int4(255, 255, 255, 255);
             if (placement_blend.x == 1)
             {
                 after.w = 255;
-                if ((placement_blend.w == 0) && (alpha == 128))
+                if ((placement_blend.w == 0) && (alpha_1 == 128))
                 {
-                    int3 _298 = (sampleBytes.xyz + before.xyz) / int3(2, 2, 2);
-                    after.x = _298.x;
-                    after.y = _298.y;
-                    after.z = _298.z;
+                    int3 _486 = (sampleBytes.xyz + before.xyz) / int3(2, 2, 2);
+                    after.x = _486.x;
+                    after.y = _486.y;
+                    after.z = _486.z;
                 }
-                bool _310 = (placement_blend.w == 1) && (alpha != 255);
-                bool _327;
-                if (_310)
+                bool _498 = (placement_blend.w == 1) && (alpha_1 != 255);
+                bool _515;
+                if (_498)
                 {
-                    _327 = (int(gl_FragCoord.x) - placement_clip.x) >= (placement_clip.y - (placement_clip.y % 4));
+                    _515 = (int(gl_FragCoord.x) - placement_clip.x) >= (placement_clip.y - (placement_clip.y % 4));
                 }
                 else
                 {
-                    _327 = _310;
+                    _515 = _498;
                 }
-                if (_327)
+                if (_515)
                 {
                     after.x = before.xyw.x;
                     after.y = before.xyw.y;

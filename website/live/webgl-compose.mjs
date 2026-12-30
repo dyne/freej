@@ -261,9 +261,39 @@ void main() {
   }
 }`
 
+const svgPlacementFragment = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D sourceTexture;
+uniform ivec4 destination;
+uniform ivec4 crop;
+uniform ivec2 controls;
+layout(location = 0) out uvec4 pixel;
+
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  ivec2 rel = at - destination.xy;
+  if (any(lessThan(rel, ivec2(0))) || any(greaterThanEqual(rel, destination.zw)) ||
+      any(lessThan(at, crop.xy)) || any(greaterThanEqual(at, crop.zw)) || controls.x == 0) {
+    pixel = uvec4(0);
+    return;
+  }
+  ivec2 size = textureSize(sourceTexture, 0);
+  int turns = controls.y & 3;
+  ivec2 oriented = (turns & 1) != 0 ? size.yx : size;
+  ivec2 uv = (2 * rel + 1) * oriented / (2 * destination.zw);
+  ivec2 p = turns == 1 ? ivec2(uv.y, size.y - 1 - uv.x) :
+    turns == 2 ? size - 1 - uv : turns == 3 ? ivec2(size.x - 1 - uv.y, uv.x) : uv;
+  if ((controls.y & 4) != 0) p.x = size.x - 1 - p.x;
+  if ((controls.y & 8) != 0) p.y = size.y - 1 - p.y;
+  pixel = texelFetch(sourceTexture, p, 0);
+  pixel.a = (pixel.a * uint(controls.x) + 127u) / 255u;
+}`
+
 function inputs(node) {
   if (node.kind === 'source' || node.kind === 'generate') return []
-  if (node.kind === 'color' || node.kind === 'gaussian' || node.kind === 'convolution' || node.kind === 'glow')
+  if (['color', 'gaussian', 'convolution', 'glow', 'svg-placement'].includes(node.kind))
     return [node.source]
   if (node.kind === 'transition')
     return node.matte ? [node.first, node.second, node.matte] : [node.first, node.second]
@@ -304,7 +334,7 @@ export function planComposition(graph, { fuseColor = true } = {}) {
       effectPasses += spatialPasses
     } else {
       if (node.kind !== 'source') passes++
-      if (node.kind === 'color' || node.kind === 'transition' || node.kind === 'convolution') effectPasses++
+      if (['color', 'transition', 'convolution', 'svg-placement'].includes(node.kind)) effectPasses++
     }
     if (node.kind === 'generate') generationPasses++
     for (const input of inputs) if (--remaining[input] === 0) --live
@@ -314,8 +344,8 @@ export function planComposition(graph, { fuseColor = true } = {}) {
 
 export function createWebglCompositor(gl, budget = compositionBudget, { retainSources = false } = {}) {
   const slots = []
-  // These shadows own their bytes. WASI may reuse the same address for any
-  // producer on its next tick, so an address or node ID is never a cache key.
+  // Ordinary sources retain owned byte shadows. SVG producers supply stable
+  // immutable keys for this context and extent, independent of WASI addresses.
   const sourceBytes = new Map()
   const alpha = new Uint32Array(256)
   let width = 0, height = 0, bytes = 0
@@ -326,6 +356,7 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
   let gaussianProgram, gaussianDirection, gaussianRadius, gaussianWeights
   let convolutionProgram, convolutionWeights, convolutionBias
   let glowProgram, glowControls, glowTint
+  let svgProgram, svgDestination, svgCrop, svgControls
 
   function close() {
     sourceBytes.clear()
@@ -338,8 +369,25 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
     if (gaussianProgram) gl.deleteProgram(gaussianProgram)
     if (convolutionProgram) gl.deleteProgram(convolutionProgram)
     if (glowProgram) gl.deleteProgram(glowProgram)
+    if (svgProgram) gl.deleteProgram(svgProgram)
     framebuffer = program = colorProgram = transitionProgram = generateProgram = gaussianProgram = null
-    convolutionProgram = glowProgram = null
+    convolutionProgram = glowProgram = svgProgram = null
+  }
+
+  function setSvgPlacement(node, texture) {
+    if (!svgProgram) {
+      svgProgram = createWebglProgram(gl, svgPlacementFragment, 'SVG raster placement')
+      gl.useProgram(svgProgram)
+      gl.uniform1i(requireUniform(gl, svgProgram, 'sourceTexture'), 0)
+      svgDestination = requireUniform(gl, svgProgram, 'destination')
+      svgCrop = requireUniform(gl, svgProgram, 'crop')
+      svgControls = requireUniform(gl, svgProgram, 'controls')
+    } else gl.useProgram(svgProgram)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+    gl.uniform4i(svgDestination, node.x, node.y, node.w, node.h)
+    gl.uniform4iv(svgCrop, node.clip)
+    gl.uniform2i(svgControls, node.opacity, node.flags)
   }
 
   function makeTexture() {
@@ -406,19 +454,17 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
     return true
   }
 
-  // Keep a previous generation at each position. Unchanged bytes can
-  // claim a texture from another position when a graph changes shape.
-  function rememberSource(texture, id, words) {
+  function rememberSource(texture, id, words, asset, raster) {
     for (const [other, saved] of sourceBytes) {
-      if (other !== texture && saved.id === id) sourceBytes.delete(other)
+      if (other !== texture && !asset && !saved.asset && saved.id === id) sourceBytes.delete(other)
     }
-    sourceBytes.set(texture, { id, words })
+    sourceBytes.set(texture, { id, words, asset, raster })
   }
 
-  function uploadSource(texture, pixels, words, id, counts) {
+  function uploadSource(texture, pixels, words, id, counts, asset, raster) {
     sourceBytes.delete(texture)
     upload(texture, pixels, counts)
-    if (words) rememberSource(texture, id, words.slice())
+    if (asset || words) rememberSource(texture, id, words?.slice(), asset, raster)
   }
 
   function uploadRgba(pixels, counts) {
@@ -644,10 +690,17 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
     // used later in the graph cannot be mistaken for an idle scratch slot.
     const prepared = new Map(), claimed = new Set()
     for (const { id, node } of steps) if (node.kind === 'source') {
-      const pixels = sourcePixels(id), words = packedWords(pixels)
-      const texture = words && slots.find(slot => !claimed.has(slot) && matchesSource(slot, words))
+      const { asset, raster } = node
+      const keyed = retainSources && asset
+      const pixels = keyed ? null : sourcePixels(id)
+      const words = pixels && packedWords(pixels)
+      const texture = slots.find(slot => {
+        if (claimed.has(slot)) return false
+        const saved = sourceBytes.get(slot)
+        return keyed ? saved?.asset === asset && saved.raster === raster : words && matchesSource(slot, words)
+      })
       if (texture) claimed.add(texture)
-      prepared.set(id, { pixels, words, texture, saved: texture ? sourceBytes.get(texture).words : null })
+      prepared.set(id, { pixels, words, texture, saved: sourceBytes.get(texture), asset: keyed || undefined, raster })
     }
     const available = slots.filter(texture => !claimed.has(texture))
     const remaining = uses.slice()
@@ -674,17 +727,22 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
       return victim
     }
     function source(id) {
-      const { pixels, words, saved, texture: retained } = prepared.get(id)
+      const { pixels, words, texture: retained, saved, asset, raster } = prepared.get(id)
       prepared.delete(id)
       if (retained) {
-        rememberSource(retained, id, saved)
+        // A reordered ordinary source can change another claimed slot's
+        // position metadata before this source reaches its first draw.
+        rememberSource(retained, id, saved.words, asset, raster)
         return retained
       }
       // A changed source replaces its own old upload before taking
       // scratch or evicting an unrelated cached source.
-      const previous = available.findIndex(slot => sourceBytes.get(slot)?.id === id)
+      const previous = available.findIndex(slot => {
+        const saved = sourceBytes.get(slot)
+        return asset ? saved?.asset === asset : saved && !saved.asset && saved.id === id
+      })
       const texture = previous >= 0 ? available.splice(previous, 1)[0] : acquire()
-      uploadSource(texture, pixels, words, id, counts)
+      uploadSource(texture, pixels ?? sourcePixels(id), words, id, counts, asset, raster)
       return texture
     }
     counts.texture_peak_bytes = slots.length * bytes
@@ -709,12 +767,14 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
             setTransition(node, textures[node.first], textures[node.second], textures[node.matte])
           else if (node.kind === 'generate') setGenerator(node)
           else if (node.kind === 'convolution') setConvolution(node, textures[node.source], target)
+          else if (node.kind === 'svg-placement') setSvgPlacement(node, textures[node.source])
           else setComposition(node, textures[node.background], textures[node.foreground])
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
           if (node.kind === 'color') counts.color_passes++
           else if (node.kind === 'transition') counts.transition_passes++
           else if (node.kind === 'generate') counts.generation_passes++
           else if (node.kind === 'convolution') counts.spatial_passes++
+          else if (node.kind === 'svg-placement') counts.svg_placement_passes++
           else counts.composition_passes++
           counts.draw_passes++
           const pass = node.kind === 'blend' || node.kind === 'over' ? 'composition' : node.kind

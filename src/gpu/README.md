@@ -319,6 +319,19 @@ are available. The texture cache pins those uploads through submissions and
 preserves unrelated frozen generations while capacity allows. Streaming
 uploads recycle eligible streaming entries, and a newer generation of the
 same source can recycle its own completed upload.
+Unfiltered LunaSVG layers publish a stable immutable native frame for each
+target raster. Placement draws retain that upload using the layer incarnation,
+frame generation, layout and device epoch. Filtered SVG layers use independent
+mutable inputs. Expired SVG publications release idle source textures and
+transfer buffers once the upload and consumer fences have retired.
+On an SDL viewport, `LunaSvgLayer.placeRaster(options)` opts into nearest
+post-raster placement with straight-alpha source-over. It accepts the same
+integer box, byte opacity, axis flips, quarter turns, and viewport crop as
+the web option. `hitTestPlaced(x, y)` maps viewport pixels through the
+current placement into the SVG bounding-box hit test. This display mode uses
+its own box and sampling controls until `placeRaster(null)` restores ordinary
+layer blitting. The offscreen SDL CPU path and GPU recovery use the same
+geometry and byte rules. See `scripts/javascript/examples/svg-placement.js`.
 Captured bytes for the same committed GPU canvas revision share an immutable
 lease after its first successful readback. A forced observation leaves the
 recovery seed unchanged. The canvas retains a seed only through its explicit

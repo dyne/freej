@@ -26,6 +26,9 @@
 #include <config.h>
 #include <layer.h>
 #include <image_layer.h>
+#ifdef WITH_LUNASVG
+#include "lunasvg_layer.h"
+#endif
 #ifdef FREEJ_WITH_BLENDER
 #include <blender_layer.h>
 #endif
@@ -165,9 +168,17 @@ void Layer::thread_setup() {
 
 void Layer::thread_loop() {
   freej_media::PlanePublication publication(this);
-  publish_frame(sample_source());
+  sample_and_publish();
   fps.calc();
   fps.delay();
+}
+
+void Layer::sample_and_publish() {
+#ifdef WITH_LUNASVG
+  auto *svg = dynamic_cast<LunaSvgLayer *>(this);
+  if (svg && typeid(*svg) == typeid(LunaSvgLayer) && svg->publish_retained_frame()) return;
+#endif
+  publish_frame(sample_source());
 }
 
 void *Layer::sample_source() {
@@ -191,7 +202,7 @@ bool Layer::samples_on_show_clock() const {
 void Layer::sample_show(double seconds) {
   if (!cafudda()) return;
   show_sample_time_ = seconds;
-  try { publish_frame(sample_source()); }
+  try { sample_and_publish(); }
   catch (...) { show_sample_time_.reset(); throw; }
   show_sample_time_.reset();
 }

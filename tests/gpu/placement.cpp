@@ -11,6 +11,13 @@
 #include <cmath>
 #include <limits>
 
+#ifdef WITH_LUNASVG
+#include "engine/frame_diagnostics.h"
+#include "engine/plane_access.h"
+#include "lunasvg_layer.h"
+#include <context.h>
+#endif
+
 using namespace freej_gpu;
 using freej_gpu_test::require;
 using freej_gpu_test::Tile;
@@ -27,6 +34,233 @@ struct Case {
 void save(const std::filesystem::path &path,const std::vector<unsigned char> &bytes) {
   std::ofstream out(path,std::ios::binary);out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());require(bool(out),"capture write");
 }
+#ifdef WITH_LUNASVG
+void check_svg(DeviceOwner &owner, const std::filesystem::path &output) {
+  using namespace freej_engine;
+  constexpr std::string_view xml =
+      R"(<svg width="16" height="8"><g id="ink" fill="#204060"><rect width="16" height="8"/></g></svg>)";
+  Context context;
+  auto *screen = new SdlScreen(true);
+  require(screen->init(width, height, 32) && context.add_screen(screen), "SVG replay viewport");
+  context.show_frame_output = [](ViewPort &) {};
+  LunaSvgLayer layer;
+  require(layer.init(16, 8, 32) && layer.load_svg(xml) && screen->add_layer(&layer) && layer.set_blit("SDL"),
+          "Attach retained SVG to the production show clock");
+  observation::Ledger ledger(4096, 4096);
+  observation::active = &ledger;
+  struct ResetObservation { ~ResetObservation() { observation::active = nullptr; } } reset;
+
+  auto epoch = owner.generation();
+  std::unique_ptr<PlacementRenderer> renderer;
+  auto draw = [&](unsigned target, bool sample, std::uint32_t expected) {
+    auto sources = freeze_layers(*screen, epoch, true);
+    require(sources.size() == 1, "Freeze one immutable SVG");
+    const unsigned w = target == 1 ? width : width + 7, h = target == 1 ? height : height + 5;
+    sources.push_back(sources.front());
+    sources[1].geometry.x += 16;
+    require(owner.operate(epoch, [&](auto *device) {
+      if (!renderer) renderer = std::make_unique<PlacementRenderer>(device);
+      auto &pool = owner.resources(epoch);
+      const auto a = plan_placement(sources[0], w, h), b = plan_placement(sources[1], w, h);
+      require(a.supported() && b.supported(), "Both placements reach the native textured draw");
+      const auto admission = pool.begin(target, w, h, sample, sources);
+      require(bool(admission.token), admission.reason);
+      require(pool.submit(admission.token, [&](auto *command, auto *texture, const auto &textures) {
+        require(textures[0] == textures[1], "Shared placements must bind one actual GPU texture");
+        renderer->encode(command, texture, w, h, {a, b}, textures);
+      }) && pool.drain(), "Submit and complete the GPU draw");
+      if (sample) {
+        std::vector<unsigned char> pixels;
+        require(pool.read(admission.token, pixels) && pixels.size() == w * h * 4, "Read validation frame");
+        const auto channel = [&](unsigned shift) { return static_cast<unsigned char>(expected >> shift); };
+        for (const unsigned x : {0u, 16u}) {
+          const std::vector<unsigned char> want{channel(16), channel(8), channel(0), channel(24)};
+          require(std::equal(want.begin(), want.end(), pixels.begin() + x * 4), "Exact sampled SVG bytes");
+        }
+        save(output / ("svg-" + std::to_string(epoch) + "-" + std::to_string(context.show_frame) +
+                       "-" + std::to_string(target) + ".rgba"), pixels);
+      }
+      require(pool.release(admission.token), "Release SVG target");
+    }), "Operate native Vulkan SVG draw");
+  };
+  auto uploaded = [&] {
+    std::uint64_t result = 0;
+    require(owner.operate(epoch, [&](auto *) { result = owner.resources(epoch).uploads().upload_record.calls; }),
+            "Read actual upload commands");
+    return result;
+  };
+  auto tick = [&] {
+    observation::Phase phase(observation::Stage::native_callback);
+    context.cafudda(0);
+  };
+
+  tick();
+  auto original = FrameAccess::layer(layer);
+  require(original && original->pixels[0] == 0xff204060u, "Published straight ARGB word");
+  draw(1, true, original->pixels[0]);
+  draw(2, true, original->pixels[0]);
+  for (unsigned i = 0; i < 300; ++i) {
+    tick();
+    require(FrameAccess::layer(layer) == original, "Every hold reuses the originally published generation");
+    draw(i % 2 + 1, false, 0);
+  }
+  require(uploaded() == 1, "Both outputs use one upload across 300 holds");
+  const auto ink = layer.by_id("ink");
+  layer.with_svg_document([&](auto &svg) { require(svg.setFill(ink, "#a02040"), "Ancestor recolor"); });
+  tick();
+  auto recolored = FrameAccess::layer(layer);
+  require(recolored != original && original->pixels[0] == 0xff204060u, "Held snapshot survived recolor");
+  draw(1, true, 0xffa02040u);
+  draw(2, true, 0xffa02040u);
+  require(uploaded() == 2, "One edit uploads once for both outputs");
+  original.reset();
+  recolored.reset();
+  layer.close();
+  for (int i = 0; i < 2; ++i) {
+    auto replacement = std::make_unique<LunaSvgLayer>();
+    replacement->set_name("svg-successive-owner");
+    require(replacement->init(16, 8, 32) && replacement->load_svg(xml), "Replacement SVG instance");
+    require(!replacement->set_matrix(ink, {}), "Stale handle cannot affect replacement");
+    screen->rem_layer(&layer);
+    require(screen->add_layer(replacement.get()) && replacement->set_blit("SDL"), "Attach replacement");
+    tick();
+    draw(1, false, 0);
+    screen->rem_layer(replacement.get());
+  }
+  require(uploaded() == 4, "Destroyed and replaced assets require fresh transfers even for identical bytes");
+  require(owner.operate(epoch, [&](auto *) {
+    auto &pool = owner.resources(epoch);
+    pool.detach(1);
+    pool.detach(2);
+    require(pool.drain() && pool.stats().bytes == 0, "Released SVG entries and output targets retire after fences");
+  }), "Retire SVG texture cache");
+  require(layer.load_svg(xml) && screen->add_layer(&layer) && layer.set_blit("SDL"), "Reopen SVG");
+  tick();
+  const auto reopened = FrameAccess::layer(layer);
+  draw(1, true, 0xff204060u);
+  require(uploaded() == 5, "Reopened SVG requires a fresh actual transfer");
+  renderer.reset();
+  owner.lose();
+  require(!owner.operate(epoch, [](auto *) {}), "Device loss revokes the old epoch");
+  require(owner.start(Mode::vulkan).generation != epoch && owner.state() == DeviceState::ready,
+          "Start a fresh device epoch");
+  epoch = owner.generation();
+  tick();
+  require(FrameAccess::layer(layer) == reopened, "Retry keeps the existing immutable CPU generation");
+  draw(1, true, 0xff204060u);
+  require(uploaded() == 1, "Fresh device epoch requires an actual transfer");
+  renderer.reset();
+  screen->rem_layer(&layer);
+
+  ledger.finish();
+  std::uint64_t rasters = 0, unpacks = 0;
+  for (const auto &span : ledger.spans()) {
+    const auto calls = span.counts[unsigned(observation::Counter::calls)].value;
+    if (span.stage == observation::Stage::raster) rasters += calls;
+    if (span.stage == observation::Stage::conversion) unpacks += calls;
+  }
+  require(rasters == 5 && unpacks == 5, "Native raster and unpack counters across holds, recolor and replacements");
+  std::cout << "PASS gpu-svg-reuse: 300 holds, 2 output extents, 5 rasters, 5 unpacks, 6 uploads, zero retired payload bytes\n";
+}
+
+void check_svg_motion(DeviceOwner &owner, const std::filesystem::path &output) {
+  Context context;
+  auto *screen = new SdlScreen(true);
+  require(screen->init(width, height, 32) && context.add_screen(screen), "SVG motion viewport");
+  context.show_frame_output = [](ViewPort &) {};
+  LunaSvgLayer layer;
+  require(layer.init(8, 8, 32) && layer.load_svg(R"(<svg width="8" height="8">
+      <rect width="4" height="8" fill="#204060"/><rect x="4" width="4" height="6" fill="#e06020"/>
+      </svg>)") && screen->add_layer(&layer), "Attach asymmetric SVG raster for motion");
+  const auto epoch = owner.generation();
+  std::unique_ptr<PlacementRenderer> renderer;
+  freej_engine::FrameLease original;
+  constexpr std::uint32_t background = 0x60308010u;
+  constexpr std::array<float, 4> clear{48 / 255.f, 128 / 255.f, 16 / 255.f, 96 / 255.f};
+  // Forward-map each source texel and solve nearest center by distance.
+  // Enumeration chooses the higher coordinate on a tie.
+  const auto closest = [](int at, int n, int size) {
+    int best = 0, distance = INT32_MAX;
+    for (int i = 0; i < n; ++i) {
+      const auto d = std::abs((2 * i + 1) * size - (2 * at + 1) * n);
+      if (d <= distance) { best = i; distance = d; }
+    }
+    return best;
+  };
+  for (int tick = 0; tick < 40; ++tick) {
+    freej_svg::Placement p{tick % 17 - 5, tick % 7 - 3, 5 + tick % 6, 6 + tick % 5,
+                          tick % 3 == 0 ? 128 : 255, tick % 4, bool(tick & 4), bool(tick & 8),
+                          {2, 1, 21, 17}};
+    if (tick == 39) p.width = 0;
+    freej_engine::FrameAccess::set_svg_placement(layer, p);
+    context.cafudda(0);
+    auto current = freej_engine::FrameAccess::layer(layer);
+    if (!original) original = current;
+    require(current && current == original, "Post-raster motion preserves the SVG generation");
+    const auto sources = freeze_layers(*screen, epoch, true);
+    require(sources.size() == 1, "Capture motion as a separate immutable placement");
+    auto plan = plan_placement(sources.front(), width, height);
+    require(plan.supported(), plan.reason);
+
+    std::array<std::uint32_t, 64> oriented{};
+    for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
+      int u = p.flipX ? 7 - x : x, v = p.flipY ? 7 - y : y;
+      for (int turns = 0; turns < p.turns; ++turns) {
+        const int next = 7 - v;
+        v = u;
+        u = next;
+      }
+      oriented[v * 8 + u] = x < 4 ? 0xff204060u : y < 6 ? 0xffe06020u : 0;
+    }
+    std::vector<unsigned char> expected(width * height * 4), cpu(expected.size()), gpu;
+    auto *surface = screen->sdl_screen;
+    require(SDL_FillSurfaceRect(surface, nullptr, background), "Independent CPU canvas initialization");
+    screen->blit(&layer);
+    for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
+      std::uint32_t pixel = background;
+      if (x >= 2 && x < 21 && y >= 1 && y < 17 && x >= p.x && x < p.x + p.width &&
+          y >= p.y && y < p.y + p.height) {
+        const auto src = oriented[closest(y - p.y, 8, p.height) * 8 + closest(x - p.x, 8, p.width)];
+        const auto a = src ? p.opacity : 0;
+        const auto b = 96 * (255 - a), den = 255 * a + b;
+        pixel = ((den + 127) / 255) << 24;
+        for (const int shift : {0, 8, 16}) {
+          const auto channel = ((src >> shift & 255) * a * 255 + (background >> shift & 255) * b + den / 2) / den;
+          pixel |= channel << shift;
+        }
+      }
+      freej_pixels::pack_rgba(expected.data() + (y * width + x) * 4, pixel);
+      const auto *pixels = static_cast<const std::uint32_t *>(surface->pixels);
+      freej_pixels::pack_rgba(cpu.data() + (y * width + x) * 4, pixels[y * (surface->pitch / 4) + x]);
+    }
+    require(cpu == expected, "Native CPU placement against independent forward-motion oracle");
+    require(owner.operate(epoch, [&](auto *device) {
+      if (!renderer) renderer = std::make_unique<PlacementRenderer>(device);
+      auto &pool = owner.resources(epoch);
+      const auto result = pool.begin(1, width, height, true, sources, true);
+      require(bool(result.token), result.reason);
+      require(pool.submit_composite(result.token, [&](auto *command, auto *target, auto *scratch, const auto &textures) {
+        renderer->composite(command, target, scratch, width, height, {plan}, textures, clear);
+      }) && pool.drain() && pool.read(result.token, gpu) && pool.release(result.token), "Native SVG motion draw");
+      require(pool.uploads().upload_record.calls == 1, "No extra actual uploads during SVG motion");
+    }), "Operate SVG motion pass");
+    const auto label = std::to_string(tick);
+    save(output / (label + ".reference.rgba"), expected);
+    save(output / (label + ".cpu.rgba"), cpu);
+    save(output / (label + ".gpu.rgba"), gpu);
+    require(gpu == expected, "Native GPU placement against independent forward-motion oracle");
+  }
+  screen->rem_layer(&layer);
+  require(!freej_engine::FrameAccess::svg_placement(layer) && screen->add_layer(&layer),
+          "Detaching retires placement before the SVG layer is attached again");
+  context.cafudda(0);
+  const auto reattached = freeze_layers(*screen, epoch, true);
+  require(reattached.size() == 1 && !reattached.front().raster_placement,
+          "A fresh attachment uses ordinary placement");
+  screen->rem_layer(&layer);
+  std::cout << "PASS gpu-svg-motion: 40 exact CPU/Vulkan pairs including singular, 4 rotations, clips, flips and edge ties; one upload\n";
+}
+#endif
 }
 int main(int argc,char **argv) {
   if(argc!=3)return 2;
@@ -37,6 +271,18 @@ int main(int argc,char **argv) {
     DeviceOwner owner;const auto observation=owner.start(Mode::vulkan);
     if(owner.state()!=DeviceState::ready) return observation.state==ProbeState::no_device || observation.state==ProbeState::missing_loader?77:1;
     const auto epoch=observation.generation;
+#ifdef WITH_LUNASVG
+    if (std::string_view(argv[2]) == "svg-reuse") {
+      check_svg(owner, output);
+      owner.retire();
+      return 0;
+    }
+    if (std::string_view(argv[2]) == "svg-motion") {
+      check_svg_motion(owner, output);
+      owner.retire();
+      return 0;
+    }
+#endif
     Json deviceInfo;
     require(owner.operate(epoch,[&](auto *device) {
       const auto props=SDL_GetGPUDeviceProperties(device);

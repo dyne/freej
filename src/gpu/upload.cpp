@@ -88,6 +88,8 @@ struct UploadCache::Entry {
   std::uint64_t bytes = 0;
   bool abandoned = false;
   bool frozen = false;
+  bool retained_svg = false;
+  std::weak_ptr<const freej_engine::Frame> svg_publication;
   ~Entry() {
     if (command) SDL_CancelGPUCommandBuffer(command);
     if (fence) {
@@ -161,6 +163,9 @@ void UploadCache::poll() {
     SDL_ReleaseGPUFence(device_, entry->fence); entry->fence=nullptr;
     if (budget_) ++budget_->fence_releases;
   }
+  std::erase_if(entries_, [](const auto &entry) {
+    return entry->retained_svg && entry->svg_publication.expired() && entry.use_count() == 1 && !entry->fence;
+  });
 }
 void UploadCache::abandon() {
   if (!DeviceOwner::is_native_thread()) throw std::logic_error("native resource abandonment required");
@@ -257,8 +262,14 @@ UploadResult UploadCache::get(const FrozenDraw &draw, PixelEncoding encoding, Re
   if (frame.pixels.size() > std::numeric_limits<std::size_t>::max() / 4 ||
       frame.layout.stride_bytes > std::uint64_t(std::numeric_limits<std::int64_t>::max()))
     return {nullptr, "size-overflow"};
-  return get(draw.image, {frame.pixels.data(), frame.pixels.size() * 4, 0,
-      std::int64_t(frame.layout.stride_bytes), encoding},retention);
+  auto result = get(draw.image, {frame.pixels.data(), frame.pixels.size() * 4, 0,
+      std::int64_t(frame.layout.stride_bytes), encoding}, frame.retained_svg ? Retention::frozen : retention);
+  if (result && frame.retained_svg) {
+    auto *entry = static_cast<Entry *>(result.lifetime.get());
+    entry->retained_svg = true;
+    entry->svg_publication = draw.frame;
+  }
+  return result;
 }
 
 UploadResult UploadCache::get(const ImageKey &key, PixelRows rows, Retention retention) {
@@ -302,6 +313,8 @@ UploadResult UploadCache::get(const ImageKey &key, PixelRows rows, Retention ret
   } catch (const std::bad_alloc &) { return {nullptr, "host-allocation"}; }
   entry->key = key; entry->encoding = rows.encoding; entry->device = device_;
   entry->frozen=retention==Retention::frozen;
+  entry->retained_svg = false;
+  entry->svg_publication.reset();
   entry->budget=budget_; entry->bytes=valid.bytes;
   SDL_GPUTextureCreateInfo texture{};
   texture.type = SDL_GPU_TEXTURETYPE_2D;

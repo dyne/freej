@@ -155,6 +155,7 @@ properties after each frame, and the canvas clip needs to cover the full frame.
 Scale the canvas with CSS to change its on-page size while keeping the scene's
 logical resolution. The optional frame counters report uploads, composition
 passes, `color_passes`, `transition_passes`, `generation_passes`, `spatial_passes`, `plugin_updates`,
+`svg_rasters`, `svg_unpacks`,
 total draws, allocated texture bytes, peak texture storage, fallbacks,
 worker bitmap transfer and logical canvas presentation. Bitmap transfer byte
 counts remain unknown because the browser manages its internal copies.
@@ -167,11 +168,33 @@ submitted draws. Indexed delivery observes the final logical bytes.
 
 The worker reuses texture slots after the last sampling command in its
 ordered WebGL context. It waits for the frame fence before accepting a new
-frame into that pool. Texture slots that still contain a CPU source keep an
-owned copy of its packed bytes. A later source can reuse the upload while all
-bytes match, including hidden RGB. Resize, context loss and retirement clear
-the copies with the textures. The worker reserves matching sources before
-recording draws and uses separate scratch where the texture budget allows.
+frame into that pool. A retained SVG raster has an immutable identity for its
+asset, raster revision and output extent. Multiple placements can use one
+upload. Edits produce new rasters, and the bounded packed cache skips repeated
+conversion to the worker's BGRA format on holds. The counters report whole SVG
+rasters and SVG conversions separately from actual texture uploads. Ordinary
+CPU sources can reuse an upload while all packed bytes match, including hidden
+RGB. Resize, context loss and retirement clear the source entries with the
+textures. The worker reserves matching textures before recording draws and
+uses separate scratch where the texture budget allows.
+
+`frame.svg(asset, placement)` samples the retained SVG raster in a destination
+box. The optional object accepts integer `x` and `y`, `width` and `height`
+(defaulting to the frame extent), byte `opacity` (0–255), boolean `flipX` and
+`flipY`, clockwise `rotate` (0, 90, 180 or 270), and viewport
+`crop: [left, top, right, bottom]` with exclusive right and bottom edges.
+The source axes flip before rotation, then the image scales to the box.
+Sampling uses destination pixel centers, with an exact tie choosing the
+higher oriented source coordinate. A zero-sized box or zero opacity contributes
+transparent pixels. `asset.hitTestPlaced(x, y, placement)` maps logical canvas
+coordinates to that same sampled pixel. It retains the SVG bounding-box pick
+rule, including transparent holes. The separate `hitTestPixels` and
+`renderElement` methods continue to use their SVG raster coordinates.
+`svg_placement_passes` reports submitted WebGL placement draws.
+
+Open `examples/svg.html?placement=bitmap&renderer=webgl2` to move the rendered
+bolt and select the recolorable square. For an authored path, stroke, mask, or
+arbitrary rotation, edit the SVG document.
 A changed source can replace its old upload without discarding other sources.
 When the pool is full, an unused cached source can make room for a draw.
 Texture counters include retained GPU slots. The worker owns at most one

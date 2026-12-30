@@ -8,10 +8,12 @@
 </style>
 <h1>Animate and recolor an SVG</h1>
 <p>Play the scene, then click the square to change its color.</p>
-<p><a href="./bolt-washer.svg">SVG source</a> · <a href="./retained-svg.js">Scene script</a></p>
-<canvas id="output" width="320" height="192" aria-label="Rotating bolt and a recolorable square"></canvas>
+<p><a href="./bolt-washer.svg">SVG source</a> · <a id="script-link" href="./retained-svg.js">Scene script</a>
+  · <a href="?placement=bitmap">Move the rendered SVG</a></p>
+<canvas id="output" width="320" height="192" aria-label="Bolt and a recolorable square"></canvas>
 <p>
   <button id="play" type="button">Play</button>
+  <button id="pause" type="button">Pause</button>
   <button id="stop" type="button">Stop</button>
   <output id="status">Ready</output>
 </p>
@@ -20,14 +22,22 @@
   import { createFreejPlayer } from '../player.mjs'
 
   const get = id => document.getElementById(id)
+  const query = new URLSearchParams(location.search)
+  const placed = query.get('placement') === 'bitmap'
+  const renderer = query.get('renderer') === 'webgl2' ? 'webgl2' : 'cpu'
+  if (placed) {
+    get('scene').src = './placed-svg.js'
+    get('script-link').href = get('scene').src
+  }
   const status = get('status')
   const player = createFreejPlayer(get('output'), get('scene'), {
-    pointer: true,
+    pointer: true, renderer,
     onFrame() { status.value = 'Playing' },
     onError(error) { status.value = error.message }
   })
 
   get('play').onclick = () => player.play()
+  get('pause').onclick = () => { player.pause(); status.value = 'Paused' }
   get('stop').onclick = () => { player.stop(); status.value = 'Stopped' }
   window.addEventListener('pagehide', () => player.stop(), { once: true })
 </script>

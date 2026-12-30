@@ -32,7 +32,8 @@ async function verify(directory) {
     ['examples/glow.html', './glow.js', 'examples/glow.js'],
     ['examples/index.html', './player-example.mjs', 'examples/player-example.mjs'],
     ['examples/index.html', './scene.js', 'examples/scene.js'],
-    ['examples/svg.html', './retained-svg.js', 'examples/retained-svg.js']
+    ['examples/svg.html', './retained-svg.js', 'examples/retained-svg.js'],
+    ['examples/svg.html', './placed-svg.js', 'examples/placed-svg.js']
   ]) {
     assert.ok(assets[target], target)
     const text = await readFile(join(directory, owner), 'utf8')

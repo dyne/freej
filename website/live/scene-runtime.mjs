@@ -122,6 +122,7 @@ const shell = String.raw`
     viewportPoint(x, y) { return readAsset(this, "viewportPoint", x, y); }
     hitTest(x, y) { return selectFromAsset(this, "hitTest", x, y); }
     hitTestPixels(x, y) { return selectFromAsset(this, "hitTestPixels", x, y); }
+    hitTestPlaced(x, y, placement) { return selectFromAsset(this, "hitTestPlaced", x, y, placement); }
     stats() { return readAsset(this, "stats"); }
   };
 
@@ -170,9 +171,9 @@ installRender(function(time, width, height, input) {
       if (result && typeof result.then === "function") throw Error("vector callbacks must be synchronous");
       return layer(renderVector(commands));
     },
-    svg(asset) {
+    svg(asset, placement) {
       requireFrame();
-      return layer(renderSvg(assetRecord(asset).id));
+      return layer(renderSvg(assetRecord(asset).id, placement));
     },
     generator(id, controls = {}) { return effect(id, [], controls); },
     source(seed = 0xff000000) {
@@ -291,6 +292,8 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0 } =
     const offset = record ? wasm.freej_frame_graph(seconds, withInput ? 1 : 0)
       : withInput ? wasm.freej_frame_input(seconds) : wasm.freej_frame(seconds)
     stats?.add(sample, 'plugin_updates', wasm.freej_plugin_updates())
+    stats?.add(sample, 'svg_rasters', wasm.freej_svg_rasters?.() ?? 0)
+    stats?.add(sample, 'svg_unpacks', wasm.freej_svg_unpacks?.() ?? 0)
     if (!offset) throw new Error(text(wasm.freej_error()))
     return offset
   }

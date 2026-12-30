@@ -64,6 +64,7 @@ std::shared_ptr<Frame> FrameStore::prepare(const void *pixels, FrameLayout layou
 
   auto frame = reusable_ && reusable_.unique() ? std::move(reusable_) : std::make_shared<Frame>();
   frame->planes.reset();
+  frame->retained_svg = false;
   frame->layout = {layout.width, layout.height, row, layout.format};
   frame->pixels.resize(row / pixel_bytes * layout.height);
   const auto *source = static_cast<const char *>(pixels);
@@ -88,6 +89,7 @@ void FrameStore::publish(std::shared_ptr<Frame> frame) {
         std::chrono::steady_clock::now().time_since_epoch());
   }
   reusable_ = std::atomic_exchange(&current_, std::move(frame));
+  if (reusable_ && reusable_->retained_svg) reusable_.reset();
 }
 
 FrameLease FrameStore::acquire() const {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/frame_storage.h"
+#include "svg_raster_placement.h"
 #include <geometry.h>
 #include <cstdint>
 #include <string>
@@ -41,6 +42,7 @@ struct FrozenDraw {
   const char *(*cpu_sdl_fun)(void*,SDL_Rect*,SDL_Surface*,SDL_Rect*,Geometry*,Linklist<Parameter>*)=nullptr;
   Geometry geometry, transformed_geometry;
   freej_engine::FramePlacement placement;
+  std::optional<freej_svg::Placement> raster_placement;
   bool hidden = false, antialias = false, zooming = false, rotating = false, filtered = false;
   double angle = 0, zoom_x = 1, zoom_y = 1;
   int background = 0, blit_type = 0;

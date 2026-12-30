@@ -1,7 +1,8 @@
-// Private WASI frame descriptor, version 8. Words are little-endian u32
+// Private WASI frame descriptor, version 10. Words are little-endian u32
 // except over opacity (f64) and color amount (i32).
 // Header: version, node count, width, height, output ID (IDs start at 1).
-// Source: 0, offset, length, then zeros (top-down straight BGRA8).
+// Source: 0, offset, length, SVG instance lo/hi, raster lo/hi, 0, 0.
+// Sources are top-down straight BGRA8. Ordinary sources have zero identities.
 // Over:   1, background ID, foreground ID, little-endian float64 opacity, then zeros.
 // Blend:  3/4/6/7, destination ID, source ID, byte opacity, 0, left, top, right, bottom.
 // Color:  8, source ID, mode, amount, threshold, softness, key R, key G, key B.
@@ -11,10 +12,11 @@
 // Gaussian: 12, source ID, radius 1..8, nine u16 Q14 weights, then zeros.
 // Convolution: 13, source ID, i32 Q8 bias, nine i16 Q8 weights, then zeros.
 // Glow: 14, source ID, byte radius/threshold/spread/gain, RGB24, nine u16 Q14 weights and a zero u16.
+// SVG placement: 15, source ID, signed x/y, width/height, opacity and flags, two crop edge pairs.
 // Sources are immutable until the next evaluation. Input IDs precede uses.
 export const frameGraph = new WeakMap()
 
-const version = 8
+const version = 10
 const headerBytes = 20
 const nodeBytes = 36
 const maxNodes = 16
@@ -45,6 +47,7 @@ export function readFrameGraph(buffer, offset, width, height) {
 
   const nodes = []
   const ranges = [[offset, offset + tableBytes]]
+  const retained = new Map()
   for (let id = 1; id <= count; ++id) {
     const node = new DataView(buffer, offset + headerBytes + (id - 1) * nodeBytes, nodeBytes)
     const kind = word(node, 0)
@@ -52,15 +55,33 @@ export function readFrameGraph(buffer, offset, width, height) {
     const second = word(node, 2)
     const tail = [5, 6, 7, 8].map(index => word(node, index))
     if (kind === 0) {
-      if (second !== width * height * 4 || !inRange(first, second) || word(node, 3) || word(node, 4) || tail.some(Boolean) ||
-          ranges.some(([start, end]) => first < end && start < first + second))
+      const instance = node.getBigUint64(12, true)
+      const revision = node.getBigUint64(20, true)
+      const asset = instance ? instance.toString() : undefined
+      const raster = revision ? revision.toString() : undefined
+      const key = asset && `${asset}:${raster}`
+      const previous = retained.get(key)
+      if (second !== width * height * 4 || !inRange(first, second) || Boolean(asset) !== Boolean(raster) ||
+          tail[2] || tail[3] || (previous !== undefined ? previous !== first :
+            ranges.some(([start, end]) => first < end && start < first + second)))
         throw invalid()
-      ranges.push([first, first + second])
-      nodes.push(Object.freeze({ kind: 'source', offset: first, length: second }))
+      if (previous === undefined) ranges.push([first, first + second])
+      if (key) retained.set(key, first)
+      nodes.push(Object.freeze({ kind: 'source', offset: first, length: second, ...(asset && { asset, raster }) }))
     } else if (kind === 10 || kind === 11) {
       if (second > (kind === 10 ? 255 : 0) || word(node, 3) || word(node, 4) || tail.some(Boolean))
         throw invalid()
       nodes.push(Object.freeze({ kind: 'generate', solid: kind === 11, value: first, phase: second }))
+    } else if (kind === 15) {
+      const x = node.getInt32(8, true), y = node.getInt32(12, true)
+      const w = word(node, 4), h = word(node, 5), mode = word(node, 6)
+      const start = word(node, 7), end = word(node, 8)
+      const left = start & 65535, top = start >>> 16, right = end & 65535, bottom = end >>> 16
+      if (first < 1 || first >= id || !nodes[first - 1].asset || Math.abs(x) > 8192 || Math.abs(y) > 8192 ||
+          w > 8192 || h > 8192 || mode > 4095 || left > right || top > bottom || right > 8192 || bottom > 8192)
+        throw invalid()
+      nodes.push(Object.freeze({ kind: 'svg-placement', source: first, x, y, w, h,
+        opacity: mode & 255, flags: mode >>> 8, clip: Object.freeze([left, top, right, bottom]) }))
     } else if (kind === 8) {
       const mode = second
       const amount = node.getInt32(12, true)

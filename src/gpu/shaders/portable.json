@@ -140,7 +140,7 @@
             "storage_textures": 0,
             "vertex_inputs": []
           },
-          "input_sha256": "ecc97fa135ff3e321f24eb45e032c407560d4c7afb524792623a22ee32eb0298",
+          "input_sha256": "c0367b974bc4a05b858291282f29f05bc0b4c0f029adf151dbf7ed5f7a0da4cd",
           "bindings": {
             "uniforms": [
               {
@@ -160,7 +160,7 @@
             ]
           },
           "artifact": "placement.frag.spv",
-          "sha256": "ecc97fa135ff3e321f24eb45e032c407560d4c7afb524792623a22ee32eb0298"
+          "sha256": "c0367b974bc4a05b858291282f29f05bc0b4c0f029adf151dbf7ed5f7a0da4cd"
         },
         {
           "source": "placement.vert",
@@ -601,7 +601,7 @@
             "storage_textures": 0,
             "vertex_inputs": []
           },
-          "input_sha256": "ecc97fa135ff3e321f24eb45e032c407560d4c7afb524792623a22ee32eb0298",
+          "input_sha256": "c0367b974bc4a05b858291282f29f05bc0b4c0f029adf151dbf7ed5f7a0da4cd",
           "bindings": {
             "uniforms": [
               {
@@ -631,8 +631,8 @@
             ]
           },
           "artifact": "placement.frag.dxil",
-          "sha256": "32fbc2263a9e851af0d3be659ffd6f8fe7f5f7557ecb6dc879df2c8af64dc040",
-          "hlsl_sha256": "7372ef33673d4b9231aaab8811eb6fd9deddc63be577f57ca7a89c829b6f57dc"
+          "sha256": "ed37456b752a7374306c7ee71d65b12327dc72bb67699c787dd02acdc15de4f0",
+          "hlsl_sha256": "ce7f1a5a38872eca32eb310a46b3aedf30aefd58c31c34b2615b67e6af25adf8"
         },
         {
           "source": "placement.vert",
@@ -1121,7 +1121,7 @@
             "storage_textures": 0,
             "vertex_inputs": []
           },
-          "input_sha256": "ecc97fa135ff3e321f24eb45e032c407560d4c7afb524792623a22ee32eb0298",
+          "input_sha256": "c0367b974bc4a05b858291282f29f05bc0b4c0f029adf151dbf7ed5f7a0da4cd",
           "bindings": {
             "buffers": [
               0
@@ -1136,7 +1136,7 @@
             ]
           },
           "artifact": "placement.frag.msl",
-          "sha256": "8a83b8f8f825a42847f7a531a81b8dbd06c15a7c39e451d76b0c12fc15c00352"
+          "sha256": "e3f4bb1241c7b78079cfc3632c0627604bfae970c53f58e3b18b049100cc857d"
         },
         {
           "source": "placement.vert",

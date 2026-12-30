@@ -1,4 +1,6 @@
 #include "scene_svg.h"
+#include "svg_pixels.h"
+#include "svg_raster_js.h"
 
 #include <jsapi.h>
 #include <js/Array.h>
@@ -20,6 +22,7 @@ using Number = std::pair<const char *, double>;
 constexpr size_t maxAssets = 16;
 constexpr size_t maxXmlBytes = 2 * 1024 * 1024;
 constexpr int maxSize = 1024;
+constexpr std::size_t maxPackedBytes = 16 * 1024 * 1024;
 
 bool error(JSContext *cx, const char *message) {
     if (!JS_IsExceptionPending(cx))
@@ -122,6 +125,15 @@ bool asset_access(JSContext *cx, Document &document, Document::Target target, co
             }
             handle_result(result, op == "byId" ? document.byId(key) : document.query(key));
         }
+    } else if (op == "hitTestPlaced") {
+        double x, y;
+        freej_svg::Placement place{0, 0, target.width, target.height};
+        if (args.length() != 6 || !freej_svg::read_pick_coordinate(args[3], x) ||
+            !freej_svg::read_pick_coordinate(args[4], y) ||
+            !freej_svg::read_placement(cx, args[5], place))
+            return error(cx, "invalid SVG raster placement or pick coordinates");
+        if (auto pixel = place.pick(x, y, target.width, target.height, target.width, target.height))
+            handle_result(result, document.hitTestPixels(pixel->x + 0.5f, pixel->y + 0.5f, target));
     } else if (op == "viewportPoint" || op == "hitTest" || op == "hitTestPixels") {
         float x, y;
         if (args.length() != 5 || !number(args[3], x) || !number(args[4], y))
@@ -299,6 +311,7 @@ bool SceneSvgAssets::create(JSContext *cx, unsigned argc, JS::Value *vp) {
     xmlBytes_ += xml.size();
     args.rval().setInt32(static_cast<int32_t>(assets_.size()));
     assets_.push_back(std::move(asset));
+    borrowed_.emplace_back();
     return true;
 }
 
@@ -319,9 +332,41 @@ bool SceneSvgAssets::access(JSContext *cx, unsigned argc, JS::Value *vp) {
     return part_read(cx, *asset, part, args, op);
 }
 
-std::shared_ptr<const SvgDocument::Frame> SceneSvgAssets::render(JS::HandleValue asset) {
+std::shared_ptr<const SceneSvgAssets::Raster> SceneSvgAssets::render(JS::HandleValue asset) {
     const auto *selected = document(asset);
-    return selected ? selected->render(target_) : nullptr;
+    if (!selected) return {};
+    const auto instance = selected->root().generation;
+    const auto before = selected->stats().frameRasters;
+    const auto frame = selected->render(target_);
+    if (!frame) return {};
+    rasters += selected->stats().frameRasters - before;
+    auto &borrowed = borrowed_[asset.toInt32()];
+    for (auto entry = packed_.begin(); entry != packed_.end(); ++entry) {
+        if ((*entry)->asset != instance) continue;
+        if ((*entry)->revision == frame->raster) {
+            packed_.splice(packed_.begin(), packed_, entry);
+            return packed_.front();
+        }
+        packed_.erase(entry);
+        break;
+    }
+    if (auto held = borrowed.lock(); held && held->revision == frame->raster) return held;
+
+    auto raster = std::make_shared<Raster>(Raster{instance, frame->raster, {}});
+    raster->words.resize(std::size_t(frame->width) * frame->height);
+    for (int y = 0; y < frame->height; ++y) {
+        const auto *row = frame->pixels.data() + std::size_t(y) * frame->stride;
+        for (int x = 0; x < frame->width; ++x)
+            raster->words[y * frame->width + x] = freej_pixels::unpack_rgba(row + x * 4);
+    }
+    ++unpacks;
+    // Every asset in a scene has the same target. Cache ownership is bounded
+    // independently of the borrowed frame graph, which pins its own inputs.
+    while (packed_.size() >= maxPackedBytes / frame->pixels.size())
+        packed_.pop_back();
+    packed_.push_front(raster);
+    borrowed = raster;
+    return raster;
 }
 
 } // namespace freej

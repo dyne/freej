@@ -520,6 +520,13 @@ if(FREEJ_GPU_VULKAN_RESOLVED)
     add_test(NAME gpu-placement COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/placement.py"
         "$<TARGET_FILE:gpu-placement-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-placement")
     set_tests_properties(gpu-placement PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+    if(FREEJ_WITH_LUNASVG)
+        add_test(NAME gpu-svg-reuse COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/placement.py"
+            "$<TARGET_FILE:gpu-placement-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-svg-reuse" svg-reuse)
+        add_test(NAME gpu-svg-motion COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/placement.py"
+            "$<TARGET_FILE:gpu-placement-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-svg-motion" svg-motion)
+        set_tests_properties(gpu-svg-reuse gpu-svg-motion PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+    endif()
     add_executable(gpu-blend-driver gpu/blend.cpp
         "${PROJECT_SOURCE_DIR}/src/gpu/placement.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/snapshot.cpp"
         "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp"

@@ -38,12 +38,16 @@ public:
             operation(*document_);
     }
 private:
+    friend class Layer;
     bool replace_document(std::string_view xml, const char *filename);
+    __attribute__((visibility("hidden"))) bool publish_retained_frame();
+    __attribute__((visibility("hidden"))) std::shared_ptr<const freej::SvgDocument::Frame> sample_raster();
     void *feed() override;
 
     // Take the Layer lock first when both locks are needed.
     std::mutex drawing_mutex_;
     std::unique_ptr<freej::SvgDocument> document_;
+    std::weak_ptr<const freej::SvgDocument::Frame> published_raster_;
     // Only the Layer worker writes this, through feed() and the filter chain.
     std::vector<std::uint32_t> filter_input_;
 };

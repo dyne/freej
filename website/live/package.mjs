@@ -54,9 +54,10 @@ await build({
 for (const name of ['player.mjs', 'scene-runtime.mjs', 'shader-operations.mjs']) await stamp(name)
 await cp(join(source, 'examples'), join(outdir, 'examples'), { recursive: true })
 const artwork = await readFile(join(source, 'examples/bolt-washer.svg'), 'utf8')
-const svgScene = await readFile(join(source, 'examples/retained-svg.js'), 'utf8')
-await writeFile(join(outdir, 'examples/retained-svg.js'),
-  'const artwork = ' + JSON.stringify(artwork) + '\n' + svgScene)
+for (const name of ['retained-svg.js', 'placed-svg.js']) {
+  const svgScene = await readFile(join(source, 'examples', name), 'utf8')
+  await writeFile(join(outdir, 'examples', name), 'const artwork = ' + JSON.stringify(artwork) + '\n' + svgScene)
+}
 await cp(new URL('../../.agents/skills/freej/references/svg.md', import.meta.url),
   join(outdir, 'svg-reference.md'))
 const emblem = await readFile(new URL('../../tests/show-replay/liquid-emblem-live.js', import.meta.url), 'utf8')
@@ -71,7 +72,7 @@ function scene(frame, seconds) {
     return output;
 }
 `)
-for (const name of ['scene.js', 'retained-svg.js', 'liquid-emblem.js', 'color.js', 'transition.js', 'procedural.js', 'glow.js'])
+for (const name of ['scene.js', 'retained-svg.js', 'placed-svg.js', 'liquid-emblem.js', 'color.js', 'transition.js', 'procedural.js', 'glow.js'])
   await stamp('examples/' + name)
 
 async function versionExample(name, references) {
@@ -110,7 +111,8 @@ await versionExample('glow.html', {
 })
 await versionExample('svg.html', {
   '../player.mjs': playerURL,
-  './retained-svg.js': assetURL('examples/retained-svg.js', './retained-svg.js')
+  './retained-svg.js': assetURL('examples/retained-svg.js', './retained-svg.js'),
+  './placed-svg.js': assetURL('examples/placed-svg.js', './placed-svg.js')
 })
 const cell = value => String(value).replaceAll('|', '\\|').replace(/\s+/g, ' ')
 const registry = effects.map(effect => {

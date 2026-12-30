@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-driver, parent = sys.argv[1:]
+driver, parent, *selection = sys.argv[1:]
 parent = Path(parent).resolve()
 parent.mkdir(parents=True, exist_ok=True)
 output = Path(tempfile.mkdtemp(prefix='placement-', dir=parent))
@@ -34,6 +34,10 @@ def run(mode):
         print('Vulkan unavailable; software ICD required for qualification')
         sys.exit(77)
     if result.returncode: raise RuntimeError(f'driver exit {result.returncode}: {target}/driver.log')
+    if mode in ('svg-reuse', 'svg-motion'):
+        print(log.decode().strip())
+        print(f'SVG captures: {target}')
+        return []
     summary = json.loads((target/'results.json').read_text())
     if summary['frames'] != 20 or summary['texturedDraws'] != 18 or summary['fallbacks'] != 4 or summary['controls'] != 9:
         raise RuntimeError(('coverage', summary))
@@ -55,6 +59,11 @@ def run(mode):
         physicalGPU=False, qualification='actual Vulkan via selected ICD; no hardware claim'), indent=2)+'\n')
     return failures
 
+if selection in (['svg-reuse'], ['svg-motion']):
+    run(selection[0])
+    sys.exit(0)
+if selection:
+    raise ValueError(f'unknown placement selection {selection}')
 failures = run('normal')
 if failures: raise RuntimeError(f'CPU/GPU mismatch {failures}; {output}/normal/results.json')
 negative = run('shift')

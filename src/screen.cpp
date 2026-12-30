@@ -28,6 +28,7 @@
 #endif
 #include <ringbuffer.h>
 #include "engine/frame_storage.h"
+#include "engine/plane_access.h"
 #include "engine/live_viewport.h"
 #include "engine/surface_lock.h"
 #include "engine/composition_tick.h"
@@ -255,6 +256,7 @@ void ViewPort::rem_layer(Layer *lay) {
   }
 #endif
   lay->screen = nullptr;
+  freej_engine::FrameAccess::set_svg_placement(*lay, std::nullopt);
   lay->clear_frame();
   delete lay->blitter;
   lay->blitter = nullptr;
