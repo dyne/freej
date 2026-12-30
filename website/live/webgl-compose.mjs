@@ -155,6 +155,14 @@ void main() {
 // opaque copies, which are outside this pool.
 export const compositionBudget = 32 * 1024 * 1024
 
+export function fitsCanvasDevice(gl, width, height, hd = false) {
+  const texture = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+  const [viewportWidth, viewportHeight] = gl.getParameter(gl.MAX_VIEWPORT_DIMS)
+  const framebuffer = hd ? gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) : texture
+  return width <= Math.min(texture, viewportWidth, framebuffer) &&
+    height <= Math.min(texture, viewportHeight, framebuffer)
+}
+
 export function requireWebgl(condition, code, message) {
   if (!condition) throw Object.assign(new Error(message), { code })
 }
@@ -362,7 +370,8 @@ export function planComposition(graph, { fuseColor = true } = {}) {
   return { steps, uses, peak, passes, effectPasses, generationPasses }
 }
 
-export function createWebglCompositor(gl, budget = compositionBudget, { retainSources = false } = {}) {
+export function createWebglCompositor(gl, defaultBudget = compositionBudget, { retainSources = false } = {}) {
+  let budget = defaultBudget, hd = false
   const slots = []
   // Ordinary sources retain owned byte shadows. SVG producers supply stable
   // immutable keys for this context and extent, independent of WASI addresses.
@@ -430,12 +439,13 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
     return texture
   }
 
-  function resize(w, h) {
-    const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE)
-    const [maxWidth, maxHeight] = gl.getParameter(gl.MAX_VIEWPORT_DIMS)
+  function resize(w, h, plan) {
+    const limit = plan?.textureBudget ?? defaultBudget
     requireWebgl(Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 &&
-      w <= Math.min(maxTexture, maxWidth) && h <= Math.min(maxTexture, maxHeight) && w * h * 4 <= budget,
+      fitsCanvasDevice(gl, w, h, Boolean(plan)) && w * h * 4 <= limit,
     'webgl2-limits', 'The WebGL 2 limits cannot fit the scene.')
+    budget = limit
+    hd = Boolean(plan)
     sourceBytes.clear()
     for (const texture of slots.splice(0)) gl.deleteTexture(texture)
     width = w
@@ -463,7 +473,7 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
   }
 
   function packedWords(pixels) {
-    if (retainSources && pixels.byteLength === bytes && pixels.byteOffset % 4 === 0)
+    if (retainSources && !hd && pixels.byteLength === bytes && pixels.byteOffset % 4 === 0)
       return new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength / 4)
   }
 
@@ -712,6 +722,16 @@ export function createWebglCompositor(gl, budget = compositionBudget, { retainSo
     requireWebgl(graph.width === width && graph.height === height, 'webgl2-limits',
       'The frame graph extent differs from the scene textures.')
     if (peak * bytes > budget) return null
+    if (hd) {
+      // Complete attachment admission before submitting any pass. A failed
+      // reservation leaves the same evaluation available for CPU recovery.
+      try {
+        while (slots.length < peak) {
+          bindTarget(makeTexture())
+          counts.texture_bytes += bytes
+        }
+      } finally { gl.bindFramebuffer(gl.FRAMEBUFFER, null) }
+    }
     // Reserve cache hits before recording even the first draw. A source
     // used later in the graph cannot be mistaken for an idle scratch slot.
     const prepared = new Map(), claimed = new Set()

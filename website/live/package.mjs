@@ -4,7 +4,7 @@ import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WASI } from 'node:wasi'
 import { build } from 'esbuild'
-import { createSceneRuntime } from './scene-runtime.mjs'
+import { createSceneRuntime, hdSceneSourceLimit } from './scene-runtime.mjs'
 import { readShaderOperations } from '../../tools/gpu/shader-operations.mjs'
 
 const [input, output] = process.argv.slice(2)
@@ -49,6 +49,7 @@ await build({
   ...buildOptions,
   entryPoints: entryPoints(['player', 'scene-runtime', 'shader-operations']),
   define: { FREEJ_WORKER_URL: JSON.stringify('./' + assetURL('worker.mjs')),
+    FREEJ_HD_SCENE_SOURCE_LIMIT: JSON.stringify(hdSceneSourceLimit),
     FREEJ_SHADER_OPERATIONS: JSON.stringify(shaderOperations) }
 })
 for (const name of ['player.mjs', 'scene-runtime.mjs', 'shader-operations.mjs']) await stamp(name)
@@ -73,7 +74,7 @@ function scene(frame, seconds) {
 }
 `)
 for (const name of ['scene.js', 'retained-svg.js', 'placed-svg.js', 'liquid-emblem.js', 'color.js', 'transition.js',
-  'procedural.js', 'glow.js', 'audited-filters.js'])
+  'procedural.js', 'glow.js', 'audited-filters.js', 'hd-scene.js'])
   await stamp('examples/' + name)
 
 async function versionExample(name, references) {
@@ -88,6 +89,11 @@ async function versionExample(name, references) {
 }
 
 const playerURL = '../' + assetURL('player.mjs')
+await versionExample('hd-demo.mjs', {
+  '../player.mjs': playerURL,
+  './hd-scene.js': assetURL('examples/hd-scene.js', './hd-scene.js')
+})
+await versionExample('hd.html', { './hd-demo.mjs': assetURL('examples/hd-demo.mjs', './hd-demo.mjs') })
 await versionExample('player-example.mjs', { '../player.mjs': playerURL })
 await versionExample('index.html', {
   './player-example.mjs': assetURL('examples/player-example.mjs', './player-example.mjs'),

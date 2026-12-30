@@ -1,22 +1,9 @@
 import { createFrameStats } from './frame-stats.mjs'
 import { renderIndexedFrames, validateFrameSequence } from './frame-sequence.mjs'
+import { maxPointerEvents, pointerActions, pointerTypes } from './pointer-events.mjs'
+import { validateCanvasExtent } from './canvas-budget.mjs'
+import { sceneSource } from './scene-source.mjs'
 
-async function sceneSource(scene, signal) {
-  if (typeof scene?.textContent === 'string') {
-    const url = scene.getAttribute('src')
-    scene = url === null ? { text: scene.textContent } : { url }
-  }
-  if (typeof scene?.text === 'string' && scene.url === undefined) return scene.text
-  if (scene?.text !== undefined || !scene?.url) throw new TypeError('Supply scene text or a scene URL.')
-  const url = new URL(scene.url, document.baseURI)
-  if (url.origin !== location.origin) throw new Error('Scene scripts must be served from the same origin.')
-  const response = await fetch(url, { mode: 'same-origin', signal })
-  if (!response.ok) throw new Error('Could not load scene (' + response.status + ').')
-  return response.text()
-}
-
-const pointerActions = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click']
-const maxPointerEvents = 256
 const frameTimeoutMs = 10000
 const closeTimeoutMs = 250
 const workerFrameCounts = Symbol('worker frame counts')
@@ -38,6 +25,15 @@ function requireLiveCanvas(context) {
   if (context.isContextLost?.()) throw new Error('The receiving 2D context is lost.')
 }
 
+function adoptCanvasExtent(canvas, context, width, height) {
+  requireLiveCanvas(context)
+  if (canvas.width !== width) canvas.width = width
+  if (canvas.height !== height) canvas.height = height
+  requireLiveCanvas(context)
+  if (canvas.width !== width || canvas.height !== height)
+    throw Object.assign(new Error('The receiving canvas cannot fit the HD extent.'), { code: 'canvas-hd-size' })
+}
+
 function paintBitmap(context, bitmap) {
   context.save()
   try {
@@ -57,9 +53,14 @@ function paintBitmap(context, bitmap) {
 /** Create a stopped player for a scene element, {text}, or same-origin {url}. */
 export function createFreejPlayer(canvas, scene, {
   fps = 25, duration, loop = false, pointer = false, frameStatsLimit = 0, renderer = 'cpu',
+  hd = false, width: requestedWidth, height: requestedHeight,
   onFrame = () => {}, onEnded = () => {}, onError = console.error
 } = {}) {
   validateRenderer(renderer)
+  const hdWidth = requestedWidth === undefined ? canvas.width : requestedWidth
+  const hdHeight = requestedHeight === undefined ? canvas.height : requestedHeight
+  const hdPlan = hd === true || requestedWidth !== undefined || requestedHeight !== undefined
+    ? validateCanvasExtent(hdWidth, hdHeight, hd) : null
   const stats = createFrameStats(frameStatsLimit,
     renderer === 'webgl2' ? 'webgl2-presentation-worker' : 'canvas2d-cpu-worker')
   let context
@@ -95,7 +96,7 @@ export function createFreejPlayer(canvas, scene, {
 
   function sendPointer({ type, x, y, pointerId = 0, pointerType = '', button = -1, buttons = 0 }) {
     if (!pointerActions.includes(type) || !Number.isFinite(x) || !Number.isFinite(y) ||
-        !Number.isInteger(pointerId) || !['', 'mouse', 'pen', 'touch'].includes(pointerType) ||
+        !Number.isInteger(pointerId) || !pointerTypes.includes(pointerType) ||
         !Number.isInteger(button) || !Number.isInteger(buttons) || buttons < 0)
       throw new TypeError('Expected a pointer action with canvas coordinates.')
     if (!playing) return false
@@ -202,7 +203,8 @@ export function createFreejPlayer(canvas, scene, {
   }
 
   function startSession() {
-    const { width, height } = canvas
+    const initialWidth = canvas.width, initialHeight = canvas.height
+    const width = hdPlan ? hdWidth : initialWidth, height = hdPlan ? hdHeight : initialHeight
     const worker = new Worker(workerURL, { type: 'module' })
     const abort = new AbortController()
     const active = { worker, abort, ready: false, webgl: false, pending: null, frameId: 0,
@@ -261,6 +263,16 @@ export function createFreejPlayer(canvas, scene, {
         loadScene()
       } else if (data.type === 'ready') {
         if (active.ready) return
+        if (hdPlan) {
+          try {
+            if (canvas.width !== initialWidth || canvas.height !== initialHeight) throw resizedError()
+            adoptCanvasExtent(canvas, context, width, height)
+          } catch (error) {
+            fail(error)
+            return
+          }
+          active.memory = data.memory
+        }
         countSetup('texture_bytes', data.textureBytes)
         active.ready = true
         schedule()
@@ -309,6 +321,7 @@ export function createFreejPlayer(canvas, scene, {
           rendererStatus = { ...status, contextEpoch: data.resources.epoch,
             ...(data.recovery ? { recovery: data.recovery } : {}) }
         }
+        if (data.memory) active.memory = data.memory
         if (presentationError) {
           fail(presentationError)
           return
@@ -337,9 +350,9 @@ export function createFreejPlayer(canvas, scene, {
         canvas.addEventListener(action, capturePointer, { signal: abort.signal })
     }
     function loadScene() {
-      sceneSource(scene, abort.signal).then(source => {
+      sceneSource(scene, abort.signal, Boolean(hdPlan)).then(source => {
         if (!abort.signal.aborted) {
-          const message = { type: 'load', source, width, height }
+          const message = { type: 'load', source, width, height, ...(hdPlan && { hd: true }) }
           if (stats) message.frameStats = true
           worker.postMessage(message)
         }
@@ -349,7 +362,7 @@ export function createFreejPlayer(canvas, scene, {
       rendererStatus = { requested: renderer, selected: 'cpu', state: 'selected', probeDraws: 0 }
       loadScene()
     } else {
-      worker.postMessage({ type: 'select-renderer', renderer, width, height })
+      worker.postMessage({ type: 'select-renderer', renderer, width, height, ...(hdPlan && { hd: true }) })
     }
   }
 
@@ -377,7 +390,8 @@ export function createFreejPlayer(canvas, scene, {
   }
 
   return { play, pause, stop, setLoop, sendPointer,
-    rendererStatus: () => ({ ...rendererStatus }), frameStats: () => stats?.snapshot() ?? null }
+    rendererStatus: () => ({ ...rendererStatus }), frameStats: () => stats?.snapshot() ?? null,
+    memoryUsage: () => session?.memory ? structuredClone(session.memory) : null }
 }
 
 /** Start immediately and return the playback controls. */
@@ -432,26 +446,27 @@ function openSequenceWorker() {
 /** Render an indexed browser sequence with a canvas, owned RGBA consumers, or both. */
 export async function renderFreejFrames(scene, {
   canvas, width = canvas?.width, height = canvas?.height, frames, fps, mode = 'render',
-  renderer = 'cpu', present, write, signal, frameStatsLimit = 0
+  renderer = 'cpu', hd = false, present, write, signal, frameStatsLimit = 0
 } = {}) {
   validateRenderer(renderer)
   validateFrameSequence({ frames, fps, mode, write, present }, Boolean(canvas))
-  if ([width, height].some(size => !Number.isInteger(size) || size < 8 || size > 1024 || size % 8))
-    throw new RangeError('Canvas dimensions must be multiples of 8 between 8 and 1024.')
+  const hdPlan = validateCanvasExtent(width, height, hd)
 
+  const initialWidth = canvas?.width, initialHeight = canvas?.height
+  const hdOption = hdPlan ? { hd: true } : {}
   const stats = createFrameStats(frameStatsLimit, 'browser-indexed-worker')
   const setupCounts = {}
   const frameBytes = width * height * 4
   const ownedPixels = Boolean(present || write)
   const rendererStatus = { requested: renderer, selected: null, probeDraws: 0 }
-  let context, client, completed = 0, displayed = 0, presented = 0, written = 0
+  let context, client, memory, completed = 0, displayed = 0, presented = 0, written = 0
   const progress = status => ({
     status, frames, completed, displayed, presented, written, renderer: rendererStatus,
-    frameStats: stats?.snapshot() ?? null
+    frameStats: stats?.snapshot() ?? null, ...(hdPlan && { memory: memory ?? null })
   })
   const cancelled = error => signal?.aborted && Object.is(error, signal.reason)
-  function requireExtent() {
-    if (canvas.width !== width || canvas.height !== height)
+  function requireExtent(expectedWidth = width, expectedHeight = height) {
+    if (canvas.width !== expectedWidth || canvas.height !== expectedHeight)
       throw Object.assign(new Error('The FreeJ canvas extent changed during the sequence.'), { code: 'canvas-resized' })
   }
   function countSetup(name, amount) {
@@ -462,23 +477,31 @@ export async function renderFreejFrames(scene, {
   }
   try {
     signal?.throwIfAborted()
-    const source = await sceneSource(scene, signal)
+    let source = hdPlan ? undefined : await sceneSource(scene, signal)
     signal?.throwIfAborted()
     client = openSequenceWorker()
     if (renderer === 'cpu') rendererStatus.selected = 'cpu'
     else {
       const { type: _type, ...selection } =
-        await client.request({ type: 'select-renderer', renderer, width, height }, 'renderer', signal)
+        await client.request({ type: 'select-renderer', renderer, width, height, ...hdOption }, 'renderer', signal)
       Object.assign(rendererStatus, selection)
       if (selection.selected === null)
         throw Object.assign(new Error(selection.message), { code: selection.code })
       if (selection.fallback) countSetup('fallbacks', 1)
     }
     if (canvas) {
-      requireExtent()
+      if (hdPlan) requireExtent(initialWidth, initialHeight)
+      else requireExtent()
       context = bindCanvas(canvas)
     }
-    const ready = await client.request({ type: 'load', source, width, height, frameStats: Boolean(stats) }, 'ready', signal)
+    if (hdPlan) source = await sceneSource(scene, signal, true)
+    const ready = await client.request({ type: 'load', source, width, height, frameStats: Boolean(stats), ...hdOption },
+      'ready', signal)
+    if (hdPlan && canvas) {
+      requireExtent(initialWidth, initialHeight)
+      adoptCanvasExtent(canvas, context, width, height)
+    }
+    memory = ready.memory
     countSetup('texture_bytes', ready.textureBytes)
 
     await renderIndexedFrames({ frames, fps, mode, signal }, async (index, seconds) => {
@@ -487,6 +510,7 @@ export async function renderFreejFrames(scene, {
       let outcome = 'failed'
       try {
         if (display) requireExtent()
+        const presentTarget = hdPlan && present && write ? new Uint8ClampedArray(frameBytes) : undefined
         const data = await client.request({ type: 'frame', frameId: index + 1, seconds,
           outputs: { display, ownedPixels } }, 'frame', signal)
         try {
@@ -498,6 +522,7 @@ export async function renderFreejFrames(scene, {
           }
           signal?.throwIfAborted()
           if (data.recovery) rendererStatus.lastRecovery = data.recovery
+          if (data.memory) memory = data.memory
           if (display) {
             requireExtent()
             requireLiveCanvas(context)
@@ -510,7 +535,8 @@ export async function renderFreejFrames(scene, {
         } finally { data.bitmap?.close() }
         signal?.throwIfAborted()
         if (present) {
-          const pixels = write ? data.pixels.slice() : data.pixels
+          if (presentTarget) presentTarget.set(data.pixels)
+          const pixels = presentTarget ?? (write ? data.pixels.slice() : data.pixels)
           if (write) stats?.payload(sample, 'display_copy', pixels.byteLength)
           stats?.payload(sample, 'display_delivery', pixels.byteLength)
           await present(pixels, index, seconds)

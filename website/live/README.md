@@ -207,6 +207,61 @@ asset URLs. A changed WASI binary changes the worker and player URLs as well.
 Serve these URLs with the query string included in the cache key. The files
 also retain their stable names for existing embedders and Node.
 
+## Render at 720p or 1080p
+
+Open the <a href="./examples/hd.html">HD canvas example</a> to choose
+1280 × 720 or 1920 × 1080 and compare CPU with WebGL 2. Click the preview
+to place the highlight in the scene. The canvas can scale independently
+with CSS while the scene, pointer coordinates and RGBA frames stay at
+the selected resolution.
+
+```js
+const player = createFreejPlayer(canvas, {url: "./examples/hd-scene.js"}, {
+  hd: true, width: 1920, height: 1080, renderer: "webgl2", pointer: true
+});
+player.play();
+```
+
+Pass the same `hd`, `width` and `height` options to `renderFreejFrames`
+for indexed delivery, including a writer without a canvas. In Node use
+`runtime.load(source, width, height, {hd: true})`. With an admitted HD
+canvas, the browser player applies the requested backing dimensions after
+the worker loads successfully. CSS alone changes the on-page size.
+Without HD opt-in the existing 8–1024 dimensions in steps of eight apply.
+HD accepts only the two listed extents. Both modes allow 16 frame nodes.
+An explicit HD extent with HD disabled produces a size error.
+
+The HD player checks inline and fetched JavaScript in UTF-8 bytes before
+passing it to the worker. The two MiB mailbox also includes the runtime
+bootstrap, so the script itself must fit in the remaining space. Fetches
+stop when the body exceeds that limit or the session is stopped. An
+oversized script or a fetched script with invalid UTF-8 reports
+`canvas-hd-source`.
+
+HD scenes support the built-in generators, composition, transitions,
+color operations and spatial filters with tightly packed RGBA8 output.
+For example, use `frame.source()`, `frame.solid()`, `frame.over()` and
+`frame.blur()`. The HD reactor rejects Cairo layers, SVG assets and
+frei0r plugins because their allocation or stride requirements are not
+covered by its HD reservation. These features remain available within
+the ordinary canvas limits.
+
+The worker reserves the WASI frame storage and CPU recovery space before
+evaluating the scene. Host admission accounts for linear memory, staging,
+presentation and independent writer buffers within 256 MiB. WebGL checks
+texture, viewport and framebuffer limits and bounds its logical device
+payloads to 64 MiB. An unsupported extent or device produces an error
+before the player resizes the canvas. A graph that needs more textures
+than the pool can hold uses the same evaluated CPU frame at full size.
+`auto` retains the CPU selection policy.
+
+`player.memoryUsage()` returns the active HD worker's host and device
+accounting or `null` after stop. HD indexed sequences include the last
+accounting snapshot in their progress. The host peak includes allowances
+alongside the observed WASM pages. The device peak counts logical textures
+and reserved output payloads. Browser-internal copies and retained frames
+owned by your callbacks are outside these counters.
+
 ## Send mouse and touch input
 
 Enable `pointer: true` to forward canvas Pointer Events from a mouse, pen, or

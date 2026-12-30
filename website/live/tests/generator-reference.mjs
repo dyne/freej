@@ -13,12 +13,12 @@ function scene(frame) {
 }
 `
 
-export function generatorPixels({ solid, value, phase }) {
+export function generatorPixels({ solid, value, phase, width = 16, height = 16 }) {
   const channel = shift => Math.floor(value / 2 ** shift) % 256
-  const pixels = new Uint8ClampedArray(16 * 16 * 4)
+  const pixels = new Uint8ClampedArray(width * height * 4)
   let at = 0
-  for (let y = 0; y < 16; ++y) {
-    for (let x = 0; x < 16; ++x) {
+  for (let y = 0; y < height; ++y) {
+    for (let x = 0; x < width; ++x) {
       pixels.set(solid
         ? [channel(24), channel(16), channel(8), channel(0)]
         : [(x + phase + channel(0)) % 256, (y + phase + channel(8)) % 256,

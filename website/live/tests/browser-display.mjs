@@ -1,4 +1,63 @@
 // Evaluated by the CLI browser harness on the packaged website's origin.
+export async function exerciseHdBudget(workerPath) {
+  const url = new URL(workerPath, location.href)
+  const dimensions = { width: 1920, height: 1080, hd: true }
+  const constrained = URL.createObjectURL(new Blob([`
+    import ${JSON.stringify(url.href)};
+    const gl = WebGL2RenderingContext.prototype;
+    const getParameter = gl.getParameter;
+    gl.getParameter = function(pname) {
+      return pname === this.MAX_RENDERBUFFER_SIZE ? 1024 : getParameter.call(this, pname);
+    };
+  `], { type: 'text/javascript' }))
+  const workers = []
+  async function send(worker, message) {
+    const pending = Promise.withResolvers()
+    const timer = setTimeout(() => pending.reject(Error('HD worker message timed out: ' + message.type)), 8000)
+    worker.onmessage = ({ data }) => pending.resolve(data)
+    worker.onerror = error => pending.reject(Error(error.message))
+    worker.postMessage(message)
+    try { return await pending.promise } finally { clearTimeout(timer) }
+  }
+  function worker(script) {
+    const instance = new Worker(script, { type: 'module' })
+    workers.push(instance)
+    return instance
+  }
+  const command = 'function scene(f, t) { const seed = f.pointerEvents[0]?.x ?? 0;'
+    + 'const inputs = Array.from({length: t ? 8 : 2}, (_, i) => f.source(seed + i + 1));'
+    + 'return inputs.reduce((a, b) => f.over(a, b, 0.5)); }'
+  try {
+    const refused = await send(worker(constrained), { type: 'select-renderer', renderer: 'webgl2', ...dimensions })
+    const gpu = worker(url), cpu = worker(url)
+    const selected = await send(gpu, { type: 'select-renderer', renderer: 'webgl2', ...dimensions })
+    const load = { type: 'load', source: command, frameStats: true, ...dimensions }
+    const [gpuReady, cpuReady] = await Promise.all([send(gpu, load), send(cpu, load)])
+    if (gpuReady.type !== 'ready' || cpuReady.type !== 'ready')
+      throw Error(JSON.stringify({ gpuReady, cpuReady }))
+    const frames = []
+    for (const seconds of [0, 1, 0]) {
+      const request = { type: 'frame', frameId: frames.length + 1, seconds,
+        pointerEvents: [{ type: 'pointermove', x: frames.length, y: 1, pointerId: 1, pointerType: 'mouse' }],
+        outputs: { display: true, ownedPixels: true } }
+      const samples = await Promise.all([send(gpu, request), send(cpu, request)])
+      try {
+        frames.push(await Promise.all(samples.map(async sample => {
+          if (sample.type !== 'frame') throw Error(JSON.stringify(sample))
+          const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', sample.pixels))]
+            .map(byte => byte.toString(16).padStart(2, '0')).join('')
+          return { hash, counts: sample.counts, memory: sample.memory,
+            bitmap: sample.bitmap && [sample.bitmap.width, sample.bitmap.height] }
+        })))
+      } finally { for (const sample of samples) sample.bitmap?.close() }
+    }
+    return { selected, refused, gpuReady: gpuReady.memory, cpuReady: cpuReady.memory, frames }
+  } finally {
+    for (const instance of workers) instance.terminate()
+    URL.revokeObjectURL(constrained)
+  }
+}
+
 export async function exerciseAutomaticSelection(url) {
   const { createFreejPlayer } = await import(url)
   const canvas = Object.assign(document.createElement('canvas'), { width: 8, height: 8 })

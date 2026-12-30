@@ -1,4 +1,4 @@
-import { checkWebgl, createWebglCompositor, createWebglProgram, planComposition, requireUniform, requireWebgl } from './webgl-compose.mjs'
+import { checkWebgl, createWebglCompositor, createWebglProgram, fitsCanvasDevice, planComposition, requireUniform, requireWebgl } from './webgl-compose.mjs'
 
 const fenceTimeoutMs = 1000
 
@@ -21,7 +21,7 @@ void main() {
 
 // A successful probe owns its canvas, texture pool and programs for the
 // lifetime of the selected worker session.
-export function probeWebglPresenter(width, height) {
+export function probeWebglPresenter(width, height, memoryPlan) {
   requireWebgl(typeof OffscreenCanvas === 'function', 'offscreen-unavailable',
     'WebGL 2 presentation requires worker OffscreenCanvas.')
   const canvas = new OffscreenCanvas(2, 2)
@@ -34,6 +34,7 @@ export function probeWebglPresenter(width, height) {
   let program, compositor, sourceIsBgra, flight, retired
   let epoch = 1, closed = false, lost = false
   let sceneWidth = width, sceneHeight = height
+  let devicePeakBytes = 0
 
   function releaseFlight(ticket) {
     if (flight !== ticket || !ticket) return
@@ -103,20 +104,25 @@ export function probeWebglPresenter(width, height) {
     retired = null
     releaseGraphics()
   }
-  function resizeTarget(w, h) {
-    const textureBytes = compositor.resize(w, h)
+  function resizeTarget(w, h, plan = memoryPlan) {
+    const textureBytes = compositor.resize(w, h, plan)
     canvas.width = w
     canvas.height = h
     requireWebgl(gl.drawingBufferWidth === w && gl.drawingBufferHeight === h,
       'webgl2-limits', 'The WebGL 2 drawing buffer cannot fit the scene.')
+    if (plan) {
+      checkWebgl(gl, 'webgl2-allocation', 'Could not allocate the HD drawing buffer.')
+      devicePeakBytes = Math.max(devicePeakBytes, plan.deviceOutputBytes + textureBytes)
+    }
     return textureBytes
   }
   function resize(w, h) {
     requireContext()
     requireWebgl(!flight && !retired, 'webgl2-busy', 'The WebGL 2 drawable has outstanding work.')
+    const textureBytes = resizeTarget(w, h)
     sceneWidth = w
     sceneHeight = h
-    return resizeTarget(w, h)
+    return textureBytes
   }
   function draw(texture, bgra, counts) {
     gl.viewport(0, 0, canvas.width, canvas.height)
@@ -210,17 +216,18 @@ export function probeWebglPresenter(width, height) {
   }
 
   function resources() {
-    return { epoch, textureBytes: compositor?.textureBytes() ?? 0,
-      pendingFence: Boolean(flight), retiredFence: Boolean(retired) }
+    const textureBytes = compositor?.textureBytes() ?? 0
+    if (memoryPlan && textureBytes)
+      devicePeakBytes = Math.max(devicePeakBytes, textureBytes + memoryPlan.deviceOutputBytes)
+    return { epoch, textureBytes, pendingFence: Boolean(flight), retiredFence: Boolean(retired),
+      ...(memoryPlan && { deviceBudgetBytes: memoryPlan.deviceBytes, devicePeakBytes }) }
   }
 
   try {
-    const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE)
-    const [maxWidth, maxHeight] = gl.getParameter(gl.MAX_VIEWPORT_DIMS)
-    requireWebgl(width <= Math.min(maxTexture, maxWidth) && height <= Math.min(maxTexture, maxHeight),
+    requireWebgl(fitsCanvasDevice(gl, width, height, Boolean(memoryPlan)),
       'webgl2-limits', 'The WebGL 2 limits cannot fit the scene.')
     buildPrograms()
-    resizeTarget(2, 2)
+    resizeTarget(2, 2, null)
 
     // Verify integer attachment admission, upload, the display program and a
     // bitmap using the same operations as playback, with no synchronous read.

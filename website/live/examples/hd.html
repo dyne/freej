@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreeJ HD canvas</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101923; color: #f0f4f6; }
+  body { margin: 0; }
+  main { max-width: 62rem; margin: auto; padding: 1rem; }
+  h1 { margin: 0 0 .75rem; font-size: 1.65rem; }
+  form, .actions { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem; }
+  label { display: grid; gap: .2rem; }
+  input, select, button { box-sizing: border-box; padding: .3rem .5rem; font: inherit; }
+  input { width: 5.3rem; }
+  #status { display: block; min-height: 1.4em; margin: .55rem 0; }
+  canvas { display: block; width: 100%; height: auto; background: #080f18; touch-action: manipulation; }
+  .preview { border: 1px solid #405462; max-width: max(18rem, calc((100dvh - 11rem) * 16 / 9)); }
+</style>
+<main>
+  <h1>FreeJ HD canvas</h1>
+  <form>
+    <label>Width <input id="width" type="number" value="1280" required></label>
+    <label>Height <input id="height" type="number" value="720" required></label>
+    <label>Renderer
+      <select id="renderer">
+        <option value="cpu">CPU</option>
+        <option value="webgl2">WebGL 2</option>
+      </select>
+    </label>
+    <div class="actions">
+      <button id="play">Play</button>
+      <button id="pause" type="button" disabled>Pause</button>
+      <button id="stop" type="button" disabled>Stop</button>
+    </div>
+  </form>
+  <output id="status" role="status">Ready</output>
+  <div class="preview">
+    <canvas id="output" width="320" height="180" aria-label="FreeJ preview. Click to move the highlight."></canvas>
+  </div>
+</main>
+<script type="module" src="./hd-demo.mjs"></script>
+</html>
