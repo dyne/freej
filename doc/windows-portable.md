@@ -107,12 +107,18 @@ Use a fresh stage after dependency changes: staging rejects stale DLLs.
 
 ## Verify the hosted archive on a physical desktop
 
+Web-only pull requests skip Windows builds unless they change the shared
+vector parity script or bolt washer SVG. New pushes to a pull request cancel
+its superseded Windows run.
+
 The Windows producer builds FreeJ and passes the complete native suite before
 packaging. It verifies an exact cache match for the locked SpiderMonkey and
 frei0r stages or builds them from source. Successful runs on `master` can seed
 the stage cache. Nightly and manual runs rebuild both stages from source.
 A fresh runner downloads the exact artifact IDs and tests the extracted
-executable with a Windows-only PATH. It also checks the Setup digest,
+executable with a Windows-only PATH, including on pull requests.
+Nightly, manual and master builds (including releases) also compile Setup.
+On those runs the fresh runner checks the Setup digest,
 installs into a path with spaces and Unicode, compares installed payload hashes
 with the tested ZIP, exercises playback, and uninstalls. The release workflow
 publishes that exact Setup file with its checksum. On Linux, PRs

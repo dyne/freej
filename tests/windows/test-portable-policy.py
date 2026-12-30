@@ -132,6 +132,18 @@ class ArchivePolicy(unittest.TestCase):
                 '--frei0r', values['FREEJ_FREI0R_BUNDLE'], '--mozjs-notices', values['FREEJ_WINDOWS_MOZJS_NOTICES'],
                 '--frei0r-notices', values['FREEJ_WINDOWS_FREI0R_NOTICES'], '--version', values['PROJECT_VERSION']])
 
+    def test_windows_pr_scope_and_cancellation(self):
+        workflow = yaml.load((REPO / '.github/workflows/windows-build.yml').read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow['concurrency'], {
+            'group': 'freej-windows-${{ github.event.pull_request.number || github.run_id }}',
+            'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+        })
+        self.assertEqual(workflow['on']['pull_request']['paths'], [
+            '**', '!website/**', 'website/live/tests/vector-parity.js',
+            'website/live/examples/bolt-washer.svg', '!src/wasm/**',
+            '!scripts/*-wasi-web.sh', '!.github/workflows/website.yml',
+        ])
+
     def test_two_required_windows_jobs_and_separate_artifacts(self):
         workflow = yaml.load((REPO / '.github/workflows/windows-build.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(workflow['jobs']), {'windows-probes', 'windows-archive-runtime'})
@@ -160,6 +172,8 @@ class ArchivePolicy(unittest.TestCase):
         self.assertIn('stage-portable-ci.py', package['run'])
         self.assertIn('windows-engine.xml', package['run'])
         installer = next(step for step in build['steps'] if step.get('id') == 'installer')
+        self.assertEqual(installer['if'], "github.event_name != 'pull_request'")
+        self.assertNotIn('if', package)
         self.assertLess(build['steps'].index(package), build['steps'].index(installer))
         self.assertLess(build['steps'].index(installer), build['steps'].index(archive))
         self.assertIn('-Stage "$build/$name"', installer['run'])
@@ -182,10 +196,13 @@ class ArchivePolicy(unittest.TestCase):
         self.assertEqual(smoke['env']['ARCHIVE_SHA256'], '${{ needs.windows-probes.outputs.sha256 }}')
         self.assertIn('verify-portable-inputs.py', smoke['run'])
         self.assertIn('--expected-source-sha $checkedOut', smoke['run'])
-        self.assertIn('test-installer.ps1', smoke['run'])
-        self.assertEqual(smoke['env']['INSTALLER_SHA256'], '${{ needs.windows-probes.outputs.installer_sha256 }}')
+        self.assertNotIn('if', smoke)
+        setup = next(step for step in runtime['steps'] if 'test-installer.ps1' in step.get('run', ''))
+        self.assertEqual(setup['if'], "github.event_name != 'pull_request'")
+        self.assertEqual(setup['env']['INSTALLER_SHA256'], '${{ needs.windows-probes.outputs.installer_sha256 }}')
         upload = next(step for step in runtime['steps'] if step.get('with', {}).get('name') == 'release-windows')
-        self.assertLess(runtime['steps'].index(smoke), runtime['steps'].index(upload))
+        self.assertLess(runtime['steps'].index(smoke), runtime['steps'].index(setup))
+        self.assertLess(runtime['steps'].index(setup), runtime['steps'].index(upload))
         self.assertEqual(upload['if'], "inputs.version != ''")
         self.assertEqual({line.rsplit('/', 1)[-1] for line in upload['with']['path'].splitlines()}, {
             'freej-${{ inputs.version }}-windows-x86_64-setup.exe',

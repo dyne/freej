@@ -261,6 +261,21 @@ class VersionWorkflow(unittest.TestCase):
         self.repo = shallow
         self.assert_rejected(git(shallow, "rev-parse", "HEAD"), "needs full history and tags")
 
+    def test_website_pr_concurrency_and_verified_downloads(self):
+        website = load_yaml(SOURCE / ".github/workflows/website.yml")
+        self.assertEqual(website["concurrency"], {
+            "group": "freej-website-${{ github.event.pull_request.number || github.run_id }}",
+            "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+        })
+        steps = website["jobs"]["build"]["steps"]
+        cache, = [s for s in steps if s.get("uses", "").startswith("actions/cache@")]
+        build, = [s for s in steps if s.get("id") == "web_wasi"]
+        self.assertLess(steps.index(cache), steps.index(build))
+        self.assertEqual(cache["with"]["path"], build["env"]["FREEJ_MOZJS_DOWNLOAD_CACHE"])
+        self.assertNotIn("restore-keys", cache["with"])
+        for lock in ["tests/mozjs-probe/wasi.lock", "tests/native-ci.lock", "tests/wasi-graphics.lock"]:
+            self.assertIn(lock, cache["with"]["key"])
+
     def test_workflow_wiring_and_independent_pr_builds(self):
         workflow = load_yaml(SOURCE / ".github/workflows/version.yml")
         self.assertEqual(set(workflow["on"]), {"push", "workflow_dispatch"})
