@@ -69,6 +69,10 @@ public:
     } catch(...) {busy_=false;fail();return false;}
     state_=State::active;return true;
   }
+  bool accepts(const freej_engine::FrameLayout &layout) const {
+    return layout.width==config_.width && layout.height==config_.height &&
+      layout.stride_bytes==std::size_t(config_.width)*4 && layout.format==config_.format;
+  }
   // Producer calls before advancing a file tick. Backpressure consumes neither
   // the request nor its capture callback. Poll on later owner ticks, then retry
   // the exact request. No busy waits or engine/input locks here. Live overload
@@ -87,9 +91,7 @@ public:
     try {
       busy_=true;auto image=capture();busy_=false;
       if(settle_cancel())return RecordingSubmit::failed;
-      if(!image || image->planes || image->layout.width!=config_.width || image->layout.height!=config_.height ||
-         image->layout.stride_bytes!=std::size_t(config_.width)*4 ||
-         image->layout.format!=config_.format || image->pixels.size()!=image_bytes_/4) {
+      if(!image || image->planes || !accepts(image->layout) || image->pixels.size()!=image_bytes_/4) {
         fail();return RecordingSubmit::failed;
       }
       RecordedFrame frame{next_id_+1,stamp,std::move(image),audio};

@@ -200,17 +200,16 @@ freej_engine::FrameLease HistoryCanvas::capture(bool retain,bool force_gpu) {
   native_history();
   if(!force_gpu && valid(cpu_) && cpu_revision_==revision_)return cpu_;
   if(!committed_ || owner_.generation()!=committed_.epoch || owner_.state()!=DeviceState::ready)return {};
-  if(force_gpu && gpu_observation_)return gpu_observation_;
-  if(std::uint64_t(width_)*height_*4>64*1024*1024)return {};
-  std::vector<unsigned char> bytes;bool read=false;const auto start=Clock::now();
-  owner_.operate(committed_.epoch,[&](auto*) {
-    auto &pool=owner_.resources(committed_.epoch);const auto before=pool.stats().download_bytes;
-    read=pool.materialize(committed_,bytes);costs_.download_bytes+=pool.stats().download_bytes-before;
-  });
-  costs_.download_ns+=elapsed(start);
-  if(!read)return {};
   auto frame=gpu_observation_;
   if(!frame) {
+    if(std::uint64_t(width_)*height_*4>64*1024*1024)return {};
+    std::vector<unsigned char> bytes;bool read=false;const auto start=Clock::now();
+    owner_.operate(committed_.epoch,[&](auto*) {
+      auto &pool=owner_.resources(committed_.epoch);const auto before=pool.stats().download_bytes;
+      read=pool.materialize(committed_,bytes);costs_.download_bytes+=pool.stats().download_bytes-before;
+    });
+    costs_.download_ns+=elapsed(start);
+    if(!read)return {};
     std::vector<std::uint32_t> words(bytes.size()/4);
     for(std::size_t i=0;i<words.size();++i)
       words[i]=(std::uint32_t(bytes[4*i+3])<<24)|(std::uint32_t(bytes[4*i])<<16)|(std::uint32_t(bytes[4*i+1])<<8)|bytes[4*i+2];

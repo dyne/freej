@@ -10,6 +10,9 @@
 #include <filter_instance.h>
 #include <controller.h>
 #include <video_encoder.h>
+#ifdef WITH_GD
+#include <SDL3_image/SDL_image.h>
+#endif
 #include "editor/show.h"
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -123,7 +126,7 @@ void claim_control() {
  require(count==0,"failed claim leaves no native window");
  std::cout<<"FALLBACK_CLAIM forced claim returned cleanly"<<std::endl;
 }
-void recording_control() {
+void recording_control(const std::filesystem::path &destination) {
  std::cout<<"FALLBACK_CONTROL recording"<<std::endl;
  enable_live();SdlScreen screen;require(screen.init(17,11,32),"recording viewport");
  Plain tile(3,7,5);require(screen.add_layer(&tile)&&tile.set_blit("SRCALPHA"),"recording source");
@@ -139,28 +142,76 @@ void recording_control() {
   void close()noexcept override{closed=true;}
  };
  RecordingSink inactive;
- for(int n=0;n<3;++n) {tile.publish(n);screen.clear();screen.blit_layers();screen.show();
-  require(record_live(screen,inactive,{}, {})==RecordingSubmit::inactive,"inactive recording");}
+ for(int n=0;n<3;++n) {
+  tile.publish(n);screen.clear();stamp_live_for_test(screen,std::chrono::nanoseconds(121+n));screen.blit_layers();screen.show();
+  require(record_live(screen,inactive,{}, {})==RecordingSubmit::inactive,"inactive recording");
+ }
  require(live_stats(screen).costs.download_bytes==0,"display-only and inactive recording zero downloads");
  auto backend=std::make_shared<Backend>();RecordingSink sink;RecordingConfig c;
  c.width=17;c.height=11;c.time_base_num=1;c.time_base_den=25;c.capacity=1;
  c.format=freej_engine::FrameFormat::bgra32;
- require(sink.start(c,backend),"explicit recording opt-in");RecordingStamp first;first.duration=1;
- require(record_live(screen,sink,first,{})==RecordingSubmit::queued,"stage committed canvas");
+ RecordingStamp first;first.duration=1;first.revision=7;first.epoch=3;
+ for(bool format:{false,true}) {
+  auto bad=c;
+  if(format)bad.format=freej_engine::FrameFormat::rgba32;
+  else ++bad.width;
+  auto invalid_backend=std::make_shared<Backend>();RecordingSink invalid;
+  require(invalid.start(bad,invalid_backend),"incompatible recorder starts independently of the viewport");
+  require(record_live(screen,invalid,first,{})==RecordingSubmit::failed && invalid_backend->closed,
+    "incompatible viewport recording fails the episode");
+  std::cout<<"RECORD_LAYOUT "<<(format?"format":"extent")<<" download_bytes="
+    <<live_stats(screen).costs.download_bytes<<std::endl;
+  require(live_stats(screen).costs.download_bytes==0,"incompatible recording materialized the GPU canvas");
+ }
+ c.channels=1;c.sample_rate=100;
+ first.end_sample=4;
+ const std::vector<float> audio_first={0.25f,0.5f,-0.25f,0.f},audio_second={-0.5f,0.f,0.25f,0.75f};
+ require(sink.start(c,backend),"explicit recording opt-in");
+ require(record_live(screen,sink,first,audio_first)==RecordingSubmit::queued,"stage committed canvas");
  auto downloads=live_stats(screen).costs.download_bytes;require(downloads==17*11*4,"one recording download");
  FrameAccess::capture(screen,true);
+ auto recording_first=FrameAccess::viewport(screen);
  require(live_stats(screen).costs.download_bytes==downloads,"existing CPU consumer reuses recording generation");
  require(sink.poll()==RecordingProgress::pending,"slow codec pending");
- tile.publish(4);screen.clear();screen.blit_layers();screen.show();
- RecordingStamp second;second.frame=1;second.pts=1;second.duration=1;
- require(record_live(screen,sink,second,{})==RecordingSubmit::backpressure,"file producer retry");
+ tile.publish(4);screen.clear();stamp_live_for_test(screen,std::chrono::nanoseconds(456));screen.blit_layers();screen.show();
+ auto second=first;second.frame=1;second.pts=1;second.first_sample=4;second.end_sample=8;
+ require(record_live(screen,sink,second,audio_second)==RecordingSubmit::backpressure,"file producer retry");
  require(live_stats(screen).costs.download_bytes==downloads,"pressure before readback");
- backend->slow=false;sink.poll();auto retained=backend->frames.front().image;
- require(retained && retained->pixels!=capture_live(screen)->pixels,"retained recording survives later display commits");
- require(record_live(screen,sink,second,{})==RecordingSubmit::queued,"retry current committed canvas");
+ auto validation=capture_live(screen);
+ require(validation && recording_first && recording_first->pixels!=validation->pixels,"paused preview observes the latest committed image");
+#ifdef WITH_GD
+ auto screenshot=(destination/"stalled-writer.png").string();
+ screen.save_frame(screenshot.data());
+ using Surface=std::unique_ptr<SDL_Surface,decltype(&SDL_DestroySurface)>;
+ Surface png(IMG_Load(screenshot.c_str()),SDL_DestroySurface);
+ require(bool(png),"screenshot during a stalled recording");
+ Surface native(SDL_ConvertSurface(png.get(),SDL_PIXELFORMAT_ARGB8888),SDL_DestroySurface);
+ require(native && native->w==17 && native->h==11,"screenshot extent and format");
+ for(int y=0;y<11;++y) {
+  const auto *pixels=reinterpret_cast<const std::uint32_t*>(static_cast<const unsigned char*>(native->pixels)+y*native->pitch);
+  for(int x=0;x<17;++x)require((pixels[x]&0xffffff)==(validation->pixels[y*17+x]&0xffffff),"screenshot shares the paused preview pixels");
+ }
+#endif
+ FrameAccess::capture(screen,true);
+ auto recording_second=FrameAccess::viewport(screen);
+ require(recording_second && recording_second->pixels==validation->pixels &&
+   live_stats(screen).costs.download_bytes==2*downloads,"preview and screenshot reuse the second readback while writer stalls");
+ backend->slow=false;sink.poll();
+ require(record_live(screen,sink,second,audio_second)==RecordingSubmit::queued,"retry current committed canvas");
  for(int i=0;i<3 && sink.finish()==RecordingProgress::pending;++i){}
  require(backend->closed && sink.size()==0 && backend->frames.size()==2,"recording drain and release");
- require(backend->frames[0].id==1 && backend->frames[1].id==2,"recording monotonic submission");
+ for(unsigned n=0;n<2;++n) {
+  const auto &written=backend->frames[n];const auto &stamp=n?second:first;
+  require(written.id==n+1 && written.image==(n?recording_second:recording_first) &&
+    written.audio==(n?audio_second:audio_first) && written.stamp.revision==stamp.revision &&
+    written.stamp.epoch==stamp.epoch && written.stamp.frame==stamp.frame &&
+    written.stamp.pts==stamp.pts && written.stamp.duration==stamp.duration &&
+    written.stamp.first_sample==stamp.first_sample && written.stamp.end_sample==stamp.end_sample,
+    "writer preserves shared immutable lease, exact stamp, and ordered audio");
+  require(written.image->timestamp==std::chrono::nanoseconds(n?456:123),"preserve the committed observation timestamp");
+ }
+ c.channels=c.sample_rate=0;
+ first.end_sample=0;
  {SdlScreen other;require(other.init(11,17,32),"recording shared device");
   hold_live_output_for_test(screen,true);
   struct Release {SdlScreen &s;~Release(){hold_live_output_for_test(s,false);}} release{screen};
@@ -187,6 +238,32 @@ void recording_control() {
  {freej_engine::SurfaceLock lock(screen);require(bool(lock),"real library surface lock");
   require(record_live(screen,locked,first,{})==RecordingSubmit::failed,"recording under library lock fails without waiting");}
  require(locked_backend->closed && locked.size()==0,"locked exit releases recorder");
+ {
+  enable_auto_live_for_test();
+  SdlScreen recovery;require(recovery.init(17,11,32),"recording loss viewport");
+  Plain source(1,17,11);require(recovery.add_layer(&source)&&source.set_blit("SDL"),"recording loss source");
+  Reset cleanup{recovery};source.publish(31);
+  recovery.clear();stamp_live_for_test(recovery,std::chrono::nanoseconds(901));recovery.blit_layers();
+  require(live_stats(recovery).costs.gpu_commits==1 && !live_stats(recovery).costs.download_bytes,
+    "submitted GPU frame before recording loss");
+  auto recovered_backend=std::make_shared<Backend>();recovered_backend->slow=false;
+  RecordingSink recovered;require(recovered.start(c,recovered_backend),"recording loss preflight");
+  fault_live_for_test(recovery,LiveFault::snapshot_wait);
+  require(record_live(recovery,recovered,first,{})==RecordingSubmit::queued,"recording recovers the submitted frame");
+  const auto status=live_stats(recovery);
+  require(status.cpu_device && status.cpu_composites==1 && status.reason=="snapshot-failure",
+    "actual loss between submission and capture falls back once");
+  recovered.finish();recovered.finish();
+  require(recovered_backend->frames.size()==1,"recovered recording frame count");
+  auto image=recovered_backend->frames.front().image;
+  require(image && image->timestamp==std::chrono::nanoseconds(901) && image->pixels==FrameAccess::layer(source)->pixels,
+    "recovered recording bytes and timestamp");
+  FrameAccess::capture(recovery,true);
+  require(FrameAccess::viewport(recovery)==image && live_stats(recovery).costs.download_bytes==status.costs.download_bytes,
+    "later consumer shares the exact recovered CPU result");
+  std::cout<<"RECORD_LOSS replay=1 bytes="<<status.costs.download_bytes<<std::endl;
+  enable_live();
+ }
  std::cout<<"RECORD_LIVE inactive=0 pressure=0 staged=2 retained=1 drained=1 software-Vulkan\n";
  std::cout<<"FALLBACK_CONTROL_END recording"<<std::endl;
 }
@@ -428,7 +505,7 @@ int main(int argc,char **argv)try{
                             "forced-encode","forced-present-throw","forced-snapshot-wait","forced-snapshot-throw","auto-cpu-throw"})
   results.push_back(run_case(name,destination));
  if(std::string(argv[3])=="normal"){
-  recording_control();
+  recording_control(destination);
   scratch_control();claim_control();Json::Array controls;
   for(const char *name:{"encoder-present-loss","clear-present-loss","resize-present-loss","expose-wait","expose-throw",
                        "expose-clear-throw","expose-clear-throw-unretained","expose-resize-throw","base-wait","base-throw","forced-expose-throw","forced-base-throw"})

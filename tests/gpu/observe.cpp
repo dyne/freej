@@ -1,5 +1,6 @@
 #include "gpu/live.h"
 #include "gpu/cpu_replay.h"
+#include "engine/frame_diagnostics.h"
 #include "replay_fixture.h"
 #include <sdl_screen.h>
 #include <blitter.h>
@@ -157,6 +158,19 @@ int main(int argc,char **argv)try{
  const auto mutable_downloads=live_stats(screen).costs.download_bytes;
  screen.blit_layers();auto mutable_frame=observe(screen);require(mutable_frame->pixels[1]==raw[1],"mutable no-clear frame");
  require(live_stats(screen).costs.download_bytes==mutable_downloads,"known CPU pixels never download");
+ {
+  namespace observation=freej_engine::observation;
+  observation::Ledger ledger(64,2);
+  {
+   struct Stop {~Stop(){observation::active.store(nullptr);}} stop;
+   observation::active.store(&ledger);
+   require(observe(screen)==mutable_frame,"repeat observation preserves immutable lease");
+  }
+  const auto spans=ledger.spans();
+  const auto packed=std::count_if(spans.begin(),spans.end(),[](const auto &span){return span.stage==observation::Stage::pack;});
+  std::cout<<"OBSERVE_CPU repeat_packs="<<packed<<"\n";
+  require(!packed,"unchanged CPU observation packed the writable surface again");
+ }
  screen.show();raw[2]=0xff9371a3;screen.blit_layers();
  require(observe(screen)->pixels[2]==raw[2],"retained raw pointer writes survive later no-clear frames");
  require(live_stats(screen).cpu_composites==2,"mutable consumer preselects one CPU composition per tick");

@@ -77,8 +77,9 @@ Mutable get_surface/coords access materializes before acquiring an SDL surface
 lock and conservatively selects CPU composition for that viewport's remaining
 lifetime. Its CPU result is uploaded for presentation; known CPU pixels are
 returned directly to consumers. Retained raw writes and no-clear history remain
-visible. Internal CPU blits bypass dispatch through viewport-specific access
-guards. Observation of another GPU viewport while a surface is locked fails
+visible. When a later observation finds identical CPU surface rows it reuses
+the owned result without packing another frame. Internal CPU blits bypass
+dispatch through viewport-specific access guards. Observation of another GPU viewport while a surface is locked fails
 explicitly. Screenshot capture uses the immutable path and leaves GPU admission
 unchanged. Clear or resize followed by observation/presentation finalizes the
 new logical extent even without another layer composition.
@@ -334,8 +335,9 @@ layer blitting. The offscreen SDL CPU path and GPU recovery use the same
 geometry and byte rules. See `scripts/javascript/examples/svg-placement.js`.
 Captured bytes for the same committed GPU canvas revision share an immutable
 lease after its first successful readback. A forced observation leaves the
-recovery seed unchanged. The canvas retains a seed only through its explicit
-CPU recovery paths.
+recovery seed unchanged. A later retaining consumer can promote that observed
+lease without another GPU wait, map or copy. The canvas retains a seed only
+through its explicit CPU recovery paths.
 
 ## Native transitions
 
@@ -392,8 +394,13 @@ channel (including alpha) using inclusive `>=`. Its threshold is the live first
 float converted to an unsigned byte; finite values in [0,256) are supported.
 The existing final layout opacity applies after each complete operation.
 Copy-only canvases reserve no second target. Opaque SDL copies draw directly
-into the current canvas; only destination-reading operations copy and swap
-targets. Copy-byte counters count the actual recorded texture copies.
+into the current canvas. Destination-reading operations sample the previous
+texture and swap targets. The renderer pre-copies the previous texture for
+partial coverage so uncovered pixels survive. When both geometry and scissor
+cover the canvas, every fragment writes RGBA and the draw can start with
+undefined target contents. History seeds and the final copy back to the
+committed target retain their existing ownership. Copy-byte counters count
+the actual recorded texture copies.
 
 RGB, MULTNOR, DIV, MULTDIV2, MULTDIV4, AND, OR, XOR, RED, GREEN, BLUE,
 GREENMASK, BLUEMASK, NEG, ADDB, ADDBH, SUBB, SHL, SHLB, SHR, MULB and BIN
@@ -762,8 +769,8 @@ Optional recording uses the private `RecordingSink` and explicit `record_live`
 consumer. Nothing registers a recorder automatically. The live consumer uses
 the production snapshot operation, including frozen-input recovery under
 canvas pressure and cached materialization shared with other CPU consumers.
-It stages the logical canvas, never a swapchain image. Queue admission occurs
-before snapshot/readback. Images are immutable owned leases; audio samples are
+It stages the logical canvas, never a swapchain image. Queue and viewport layout
+admission occur before snapshot/readback. Images are immutable owned leases; audio samples are
 copied with their exact half-open sample span. Integer PTS/duration use the
 configured rational time base, independently of audio sample rate.
 The live bridge uses library-owned `FrameAccess::capture` for its surface-lock

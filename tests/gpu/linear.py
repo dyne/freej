@@ -55,7 +55,12 @@ for control in ('normal','mean','sub','mult','mask','alpha'):
     if result.returncode:raise RuntimeError(f'exit {result.returncode}: {target}/driver.log')
     summary=json.loads((target/'results.json').read_text())
     if summary['frames']!=77 or len(summary['rejections'])!=387:raise RuntimeError('coverage')
-    if [x['copyBytes'] for x in summary['copyControls']]!=[0,952,1428]:raise RuntimeError('copy counter coverage')
+    expected_copies = {'copy-only': 0, 'mixed': 1, 'retained-copy-only': 1,
+                      'retained-edge-even': 2, 'clear-clipped-odd': 1}
+    actual_copies = {case['case']: case['copyCommands'] for case in summary['copyControls']}
+    if actual_copies != expected_copies or any(
+        case['copyBytes'] != 476 * case['copyCommands'] for case in summary['copyControls']
+    ): raise RuntimeError(f'full-canvas copy coverage: {actual_copies}; {target}')
     cpu=(target/'frames.cpu').read_bytes();gpu=(target/'frames.rgba').read_bytes()
     failures=[];total=0;hashes=[];independent=0
     for i,case in enumerate(summary['cases']):

@@ -221,10 +221,11 @@ bool Layer::publish_frame_if(void *source, const std::function<bool()>& current,
   }
 
   std::shared_ptr<freej_engine::Frame> frame;
+  std::shared_ptr<const freej_media::Nv12> unfiltered_planes;
   const auto *publication=freej_media::PlanePublication::for_layer(this);
   if(publication && publication->planes && layout.width && layout.height) {
     std::lock_guard<Linklist<FilterInstance>> lock(filters);
-    if(!filters.len())frame=frames_->prepare_planes(publication->planes);
+    if(!filters.len())unfiltered_planes=publication->planes;
     else {
       auto pixels=publication->planes->rgb();
       frame=frames_->prepare(do_filters(pixels.data()),layout);
@@ -239,6 +240,18 @@ bool Layer::publish_frame_if(void *source, const std::function<bool()>& current,
   {
     std::lock_guard<Layer> lock(*this);
     if (!current()) return false;
+    if (unfiltered_planes) {
+      const auto published=frames_->acquire();
+      // The movie worker may return the same owned planes on several ticks.
+      // Keep the published key only while it is still the plane-only view.
+      if (published && published->planes==unfiltered_planes && published->pixels.empty() && !buffer &&
+          published->layout.width==layout.width && published->layout.height==layout.height &&
+          published->layout.stride_bytes==layout.stride_bytes && published->layout.format==layout.format) {
+        if (committed) committed();
+        return true;
+      }
+      frame=frames_->prepare_planes(std::move(unfiltered_planes));
+    }
     buffer = frame && !frame->pixels.empty() ? frame->pixels.data() : nullptr;
     frames_->publish(std::move(frame));
     if (committed) committed();
