@@ -18,10 +18,12 @@ export async function exerciseRecovery(playerURL, install) {
         g.color(0x65ef807f); g.fillRect(step % 8, 2, 3, 5);
       });
       const bright = frame.color("native:brightness", history, { amount: 0.125 });
+      const contrast = frame.color("native:contrast", bright, { amount: 1.25 });
+      const grade = frame.color("native:saturation", contrast, { amount: 0.75 });
       const keyed = frame.color("native:chroma-key", mark, {
         key: [0.35, 0.85, 0.45], threshold: 0.05, softness: 0.1
       });
-      const moving = frame.transition("native:crossfade", bright, keyed, {duration: 2});
+      const moving = frame.transition("native:crossfade", grade, keyed, {duration: 2});
       return frame.over(base, frame.over(moving, keyed, 0.75));
     }
   `
@@ -71,7 +73,7 @@ export async function exerciseRecovery(playerURL, install) {
   const selected = (actor, width = 8, renderer = 'webgl2') =>
     actor.request({ type: 'select-renderer', renderer, width, height: 8 }, 'renderer')
   const load = actor => actor.request({ type: 'load', source, width: 8, height: 8, frameStats: true }, 'ready')
-  const next = (actor, frameId) => actor.request({ type: 'frame', frameId, seconds: frameId / 60,
+  const next = (actor, frameId, outputs) => actor.request({ type: 'frame', frameId, seconds: frameId / 60, outputs,
     pointerEvents: [{ type: 'click', x: frameId, y: 1 }] }, 'frame')
   const arm = (actor, fault) => actor.request({ type: 'test-arm', fault }, 'test-armed')
 
@@ -96,10 +98,11 @@ export async function exerciseRecovery(playerURL, install) {
   async function run() {
     const gpu = client('recovering worker')
     const cpu = client('CPU reference')
-    const peer = client('second player')
+    const peer = client('second player', { allowReadback: true })
+    const peerCpu = client('second player CPU reference')
     const limited = client('low limits', { maxTexture: 4 })
     const selections = await Promise.all([selected(gpu), selected(peer), selected(limited), selected(limited, 8, 'auto')])
-    for (const actor of [gpu, cpu, peer]) {
+    for (const actor of [gpu, cpu, peer, peerCpu]) {
       const ready = await load(actor)
       if (ready.type !== 'ready') throw Error(ready.message)
     }
@@ -124,7 +127,7 @@ export async function exerciseRecovery(playerURL, install) {
           throw Error(`Wrong recovery from ${fault}: ${JSON.stringify(recovered.recovery)}`)
         let isolated
         if (other) {
-          isolated = { pixel: Array.from(pixels(other).subarray(0, 4)), recovery: other.recovery,
+          isolated = { pixel: compare(other, await next(peerCpu, 1)), recovery: other.recovery,
             resources: other.resources, evaluations: other.test.evaluations }
         }
         if (code === 'webgl2-context-lost') {
@@ -154,7 +157,7 @@ export async function exerciseRecovery(playerURL, install) {
       }
 
       const steady = []
-      for (let i = 0; i < 80; ++i) {
+      for (let i = 0; i < 240; ++i) {
         ++id
         const result = await next(gpu, id)
         if (!result.bitmap || result.recovery || result.counts.scene_calls !== 1)
@@ -175,10 +178,19 @@ export async function exerciseRecovery(playerURL, install) {
         pointerEvents: [{ type: 'click', x: pendingId, y: 1 }] })
       await gpu.receive('test-fence-held')
       gpu.worker.postMessage({ type: 'frame', frameId: pendingId, seconds: pendingId / 60, pointerEvents: [] })
+      const owned = { display: true, ownedPixels: true }
+      const [writer, reference] = await Promise.all([next(peer, 2, owned), next(peerCpu, 2, owned)])
+      writer.bitmap?.close()
+      if (!writer.bitmap || writer.recovery || !writer.pixels || !reference.pixels ||
+          writer.pixels.length !== reference.pixels.length ||
+          writer.pixels.some((byte, i) => byte !== reference.pixels[i]))
+        throw Error('A stalled peer changed or delayed the indexed writer observation: ' + JSON.stringify(writer.recovery))
+      const peerObservation = { counts: writer.counts, evaluations: writer.test.evaluations, resources: writer.resources,
+        rgba: Uint8Array.from(writer.pixels).toBase64(), cpuRgba: Uint8Array.from(reference.pixels).toBase64() }
       const receipts = await Promise.all([
         gpu.request({ type: 'close' }, 'closed'), peer.request({ type: 'close' }, 'closed')
       ])
-      return { supported, selections, frames, initial, stillHeld, steady, receipts, pendingId }
+      return { supported, selections, frames, initial, stillHeld, steady, receipts, pendingId, peerObservation }
     } finally { held.bitmap?.close() }
   }
   try { return await Promise.race([run(), deadline.promise]) }

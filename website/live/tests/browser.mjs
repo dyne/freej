@@ -11,7 +11,7 @@ import { expectTraffic } from './frame-traffic.mjs'
 import { drawCheckerFixtures } from './browser-shader.mjs'
 import { exerciseIntegerComposition } from './browser-compose.mjs'
 import { exerciseLinearBlends } from './browser-blend.mjs'
-import { exerciseIntegerColor } from './browser-color.mjs'
+import { exerciseIntegerColor, exerciseTexturePool } from './browser-color.mjs'
 import { exerciseIntegerTransitions, exerciseTransitionSequence, installTransitionPlaybackProbe } from './browser-transition.mjs'
 import { exerciseRecovery, installRecoveryWorker, showRecoveredPlayer, verifyPlayerResize } from './browser-recovery.mjs'
 import { exerciseAutomaticSelection, exerciseWorkerDisplay } from './browser-display.mjs'
@@ -539,16 +539,17 @@ try {
     }
     console.log('PASS browser worker integer frame graph, no CPU materialization, exact display pixels at 8 and 1024')
     const fixtures = [
-      [evidence.demos.original, [3, 4, 4], 1, 2, 3, [1, 2, 2]],
-      [evidence.demos.chain, [4, 5, 5], 2, 2, 3, [1, 2, 2]],
-      [evidence.mixed, [6, 6, 6], 3, 3, 4, [1, 1, 1]],
-      [evidence.linear, [8, 8, 8], 5, 3, 4, [1, 1, 1]]
+      [evidence.demos.original, [3, 4, 4], 1, [2, 1, 1], [3, 4, 4], [1, 2, 2]],
+      [evidence.demos.chain, [4, 5, 5], 2, [2, 1, 1], [4, 5, 5], [1, 2, 2]],
+      [evidence.mixed, [6, 6, 6], 3, [3, 1, 1], [6, 6, 6], [1, 1, 1]],
+      [evidence.linear, [8, 8, 8], 5, [3, 0, 0], [5, 5, 5], [1, 1, 1]]
     ]
-    for (const [fixture, expectedNodes, passes, uploads, peak, pluginUpdates] of fixtures) {
+    for (const [fixture, expectedNodes, passes, uploadsByFrame, slots, pluginUpdates] of fixtures) {
       const bytes = fixture.size ** 2 * 4
+      let totalUploads = 1 // Renderer probe.
       assert.equal(fixture.gpu.stats.totals.composition_passes, passes * 3)
-      assert.equal(fixture.gpu.stats.totals.texture_bytes, peak * bytes)
-      assert.equal(fixture.gpu.stats.totals.texture_peak_bytes, peak * bytes)
+      assert.equal(fixture.gpu.stats.totals.texture_bytes, slots.at(-1) * bytes)
+      assert.equal(fixture.gpu.stats.totals.texture_peak_bytes, slots.at(-1) * bytes)
       for (const [index, frame] of fixture.frames.entries()) {
         assert.deepEqual(frame.difference, null)
         assert.deepEqual(frame.opaqueDifference, null)
@@ -558,11 +559,14 @@ try {
         assert.equal(frame.gl.readbacks, 0)
         assert.equal(frame.gl.feedback, 0)
         assert.equal(frame.gl.compositionDraws, passes * (index + 1))
-        assert.equal(frame.gl.uploads, 1 + uploads * (index + 1))
+        const uploads = uploadsByFrame[index]
+        totalUploads += uploads
+        assert.equal(frame.gl.uploads, totalUploads)
+        assert.equal(frame.gl.allocations, 1 + slots[index], 'actual textures including the renderer probe')
         expectTraffic(fixture.gpu.stats.frames[index].counts, {
           scene_calls: 1, plugin_updates: pluginUpdates[index], upload_calls: uploads, upload_bytes: uploads * bytes,
           composition_passes: passes, draw_passes: passes + 1,
-          texture_bytes: index === 0 ? peak * bytes : 0, texture_peak_bytes: peak * bytes,
+          texture_bytes: (slots[index] - (slots[index - 1] ?? 0)) * bytes, texture_peak_bytes: slots[index] * bytes,
           worker_transfer_calls: 1, present_calls: 1, present_bytes: bytes
         })
       }
@@ -725,14 +729,98 @@ try {
     }
     assert.deepEqual(colors.controls.map(({ mutation }) => mutation), ['channel-order', 'threshold'])
     for (const control of colors.controls) assert.ok(control.mismatch, 'color mutation must fail: ' + control.mutation)
+    assert.deepEqual(colors.chains.map(({ length }) => length), [1, 3, 8, 9])
+    assert.notEqual(colors.chains[2].fused.rgba, colors.chains[3].fused.rgba,
+      'the ninth operation must change offscreen shader pixels')
+    for (const { length, fused, unfused, oracle } of colors.chains) {
+      assert.equal(fused.rgba, unfused.rgba, 'exact fused versus forced-unfused RGBA')
+      assert.equal(fused.rgba, oracle, 'exact color chain versus byte-by-byte scalar evaluation')
+      for (const [result, draws] of [[fused, Math.ceil(length / 8)], [unfused, length]]) {
+        assert.equal(result.planned, draws)
+        assert.equal(result.counts.draw_passes, draws)
+        assert.equal(result.counts.color_passes, draws)
+        assert.equal(result.counts.download_calls, 1)
+        assert.equal(result.counts.upload_calls, 1)
+      }
+    }
     if (screenshots) {
       if (raw) await writeFile(join(screenshots, 'color-native-parity.rgba'), Buffer.concat(rawColor))
       const receipts = colors.captures.map(({ raw: _raw, ...capture }) => capture)
       await writeFile(join(screenshots, 'color-shader-fixtures.json'), JSON.stringify({
-        receipts, controls: colors.controls, rgbaSha256: raw ? sha256(Buffer.concat(rawColor)) : undefined
+        receipts, controls: colors.controls, chains: colors.chains,
+        rgbaSha256: raw ? sha256(Buffer.concat(rawColor)) : undefined
       }, null, 2) + '\n')
     }
     console.log('PASS WebGL 2 color shader: 135 exact RGBA fixtures with channel-order and threshold detecting controls')
+    if (!viewport) {
+      const pool = await evaluate(`(${exerciseTexturePool})(${JSON.stringify(composeFixture)})`)
+      assert.equal(pool.frames.length, 270)
+      assert.equal(pool.remaining, 0)
+      for (const { frame, counts, actual, uploads } of pool.frames) {
+        assert.equal(uploads, Number([0, 90, 180].includes(frame)), 'immutable source upload at frame ' + frame)
+        assert.equal(counts.upload_calls, uploads)
+        assert.equal(counts.draw_passes, 1)
+        assert.equal(counts.download_calls, 1)
+        assert.equal(counts.texture_peak_bytes, actual)
+        assert.equal(actual, frame < 180 ? pool.budget : pool.budget / 4)
+      }
+      assert.deepEqual(pool.presentation.map(row => row.uploads), [1, 0, 1])
+      for (const { counts, uploads } of pool.presentation) assert.equal(counts.upload_calls, uploads)
+      assert.equal(pool.pressure.length, 3)
+      for (const { counts, actual, uploads } of pool.pressure) {
+        assert.equal(counts.draw_passes, 3)
+        assert.equal(uploads, 2)
+        assert.equal(counts.upload_calls, uploads)
+        assert.equal(counts.texture_peak_bytes, actual)
+        assert.equal(actual, pool.tightBudget)
+      }
+      if (screenshots) await writeFile(join(screenshots, 'texture-pool.json'), JSON.stringify(pool, null, 2) + '\n')
+      console.log('PASS bounded WebGL texture pool: 270 exact frames, three uploads, resize and measured allocation bytes')
+      const cacheScene = `
+        let calls = 0;
+        function scene(frame) {
+          const { name, frameId } = frame.pointerEvents[0];
+          if (++calls !== frameId) throw Error('source cache fixture ran twice');
+          const reverse = name === 'alternating' && frameId % 2 === 0;
+          const aColor = 0x7512ffaa;
+          const bColor = 0x32449874 + (name === 'motion' ? 1280 * frameId : 0);
+          const first = frame.vector(g => g.clear(reverse ? bColor : aColor));
+          const second = frame.vector(g => g.clear(reverse ? aColor : bColor));
+          const a = reverse ? second : first, b = reverse ? first : second;
+          const grade = layer => frame.color('native:brightness', layer, { amount: .15 });
+          if (name === 'spatial' || name === 'alternating') return frame.blur(frame.over(a, b, .5), 1);
+          return frame.over(grade(a), name === 'two' ? grade(b) : b, .5);
+        }`
+      const cacheCases = {}
+      for (const [name, textures] of [['spatial', 5], ['two', 5], ['motion', 4], ['alternating', 5]]) {
+        const fixtures = Array.from({ length: 6 }, () => ({ name }))
+        const options = { extents: [[8, 8]], displayFixture: { name }, holdFence: false }
+        const captures = {}
+        for (const renderer of ['cpu', 'webgl2']) {
+          const args = [renderer, cacheScene, fixtures, options].map(value => JSON.stringify(value)).join(',')
+          const [row] = await evaluate(`(${exerciseWorkerSpatial})(${JSON.stringify(assetPath('player.mjs'))},(${installRecoveryWorker}),${args})`)
+          captures[renderer] = row.captures
+        }
+        const hashes = new Set()
+        for (const [i, capture] of captures.webgl2.entries()) {
+          hashes.add(capture.rgba)
+          assert.equal(capture.rgba, captures.cpu[i].rgba, name + ' retained source pixels')
+          const uploads = i === 0 ? 2 : Number(name === 'motion')
+          assert.equal(capture.actual.frameUploads, uploads, name + ' actual source uploads')
+          assert.equal(capture.counts.upload_calls, uploads)
+          assert.equal(capture.counts.upload_bytes, uploads * 8 * 8 * 4)
+          assert.equal(capture.resources.textureBytes, capture.actual.textures * 8 * 8 * 4)
+          assert.equal(capture.actual.textures, textures)
+          assert.equal(capture.counts.texture_peak_bytes, capture.resources.textureBytes)
+          assert.equal(capture.counts.scene_calls, 1)
+          assert.equal(capture.counts.fallbacks, 0)
+        }
+        assert.equal(hashes.size, name === 'motion' ? 6 : 1)
+        cacheCases[name] = captures
+      }
+      if (screenshots) await writeFile(join(screenshots, 'interleaved-source-cache.json'), JSON.stringify(cacheCases, null, 2) + '\n')
+      console.log('PASS shipped WebGL worker retains both sources through scratch draws, reordered inputs and a changing peer')
+    }
     if (!viewport) {
       const transitions = await evaluate(`(${exerciseIntegerTransitions})(${JSON.stringify(composeFixture)},
         ${JSON.stringify(reversedMatteFixture)})`)
@@ -782,11 +870,13 @@ try {
     ])
     for (const [index, { fault, recovered, restored, heldDrain }] of recovery.frames.entries()) {
       assert.equal(recovered.counts.scene_calls, 1)
+      assert.equal(recovered.counts.plugin_updates, 1)
       assert.equal(recovered.counts.wasm_output_copy_calls, 1)
       assert.equal(recovered.counts.download_calls, 0)
       assert.equal(recovered.counts.fallbacks, 1)
       const retires = fault === 'draw-error' || fault === 'fence-timeout'
-      assert.equal(recovered.resources.textureBytes, retires ? 4 * 8 * 8 * 4 : 0)
+      assert.equal(recovered.resources.textureBytes, retires ? 6 * 8 * 8 * 4 : 0)
+      assert.equal(recovered.resources.textureBytes, recovered.test.textures * 8 * 8 * 4)
       assert.equal(recovered.resources.pendingFence, false)
       assert.equal(recovered.resources.retiredFence, retires)
       assert.equal(recovered.test.evaluations, 2 * (index + 1))
@@ -802,7 +892,8 @@ try {
       assert.equal(restored.counts.draw_passes, 6)
       assert.equal(restored.counts.upload_calls, 3)
       assert.equal(restored.resources.epoch, recovered.resources.epoch)
-      assert.equal(restored.resources.textureBytes, 4 * 8 * 8 * 4)
+      assert.equal(restored.resources.textureBytes, 6 * 8 * 8 * 4)
+      assert.equal(restored.resources.textureBytes, restored.test.textures * 8 * 8 * 4)
       assert.equal(restored.resources.pendingFence, false)
       assert.equal(restored.resources.retiredFence, false)
       assert.equal(restored.test.materializations, index + 1 + heldDrain.length)
@@ -834,22 +925,27 @@ try {
     assert.equal(isolated.evaluations, 1)
     assert.equal(isolated.resources.epoch, 1)
     assert.deepEqual(recovery.initial, recovery.stillHeld)
-    assert.equal(recovery.steady.length, 80)
+    assert.equal(recovery.steady.length, 240)
     for (const point of recovery.steady) {
       assert.deepEqual(point, recovery.steady[0])
       assert.equal(point.pending, false)
       assert.equal(point.fences, 0)
-      assert.equal(point.textures, 4)
+      assert.equal(point.textures, 6)
+      assert.equal(point.bytes, point.textures * 8 * 8 * 4)
     }
     for (const [index, receipt] of recovery.receipts.entries()) {
       assert.equal(receipt.type, 'closed')
       assert.equal(receipt.resources.textureBytes, 0)
       assert.equal(receipt.resources.pendingFence, false)
       for (const key of ['textures', 'programs', 'framebuffers', 'fences']) assert.equal(receipt.test[key], 0)
-      assert.equal(receipt.test.evaluations, index === 0 ? recovery.pendingId : 1)
+      assert.equal(receipt.test.evaluations, index === 0 ? recovery.pendingId : 2)
     }
     console.log('PASS worker recovery keeps one evaluation through real context loss at three stages, draw failure and fence timeout')
-    console.log('PASS recovery resources plateau across 80 frames, isolate two workers, retain held pixels and drain on cancellation')
+    assert.equal(recovery.peerObservation.counts.download_calls, 1)
+    assert.equal(recovery.peerObservation.evaluations, 2)
+    assert.equal(recovery.peerObservation.resources.epoch, 1)
+    if (screenshots) await writeFile(join(screenshots, 'recovery-resources.json'), JSON.stringify(recovery, null, 2) + '\n')
+    console.log('PASS recovery resources plateau across 240 frames and a second canvas delivers exact writer bytes during a stalled preview')
     const recovered = await evaluate(`(${showRecoveredPlayer})(${JSON.stringify(displayURL)},(${installRecoveryWorker}))`)
     assert.equal(recovered.frames, 1)
     assert.deepEqual(recovered.pixel, [33, 50, 67, 255])
@@ -1212,6 +1308,9 @@ try {
       for (const [i, capture] of captures.entries()) {
         const fixture = fixtures[i]
         const input = Number(webglRequired && fixture.fixture !== 'checker')
+        // Radius zero presents CPU RGBA; the first blur uploads the BGRA
+        // input once, and the remaining radii sample that cached texture.
+        const uploads = input * Number(fixture.radius <= 1)
         const draws = webglRequired ? 1 + Number(fixture.fixture === 'checker') + 2 * Number(fixture.radius > 0) : 0
         const readback = Number(webglRequired && (fixture.radius > 0 || !input))
         assert.equal(capture.bitmap, webglRequired)
@@ -1220,8 +1319,8 @@ try {
         assert.equal(capture.counts.spatial_passes, webglRequired && fixture.radius ? 2 : 0)
         assert.equal(capture.counts.draw_passes, draws)
         assert.equal(capture.actual.frameDraws, draws)
-        assert.equal(capture.counts.upload_calls, input)
-        assert.equal(capture.actual.frameUploads, input)
+        assert.equal(capture.counts.upload_calls, uploads)
+        assert.equal(capture.actual.frameUploads, uploads)
         assert.equal(capture.counts.download_calls, readback)
         assert.equal(capture.counts.download_bytes, readback * bytes)
         assert.equal(capture.counts.wasm_output_copy_calls, 1 - readback)
@@ -1230,7 +1329,10 @@ try {
         assert.deepEqual(raw, Buffer.from(gaussianPixels(width, height, fixture)),
           `${width}x${height} ${fixture.fixture} radius ${fixture.radius}`)
         gaussianRaw.push(raw)
-        if (webglRequired && fixture.radius) assert.equal(capture.resources.textureBytes, 3 * bytes)
+        if (webglRequired && fixture.radius) {
+          assert.equal(capture.resources.textureBytes, (fixture.fixture === 'checker' ? 3 : 4) * bytes)
+          assert.equal(capture.resources.textureBytes, capture.actual.textures * bytes)
+        }
         delete capture.rgba
       }
       assert.equal(display.bitmap, webglRequired)
@@ -1246,7 +1348,8 @@ try {
         assert.equal(held.recovery?.code, 'webgl2-timeout')
         assert.equal(drained.recovery?.code, 'webgl2-draining')
         for (const result of [held, drained]) {
-          assert.equal(result.resources.textureBytes, 3 * bytes)
+          assert.equal(result.resources.textureBytes, 4 * bytes)
+          assert.equal(result.resources.textureBytes, result.actual.textures * bytes)
           assert.equal(result.resources.retiredFence, true)
           assert.equal(result.actual.fences, 1)
         }
@@ -1335,6 +1438,70 @@ try {
     console.log(`PASS ${colorRenderer} procedural sources: 64 exact RGBA vectors, zero direct uploads and three real frei0r updates`)
   }
   await visit('freej-live/examples/color.html?renderer=' + colorRenderer, '#play')
+  if (webglRequired) {
+    const fixtures = [1, 3, 8, 9, 'key', 'no-key', 'fork', 'repeat', 'plugin'].map(name => ({ name }))
+    const scene = `
+      let frameCount = 0;
+      function scene(frame) {
+        const { name, frameId } = frame.pointerEvents[0];
+        if (++frameCount !== frameId) throw Error('color chain was evaluated out of order');
+        const source = frame.vector(g => {
+          g.clear(0);
+          g.color(0xb39d36a0); g.fillRect(0, 0, 4, 8);
+          g.color(0x35adc000); g.fillRect(4, 0, 4, 4);
+          g.color(0x46639a69); g.fillRect(4, 4, 4, 4);
+        });
+        function grade(input, count) {
+          const names = ['brightness', 'contrast', 'saturation'], amounts = [.035, 1.08, .72];
+          for (let i = 0; i < count; ++i)
+            input = frame.color('native:' + names[i % 3], input, { amount: amounts[i % 3] });
+          return input;
+        }
+        if (typeof name === 'number') return grade(source, name);
+        const first = grade(source, 2);
+        if (name === 'key') return grade(frame.color('native:chroma-key', first, {
+          key: [.76, .66, .23], threshold: .06
+        }), 3);
+        if (name === 'no-key') return grade(first, 3);
+        if (name === 'plugin') return grade(frame.filter(first, 'invert0r'), 3);
+        if (name === 'fork') return frame.over(grade(first, 2), grade(first, 3));
+        return frame.over(first, first);
+      }`
+    async function runColorChains(renderer) {
+      const options = { extents: [[8, 8]], displayFixture: { name: 9 }, holdFence: false }
+      const args = [renderer, scene, fixtures, options].map(value => JSON.stringify(value)).join(',')
+      const [result] = await evaluate(`(${exerciseWorkerSpatial})(${JSON.stringify(assetPath('player.mjs'))},(${installRecoveryWorker}),${args})`)
+      return result
+    }
+    const cpu = await runColorChains('cpu')
+    const gpu = await runColorChains('webgl2')
+    const fused = fixtures.map(({ name }, i) => ({ name, cpu: cpu.captures[i], gpu: gpu.captures[i] }))
+    if (screenshots) await writeFile(join(screenshots, 'color-chain-graphs.json'), JSON.stringify({ fused,
+      display: gpu.display }, null, 2) + '\n')
+    const colorDraws = [1, 1, 1, 2, 3, 1, 3, 1, 1]
+    fused.forEach(({ name, cpu, gpu }, i) => {
+      assert.equal(gpu.rgba, cpu.rgba, 'fused production graph pixels: ' + name)
+      assert.equal(gpu.counts.color_passes, colorDraws[i], 'fused production graph color draws: ' + name)
+      assert.equal(gpu.counts.draw_passes, 1 + colorDraws[i] + Number(name === 'fork' || name === 'repeat'))
+      assert.equal(gpu.actual.frameDraws, gpu.counts.draw_passes, 'actual worker draw calls: ' + name)
+      assert.equal(gpu.counts.scene_calls, 1)
+      assert.equal(gpu.counts.plugin_updates, Number(name === 'plugin'))
+      assert.equal(gpu.counts.wasm_output_copy_calls, 0)
+      assert.equal(gpu.counts.download_calls, 1)
+      assert.equal(gpu.counts.fallbacks, 0)
+    })
+    assert.notEqual(fused[2].gpu.rgba, fused[3].gpu.rgba, 'the ninth operation must change worker graph pixels')
+    const keyed = Buffer.from(fused.find(({ name }) => name === 'key').gpu.rgba, 'base64')
+    const unkeyed = Buffer.from(fused.find(({ name }) => name === 'no-key').gpu.rgba, 'base64')
+    assert.equal(keyed.length, unkeyed.length)
+    assert.ok(keyed.some((byte, i) => i % 4 === 3 && byte < unkeyed[i]), 'key must reduce alpha')
+    assert.ok(keyed.some((byte, i) => i % 4 === 3 && byte > 0 && byte === unkeyed[i]), 'key must retain some covered pixels')
+    assert.ok(keyed.every((byte, i) => i % 4 === 3 ? byte <= unkeyed[i] : byte === unkeyed[i]),
+      'key must only reduce alpha, including hidden RGB')
+    assert.equal(gpu.display.actual.frameDraws, 3)
+    assert.equal(gpu.display.counts.download_calls, 0)
+    console.log('PASS production WebGL graphs: exact 1/3/8/9 color chains, key, fork, repeated edges and once-only plugin')
+  }
   const colorFrames = await evaluate(`(async () => {
     const { renderFreejFrames } = await import(${JSON.stringify(assetPath('player.mjs'))});
     const canvas = (width, height) => Object.assign(document.createElement('canvas'), { width, height });
@@ -1375,12 +1542,13 @@ try {
   assert.deepEqual(colorFrames.displayed, colorFrames.example, 'display-only and observed opaque demo pixels')
   assert.deepEqual(colorFrames.shortBytes, Array.from({ length: 64 }, () => [0, 255, 0, 0]).flat())
   if (webglRequired) {
-    for (const { counts } of colorFrames.swatches.frames) {
+    for (const [i, { counts }] of colorFrames.swatches.frames.entries()) {
+      const uploads = i === 0 ? 2 : 0
       assert.equal(counts.color_passes, 1, 'swatch color must execute on the device')
       assert.equal(counts.composition_passes, 1)
       assert.equal(counts.draw_passes, 3)
-      assert.equal(counts.upload_calls, 2)
-      assert.equal(counts.upload_bytes, 2 * 8 * 8 * 4)
+      assert.equal(counts.upload_calls, uploads)
+      assert.equal(counts.upload_bytes, uploads * 8 * 8 * 4)
       assert.equal(counts.download_calls, 1)
       assert.equal(counts.download_bytes, 8 * 8 * 4)
       assert.equal(counts.wasm_output_copy_calls, 0)
@@ -1388,9 +1556,9 @@ try {
     }
     const { counts } = colorFrames.demo.latest
     assert.equal(counts.scene_calls, 1)
-    assert.equal(counts.color_passes, 4)
+    assert.equal(counts.color_passes, 2)
     assert.equal(counts.composition_passes, 1)
-    assert.equal(counts.draw_passes, 6)
+    assert.equal(counts.draw_passes, 4)
     assert.equal(counts.upload_calls, 2)
     assert.equal(counts.upload_bytes, 2 * 320 * 192 * 4)
     assert.equal(counts.download_calls, 1)
@@ -1399,9 +1567,9 @@ try {
     assert.equal(counts.fallbacks, 0)
     const display = colorFrames.playback.latest.counts
     assert.equal(display.scene_calls, 1)
-    assert.equal(display.color_passes, 4)
+    assert.equal(display.color_passes, 2)
     assert.equal(display.composition_passes, 1)
-    assert.equal(display.draw_passes, 6)
+    assert.equal(display.draw_passes, 4)
     assert.equal(display.upload_calls, 2)
     assert.equal(display.upload_bytes, 2 * 320 * 192 * 4)
     assert.equal(display.download_calls, 0)
@@ -1488,11 +1656,12 @@ try {
       ...transition.demo.map(({result}) => [result.frameStats, 1, true]),
       [transition.preview.frameStats, 0, true], [transition.short.frameStats, 1, false]
     ]) {
-      for (const {counts} of stats.frames) {
+      for (const [i, {counts}] of stats.frames.entries()) {
+        const uploads = i === 0 ? 2 : 0
         assert.equal(counts.scene_calls, 1)
         assert.equal(counts.transition_passes, 1)
-        assert.equal(counts.upload_calls, 2, 'retain the earlier source used for both transition and over')
-        assert.equal(counts.upload_bytes, 2 * (composed ? 320 * 192 * 4 : 16 * 8 * 4))
+        assert.equal(counts.upload_calls, uploads, 'retain unchanged transition inputs')
+        assert.equal(counts.upload_bytes, uploads * (composed ? 320 * 192 * 4 : 16 * 8 * 4))
         assert.equal(counts.color_passes, Number(composed))
         assert.equal(counts.composition_passes, Number(composed))
         assert.equal(counts.draw_passes, composed ? 4 : 2)
@@ -1501,9 +1670,9 @@ try {
         assert.equal(counts.fallbacks, 0)
       }
     }
-    for (const {counts} of transition.matte.frameStats.frames) {
+    for (const [i, {counts}] of transition.matte.frameStats.frames.entries()) {
       assert.equal(counts.transition_passes, 1)
-      assert.equal(counts.upload_calls, 3)
+      assert.equal(counts.upload_calls, i === 0 ? 3 : 0)
       assert.equal(counts.draw_passes, 2)
       assert.equal(counts.download_calls, 1)
       assert.equal(counts.wasm_output_copy_calls, 0)
@@ -1752,6 +1921,7 @@ try {
       assert.equal(captures.length, convolutionFixtures.length)
       for (const [i, capture] of captures.entries()) {
         const fixture = convolutionFixtures[i], noise = Number(fixture.fixture === 'noise')
+        const uploads = gpu * noise * Number(i === 0 || convolutionFixtures[i - 1].fixture !== fixture.fixture)
         const raw = Buffer.from(capture.rgba, 'base64')
         assert.deepEqual(raw, Buffer.from(convolutionPixels(width, height, fixture)),
           `${width}x${height} ${fixture.fixture} ${fixture.kernel.name}`)
@@ -1761,13 +1931,16 @@ try {
         assert.equal(capture.counts.spatial_passes, gpu)
         assert.equal(capture.counts.generation_passes, gpu * (1 - noise))
         assert.equal(capture.actual.frameDraws, gpu * (3 - noise))
-        assert.equal(capture.counts.upload_calls, noise * gpu)
-        assert.equal(capture.actual.frameUploads, noise * gpu)
+        assert.equal(capture.counts.upload_calls, uploads)
+        assert.equal(capture.actual.frameUploads, uploads)
         assert.equal(capture.counts.download_calls, gpu)
         assert.equal(capture.counts.download_bytes, gpu * bytes)
         assert.equal(capture.counts.wasm_output_copy_calls, 1 - gpu)
         assert.equal(capture.counts.fallbacks, 0)
-        if (gpu) assert.equal(capture.resources.textureBytes, 2 * bytes)
+        if (gpu) {
+          assert.equal(capture.resources.textureBytes, (noise ? 2 : 3) * bytes)
+          assert.equal(capture.resources.textureBytes, capture.actual.textures * bytes)
+        }
         convolutionRaw.push(raw)
         delete capture.rgba
       }
@@ -1808,6 +1981,10 @@ try {
       (${installRecoveryWorker}), ${JSON.stringify(colorRenderer)}, ${JSON.stringify(glowFixtureScene)},
       ${JSON.stringify(glowFixtures)}, ${JSON.stringify(options)})`)
     const raw = []
+    // Impulse, border and overlap keep their inputs while only controls
+    // change. The CPU presentation of zero gain uses the fallback upload.
+    const glowUploads = [1, 0, 1, 0, 2, 0, 1, 0]
+    const glowTextures = [3, 3, 3, 3, 5, 5, 5, 6]
     for (const {width, height, captures, display, held, drained, restored} of glows) {
       assert.equal(captures.length, glowFixtures.length)
       const gpu = Number(webglRequired), bytes = width * height * 4
@@ -1828,13 +2005,14 @@ try {
         assert.equal(capture.counts.generation_passes, gpu * generate)
         assert.equal(capture.counts.composition_passes, gpu * composite)
         assert.equal(capture.actual.frameDraws, gpu * (passes + generate + composite + 1))
-        assert.equal(capture.actual.frameUploads, gpu * (1 + composite - generate))
+        assert.equal(capture.actual.frameUploads, gpu * glowUploads[i])
         assert.equal(capture.counts.download_calls, gpu * Number(active))
         assert.equal(capture.counts.wasm_output_copy_calls, 1 - gpu * Number(active))
         assert.equal(capture.counts.fallbacks, 0)
         if (gpu) {
-          assert.equal(capture.resources.textureBytes, 3 * bytes)
-          assert.equal(capture.actual.allocations, captures[0].actual.allocations)
+          assert.equal(capture.resources.textureBytes, glowTextures[i] * bytes)
+          assert.equal(capture.resources.textureBytes, capture.actual.textures * bytes)
+          assert.equal(capture.actual.allocations, 1 + glowTextures[i])
         }
         raw.push(pixels)
         delete capture.rgba
@@ -1855,7 +2033,8 @@ try {
         assert.equal(drained.actual.frameDraws, 0)
         assert.equal(drained.actual.allocations, held.actual.allocations)
         assert.equal(held.resources.retiredFence, true)
-        assert.equal(held.resources.textureBytes, 3 * bytes)
+        assert.equal(held.resources.textureBytes, 6 * bytes)
+        assert.equal(held.resources.textureBytes, held.actual.textures * bytes)
         assert.equal(restored.recovery, undefined)
         assert.equal(restored.counts.spatial_passes, 4)
       }

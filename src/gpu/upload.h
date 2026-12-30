@@ -54,14 +54,16 @@ public:
   ~UploadCache();
   UploadCache(const UploadCache &) = delete;
   UploadCache &operator=(const UploadCache &) = delete;
-  UploadResult get(const ImageKey &key, PixelRows rows);
-  UploadResult get(const FrozenDraw &draw);
+  enum class Retention { streaming, frozen };
+  UploadResult get(const ImageKey &key, PixelRows rows, Retention=Retention::streaming);
+  UploadResult get(const FrozenDraw &draw, PixelEncoding encoding=PixelEncoding::native_argb_word,
+                   Retention=Retention::streaming);
   bool drain(); // Wait on actual upload fences at the operation boundary only.
   void poll();
   void abandon();
   void evict_idle();
   void evict_idle(const std::vector<FrozenDraw> &preserve);
-  UploadResult lookup(const FrozenDraw &draw);
+  UploadResult lookup(const FrozenDraw &draw, PixelEncoding encoding=PixelEncoding::native_argb_word);
   struct Estimate { std::uint64_t bytes = 0; const char *reason = "none"; };
   Estimate estimate(const std::vector<FrozenDraw> &draws);
   bool capacity(unsigned additions) const {return additions<=256 && entries_.size()<=256-additions;}

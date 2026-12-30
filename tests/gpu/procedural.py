@@ -42,7 +42,7 @@ def validate(stdout, accelerated, output, label):
         assert row['pixels'] == picture(row['seconds'], row['raster']), (label, row['seconds'], row['raster'])
         for observed in (False, True):
             trace = row['sample' if observed else 'render']
-            draws, uploads, downloads = ((5 + row['raster'], int(row['raster']), int(observed))
+            draws, uploads, downloads = ((5 + row['raster'], int(row['raster'] and not observed), int(observed))
                                          if accelerated else (0, 0, 0))
             actual_draws = trace['draws'] if accelerated else trace.get('draws', 0)
             assert (trace['gpuNodes'], actual_draws, trace['uploads'], trace['downloads']) == (

@@ -11,7 +11,7 @@ struct FrameToken {
   explicit operator bool() const { return serial!=0; }
 };
 struct FrameAdmission { FrameToken token; const char *reason="none"; };
-struct GraphTextureInput {FrameToken resident;FrozenDraw cpu;};
+struct GraphTextureInput {FrameToken resident;FrozenDraw cpu;unsigned prepared=0;};
 
 // DeviceOwner owns this entire graph. Methods run only inside admitted native
 // operations; returned tokens carry identities, never borrowed handles.
@@ -28,8 +28,13 @@ public:
   using CompositeEncode=std::function<void(SDL_GPUCommandBuffer*,SDL_GPUTexture*,SDL_GPUTexture*,const std::vector<SDL_GPUTexture*>&)>;
   // Bounded graph arena; all parents stay pinned through the consuming fence.
   bool submit_graph(FrameToken,const std::vector<GraphTextureInput>&,const CompositeEncode&);
+  // Renew a private graph reservation after its last scheduled use. Waits only
+  // for the submission and same-output consumers that still pin this target.
+  FrameToken renew_graph(FrameToken);
   void trim_graph(std::uint64_t output,unsigned reusable);
   bool graph_upload_budget(std::uint64_t bytes,unsigned additions);
+  bool prepare_graph_uploads(std::uint64_t output,const std::vector<FrozenDraw>&,std::uint64_t bytes,unsigned additions);
+  void release_graph_uploads(std::uint64_t output);
   bool submit_composite(FrameToken,const CompositeEncode&);
   using HistoryEncode=std::function<void(SDL_GPUCommandBuffer*,SDL_GPUTexture*,SDL_GPUTexture*,SDL_GPUTexture*,const std::vector<SDL_GPUTexture*>&)>;
   bool submit_history(FrameToken,FrameToken previous,const HistoryEncode&);
@@ -84,6 +89,7 @@ private:
   std::function<bool()> alive_;
   UploadCounters upload_counters_;
   UploadCache uploads_;
+  std::map<std::uint64_t,std::vector<UploadResult>> graph_uploads_;
   std::map<std::uint64_t,std::unique_ptr<Output>> outputs_;
   struct WindowBinding { SDL_Window *window; SDL_WindowID lifetime; };
   std::map<std::uint64_t,WindowBinding> windows_;

@@ -138,7 +138,7 @@ export function probeWebglPresenter(width, height) {
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
     if ('drawingBufferColorSpace' in gl) gl.drawingBufferColorSpace = 'srgb'
     if ('unpackColorSpace' in gl) gl.unpackColorSpace = 'srgb'
-    compositor = createWebglCompositor(gl)
+    compositor = createWebglCompositor(gl, undefined, { retainSources: true })
   }
 
   function submit(graph, bgra, pixels, counts, observation) {

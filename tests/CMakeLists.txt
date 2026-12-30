@@ -341,6 +341,7 @@ if(FREEJ_GPU_VULKAN_RESOLVED)
         target_link_libraries(gpu-present-window-manager PRIVATE X11::X11)
         add_executable(gpu-present-driver gpu/present.cpp
             "${PROJECT_SOURCE_DIR}/src/gpu/picture_graph.cpp" "${PROJECT_SOURCE_DIR}/src/picture_graph.cpp"
+            "${PROJECT_SOURCE_DIR}/src/gpu/fusion_gpu.cpp"
             "${PROJECT_SOURCE_DIR}/src/gpu/color_gpu.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/spatial_gpu.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/transition_gpu.cpp"
             "${PROJECT_SOURCE_DIR}/src/gpu/live.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/replay.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/history.cpp"
             "${PROJECT_SOURCE_DIR}/src/gpu/placement.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/snapshot.cpp"

@@ -4,6 +4,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
 namespace freej_gpu {
 namespace {
@@ -354,7 +355,12 @@ bool ResourcePool::submit_graph(FrameToken token,const std::vector<GraphTextureI
            parent->width!=slot->width || parent->height!=slot->height) {cancel(token);return false;}
         slot->parents.push_back(input.resident);++parent->pins;textures.push_back(parent->target);
       } else {
-        auto image=uploads_.get(input.cpu);
+        UploadResult image;
+        if(input.prepared) {
+          const auto prepared=graph_uploads_.find(token.output);
+          if(prepared==graph_uploads_.end() || input.prepared>prepared->second.size()) {cancel(token);return false;}
+          image=prepared->second[input.prepared-1];
+        }else image=uploads_.get(input.cpu);
         if(!image){
           if(std::string(image.reason)=="submit"){abandon();lost_callback_();}
           else cancel(token);
@@ -365,6 +371,46 @@ bool ResourcePool::submit_graph(FrameToken token,const std::vector<GraphTextureI
     }
     return submit(token,[&](auto *command,auto *target,const auto&) {encode(command,target,slot->scratch,textures);});
   }catch(...){cancel(token);throw;}
+}
+FrameToken ResourcePool::renew_graph(FrameToken token) {
+  if(encoding_ || serial_==std::numeric_limits<std::uint64_t>::max())return {};
+  auto *slot=find(token);
+  if(!slot || slot->state!=Slot::submitted || slot->released || slot->history || slot->admission)return {};
+#ifdef FREEJ_GPU_TESTING
+  if(hold_ || held_outputs_.contains(token.output))return {};
+#endif
+  poll();
+  std::vector<Slot*> pending;
+  if(!slot->completed)pending.push_back(slot);
+  if(slot->pins)for(auto &[id,output]:outputs_)for(auto &child:output->slots) {
+    for(auto parent:child.parents)if(parent.output==token.output && parent.serial==token.serial) {
+      if(id!=token.output || child.state!=Slot::submitted)return {};
+      pending.push_back(&child);
+      break;
+    }
+  }
+  if(!pending.empty()) {
+    std::vector<SDL_GPUFence*> fences;
+    fences.reserve(pending.size());
+    for(auto *child:pending)fences.push_back(child->fence);
+#ifdef FREEJ_GPU_TESTING
+    const bool failed=fail_wait_;
+#else
+    constexpr bool failed=false;
+#endif
+    if(failed || !SDL_WaitForGPUFences(device_,true,fences.data(),Uint32(fences.size()))) {
+      abandon();lost_callback_();return {};
+    }
+    for(auto *child:pending)child->completed=true;
+    poll();
+  }
+  if(slot->pins)return {};
+  SDL_ReleaseGPUFence(device_,slot->fence);slot->fence=nullptr;++stats_.fence_releases;
+  slot->sources.clear();
+  slot->state=Slot::recording;
+  slot->serial=++serial_;
+  slot->completed=slot->cancel_requested=slot->download_queued=false;
+  return {epoch_,token.output,slot->serial};
 }
 void ResourcePool::trim_graph(std::uint64_t output,unsigned reusable) {
   if(!DeviceOwner::is_native_thread() || lost_ || encoding_ || !alive_())return;
@@ -381,6 +427,37 @@ bool ResourcePool::graph_upload_budget(std::uint64_t bytes,unsigned additions) {
   bytes+=reserve;
   if(fits(stats_,bytes) && uploads_.capacity(additions))return true;
   uploads_.evict_idle();return fits(stats_,bytes) && uploads_.capacity(additions);
+}
+bool ResourcePool::prepare_graph_uploads(std::uint64_t output,const std::vector<FrozenDraw> &sources,std::uint64_t bytes,unsigned additions) {
+  if(!DeviceOwner::is_native_thread() || lost_ || encoding_ || !alive_() || graph_uploads_.contains(output))return false;
+  std::vector<UploadResult> images(sources.size());
+  for(unsigned i=0;i<sources.size();++i)if(sources[i].frame) {
+    images[i]=uploads_.lookup(sources[i],PixelEncoding::bgra_bytes);
+    if(images[i])continue;
+    if(std::string_view(images[i].reason)!="cache-miss")return false;
+    // Count each immutable publication once, including repeated imports.
+    bool duplicate=false;
+    for(unsigned j=0;j<i;++j)if(sources[j].frame && sources[j].image==sources[i].image) {duplicate=true;break;}
+    if(!duplicate) {
+      bytes+=std::uint64_t(sources[i].image.layout.width)*sources[i].image.layout.height*8;
+      ++additions;
+    }
+  }
+  if(!graph_upload_budget(bytes,additions))return false;
+  for(unsigned i=0;i<sources.size();++i)if(sources[i].frame && !images[i]) {
+    images[i]=uploads_.get(sources[i],PixelEncoding::bgra_bytes,UploadCache::Retention::frozen);
+    if(!images[i]) {
+      if(std::string_view(images[i].reason)=="submit"){abandon();lost_callback_();}
+      return false;
+    }
+  }
+  // Keep the reservation inside the device owner. A failed operation can
+  // destroy its device before control returns to the graph caller.
+  graph_uploads_.emplace(output,std::move(images));
+  return true;
+}
+void ResourcePool::release_graph_uploads(std::uint64_t output) {
+  if(DeviceOwner::is_native_thread() && !encoding_)graph_uploads_.erase(output);
 }
 bool ResourcePool::release(FrameToken token) {
   if (!DeviceOwner::is_native_thread() || encoding_) return false;
@@ -560,6 +637,7 @@ bool ResourcePool::bind_window(std::uint64_t output,SDL_Window *window) {
 void ResourcePool::detach(std::uint64_t output) {
   if (!DeviceOwner::is_native_thread() || lost_ || !alive_()) return;
   windows_.erase(output);
+  release_graph_uploads(output);
 #ifdef FREEJ_GPU_TESTING
   held_outputs_.erase(output); // Detach ends the injected delay; real fences still gate retirement.
 #endif

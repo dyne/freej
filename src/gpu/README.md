@@ -294,8 +294,35 @@ a ready native owner before callbacks. Failures
 after a callback stop the chain without CPU fallback, replay or reordering;
 GPU submission/materialization reasons are preserved, and callback exceptions
 propagate once. A failed returned result retains completed observations and
-callback counts; exceptions never trigger replay. No L12 public
-binding or live-rendering default is introduced here.
+callback counts; exceptions never trigger replay.
+
+Native Picture render and sample use the same fusion pipeline for consecutive
+resident color nodes linked by one input edge. The execution plan ends a run
+at a shared or materialized output and reserves just one target for the run's
+last node. It keeps keying and other operations in their original positions.
+`picture_trace()` counts the logical operations in `gpuNodes` and the submitted
+passes in `draws`. For comparison on the same GPU, set
+`FREEJ_GPU_DISABLE_FUSION=1` before starting FreeJ.
+
+The Picture graph reserves targets before evaluating plugins. It reuses a
+target only when the previous graph value has passed its last consumer or
+CPU observation and the target, scratch and readback requirements match.
+Reusing a slot waits for its own submission and any same-output consumers
+still pinning it, then gives the slot a new token. The graph's final value
+stays reserved through observation or transfer to the history canvas.
+`targetSlots` and `targetBytes` describe the graph arena, including its
+scratch and readback buffers. `residentBytes` and `peakResidentBytes`
+include the device's other payloads.
+
+Picture uploads use the frozen source incarnation and generation when both
+are available. The texture cache pins those uploads through submissions and
+preserves unrelated frozen generations while capacity allows. Streaming
+uploads recycle eligible streaming entries, and a newer generation of the
+same source can recycle its own completed upload.
+Captured bytes for the same committed GPU canvas revision share an immutable
+lease after its first successful readback. A forced observation leaves the
+recovery seed unchanged. The canvas retains a seed only through its explicit
+CPU recovery paths.
 
 ## Native transitions
 

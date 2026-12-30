@@ -102,10 +102,21 @@ int main(int argc,char **argv) {
     std::ofstream cpu_stream(output/"frames.cpu",std::ios::binary),gpu_stream(output/"frames.rgba",std::ios::binary);
     Json::Array frames,events;unsigned captured=0;std::uint64_t offset=0,display_bytes=0;
     std::chrono::nanoseconds expected_timestamp{};
+    freej_engine::FrameLease previous_observation;
+    std::uint64_t observed_revision=0;
     const auto sample=[&](const char *label) {
       require(history.width()==cpu.screen->geo.w && history.height()==cpu.screen->geo.h,"committed extent");
       if(!validation)return;
-      auto actual=history.capture();require(bool(actual),"explicit validation readback");
+      auto actual=history.capture(bool(history.committed()),bool(history.committed()));
+      require(bool(actual),"explicit validation readback");
+      if(history.committed()) {
+        require(history.capture(true,true)==actual,"reuse the exact observed GPU lease");
+        require((actual==previous_observation)==(history.revision()==observed_revision),
+          "reuse a GPU observation only within its committed revision");
+        require(!history.retained_cpu(),"forced observations must not reserve recovery");
+        previous_observation=actual;
+        observed_revision=history.revision();
+      }else require(!history.capture(true,true),"a CPU revision has no GPU observation");
       require(actual->timestamp==expected_timestamp,"offscreen output timestamp");
       auto expected=cpu.frame();const auto a=bytes(actual),b=bytes(expected);require(a.size()==b.size(),"capture extent");
       unsigned mismatch=0,maxdiff=0,first=0;
@@ -178,9 +189,10 @@ int main(int argc,char **argv) {
       run(cpu.input(18,owner.generation(),21,13,false,false),"empty-GPU-return");
       require(history.costs().upload_bytes-uploads==21*13*4,"CPU return seed cost");
       // Loss with a valid owned snapshot restores exactly, with no warning/reset.
-      require(bool(history.capture(true)),"retain valid recovery snapshot");
+      auto seed=history.capture(true);
+      require(seed && (!validation || seed==previous_observation),"explicit recovery can retain the observed lease");
       const auto old_epoch=owner.generation();owner.lose();require(history.lost(old_epoch),"snapshot loss notification");
-      require(warning_count==0,"valid snapshot warned");
+      require(warning_count==0 && history.retained_cpu()==seed && !history.capture(true,true),"valid recovery seed survives loss without a stale GPU view");
       observed=owner.start(Mode::vulkan);require(owner.state()==DeviceState::ready,"device retry");
       run(cpu.input(19,owner.generation(),21,13,true,false),"snapshot-restored");
       require(!history.lost(old_epoch) && history.costs().resets==0,"stale epoch reset replacement");
@@ -189,6 +201,7 @@ int main(int argc,char **argv) {
       // A second loss has no current CPU snapshot: warn once, preserve the reset
       // through an aborted recovery frame, consume it only on successful commit.
       const auto lost_epoch=owner.generation();owner.lose();require(history.lost(lost_epoch),"unsnapshotted loss");
+      require(!history.retained_cpu() && !history.capture(true,true),"observation-only history must reset after loss");
       require(!history.lost(lost_epoch) && warning_count==1,"duplicate loss warning");
       observed=owner.start(Mode::vulkan);require(owner.state()==DeviceState::ready,"second retry");
       auto aborted=cpu.input(21,owner.generation(),21,13,true,false);

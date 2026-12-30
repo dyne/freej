@@ -1,4 +1,5 @@
 #include "fusion_gpu.h"
+#include "picture_operation.h"
 #include "shader_registry.h"
 #include <algorithm>
 #include <cstring>
@@ -33,8 +34,8 @@ public:
   }
   ~FusionRenderer(){clear();}
   void draw(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *source,const std::vector<ColorPlan> &plans,std::size_t first,std::size_t count,FusionStats &recorded) {
-    if(!source || source==target || !count || count>8)throw std::runtime_error("fusion bindings");
-    int uniform[68]={int(count),0,0,0};
+    if(!source || source==target || !count || count>color_run_limit)throw std::runtime_error("fusion bindings");
+    int uniform[4+8*color_run_limit]={int(count),0,0,0};
     for(std::size_t i=0;i<count;++i)std::copy(plans[first+i].uniform.begin(),plans[first+i].uniform.end(),uniform+4+i*8);
     SDL_GPUColorTargetInfo color{};color.texture=target;color.load_op=SDL_GPU_LOADOP_DONT_CARE;color.store_op=SDL_GPU_STOREOP_STORE;
     auto *pass=SDL_BeginGPURenderPass(command,&color,1,nullptr);check(pass);
@@ -54,13 +55,25 @@ public:
     }
   }
 };
+bool encode_picture_color_run(DeviceOwner &owner,FrameToken token,const std::vector<ColorPlan> &plans,const std::vector<GraphTextureInput> &inputs) {
+  bool submitted=false;
+  picture_operation(owner,token.epoch,[&](auto *device) {
+    if(!owner.fusion_renderer_){owner.fusion_renderer_=std::make_shared<FusionRenderer>(device);++owner.fusion_stats_.pipeline_builds;}
+    FusionStats recorded;
+    submitted=owner.resources(token.epoch).submit_graph(token,inputs,[&](auto *command,auto *target,auto*,const auto &textures){
+      owner.fusion_renderer_->encode(command,target,nullptr,textures,plans,true,recorded);
+    });
+    if(submitted)owner.fusion_stats_.draws+=recorded.draws;
+  });
+  return submitted;
+}
 FrameAdmission render_color_run(DeviceOwner &owner,std::uint64_t output,const freej_engine::FrameLease &frame,const std::vector<ColorInput> &colors,bool fuse,bool download) {
-  if(colors.empty() || colors.size()>8)return {{},"fusion-limit"};
+  if(colors.empty() || colors.size()>color_run_limit)return {{},"fusion-limit"};
   std::vector<ColorPlan> plans;
   for(auto color:colors) {
     if(color.frame)return {{},"fusion-source"};
     color.frame=frame;auto plan=plan_color(color);if(!plan)return {{},plan.reason};
-    if(colors.size()>1 && color.kind==Color::chroma_key)return {{},"fusion-alpha"};
+    if(colors.size()>1 && !color_run_eligible(color.kind))return {{},"fusion-alpha"};
     plans.push_back(std::move(plan));
   }
   if(!FREEJ_NATIVE_GPU_EFFECTS)return {{},"gpu-effects-disabled"};

@@ -51,19 +51,48 @@ try:
         return p
 
     captures={}
-    for selected in (['off','vulkan'] if mode=='vulkan' else ['off']):
-        tracefile=output/(selected+'-plugin.trace');env['FREEJ_EFFECT_TRACE']=str(tracefile)
+    lanes=[('off','off')]+([('vulkan','vulkan'),('unfused','vulkan')] if mode=='vulkan' and effects
+                           else [('vulkan','vulkan')] if mode=='vulkan' else [])
+    for lane,selected in lanes:
+        tracefile=output/(lane+'-plugin.trace');env['FREEJ_EFFECT_TRACE']=str(tracefile)
+        env['FREEJ_GPU_DISABLE_FUSION']='1' if lane=='unfused' else '0'
         command=[str(cli),'--gpu',selected,'-c','-s','32x16','-j',str(script)]
         start=datetime.datetime.now(datetime.timezone.utc).isoformat()
         p=subprocess.run(command,cwd=output,env=env,capture_output=True,timeout=120)
-        (output/(selected+'.stdout')).write_bytes(p.stdout);(output/(selected+'.stderr')).write_bytes(p.stderr)
-        (output/(selected+'-run.json')).write_text(json.dumps(dict(command=command,cwd=str(output),exit=p.returncode,observedAt=start,
+        (output/(lane+'.stdout')).write_bytes(p.stdout);(output/(lane+'.stderr')).write_bytes(p.stderr)
+        (output/(lane+'-run.json')).write_text(json.dumps(dict(command=command,cwd=str(output),exit=p.returncode,observedAt=start,
+            disableFusion=env['FREEJ_GPU_DISABLE_FUSION'],
             completedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),stdoutSha256=hashlib.sha256(p.stdout).hexdigest()),indent=2)+'\n')
         rows=[json.loads(line[6:]) for line in p.stdout.splitlines() if line.startswith(b'GRAPH:')]
         assert p.returncode==1 and len(rows)==1,(p.returncode,p.stdout[-1500:])
-        data=rows[0];captures[selected]=data
-        (output/(selected+'-trace.json')).write_text(json.dumps(data,indent=2)+'\n')
+        data=rows[0];captures[lane]=data
+        (output/(lane+'-trace.json')).write_text(json.dumps(data,indent=2)+'\n')
         byname={row['name']:row for row in data['rows']}
+        eight,nine=(byname[f'chain-{length}']['frame']['pixels'] for length in (8,9))
+        assert len(set(eight))>1 and len(set(nine))>1,(lane,'color chains must retain varied pixels')
+        assert eight!=nine,(lane,'the ninth operation must change graph pixels')
+        keyed,unkeyed=(byname[name]['frame']['pixels'] for name in ('chain-key','chain-no-key'))
+        alpha=[(p>>24,q>>24) for p,q in zip(keyed,unkeyed)]
+        assert any(p<q for p,q in alpha),(lane,'key must reduce alpha')
+        assert any(p==q and q>0 for p,q in alpha),(lane,'key must retain some covered pixels')
+        assert all(p<=q for p,q in alpha),(lane,'key must never increase alpha')
+        assert [p&0xffffff for p in keyed]==[p&0xffffff for p in unkeyed],(lane,'key must preserve hidden RGB')
+        if effects:
+            for name,counts in {
+                'chain-1':(2,2,2), 'chain-3':(2,4,4),
+                'chain-8':(2,9,9), 'chain-9':(3,10,10),
+                'chain-key':(4,8,8), 'chain-no-key':(2,7,7), 'chain-plugin':(3,7,7),
+                'chain-fork':(5,9,9), 'chain-repeat':(3,4,4),
+            }.items():
+                for kind in ('render','sample'):
+                    trace=byname[name][kind]
+                    draws=counts[1 if lane=='unfused' else 0] if selected=='vulkan' else 0
+                    assert trace.get('draws',0)==draws,(lane,name,kind,trace)
+                    assert trace['gpuNodes']==(counts[2] if selected=='vulkan' else 0),(lane,name,kind,trace)
+                    assert trace['pluginCalls']==int(name=='chain-plugin'),(lane,name,kind,trace)
+                    assert trace['planned']==trace['steps'],(lane,name,kind,trace)
+                    if selected=='vulkan':
+                        assert trace['downloads']==int(kind=='sample')+int(name=='chain-plugin'),(lane,name,kind,trace)
         assert {'all-native','all-plugin','plugin-gpu','gpu-plugin-gpu','diamond','mixer2','mixer3','cpu-diamond','screen-source','shared-plugin'}<=byname.keys()
         assert byname['diamond']['calls']==2
         assert byname['large-clock']['sample']['pluginCalls']==1
@@ -112,6 +141,7 @@ try:
             updates=tracefile.read_text().splitlines().count('transition-fixture update2')
             wanted=sum(row[k]['pluginCalls'] for row in data['rows'] for k in ('render','sample') if k in row)
             assert updates==wanted,(updates,wanted)
+    env['FREEJ_GPU_DISABLE_FUSION']='0'
     # Invalid late geometry is rejected before the first native plugin update.
     invalid=output/'preflight.js'
     invalid.write_text('try { include('+json.dumps(str(helper))+');\n'+
@@ -155,10 +185,10 @@ try:
             'var rows=Picture.catalog().effects,builtin=rows.some(function(e){return e.id==="builtin:xfade0r";});\n'+
             'var id=builtin?"builtin:xfade0r":rows.filter(function(e){return e.display_name==="Transition_fixture";})[0].id;\n'+
             'var a=Picture.native("native:source",[],{width:1024,height:1024}),p=Picture.mix(id,[a,a],builtin?{p1:.5}:{}),root=p;\n'+
-            'for(var i=0;i<17;i++)root=Picture.native("native:brightness",[root],{amount:0});\n'+
-            'var output=new Screen();root.render(output,0);var rejected=picture_trace();\n'+
+            'for(var i=0;i<17;i++)root=Picture.native("native:chroma-key",[root],{threshold:0});\n'+
+            'var output=new Screen();root.render(output,0);var reused=picture_trace();\n'+
             'Picture.native("native:brightness",[a],{amount:0}).render(output,0);\n'+
-            'echo("BUDGET:"+JSON.stringify({rejected:rejected,recovered:picture_trace()}));quit();\n'+
+            'echo("BUDGET:"+JSON.stringify({reused:reused,recovered:picture_trace()}));quit();\n'+
             '}catch(e){echo("GRAPH_ERROR:"+String(e));quit();}\n')
         env['FREEJ_EFFECT_TRACE']=str(output/'budget-plugin.trace')
         command=[str(cli),'--gpu','vulkan','-c','-s','1024x1024','-j',str(budget)]
@@ -168,21 +198,37 @@ try:
             completedAt=datetime.datetime.now(datetime.timezone.utc).isoformat()),indent=2)+'\n')
         rows=[json.loads(line[7:]) for line in p.stdout.splitlines() if line.startswith(b'BUDGET:')]
         assert p.returncode==1 and len(rows)==1,(p.returncode,p.stdout[-1500:])
-        rejected,recovered=rows[0]['rejected'],rows[0]['recovered']
-        assert rejected['reason']=='byte-budget' and rejected['gpuNodes']==0 and rejected['pluginCalls']==1,rejected
+        reused,recovered=rows[0]['reused'],rows[0]['recovered']
+        assert reused['reason']=='gpu' and reused['gpuNodes']==17 and reused['pluginCalls']==1,reused
+        assert reused['targetSlots']==2 and reused['targetBytes']==2*1024*1024*4,reused
         assert recovered['gpuNodes']==2 and recovered['uploads']==0 and recovered['downloads']==0,recovered
         if fixture: assert (output/'budget-plugin.trace').read_text().splitlines().count('transition-fixture update2')==1
         (output/'budget-trace.json').write_text(json.dumps(rows[0],indent=2)+'\n')
-    if 'vulkan' in captures:
-        cpu={r['name']:r['frame'] for r in captures['off']['rows']}
-        for row in captures['vulkan']['rows']:
-            assert row['frame']==cpu[row['name']],(row['name'],'CPU/GPU pixels differ')
+    cpu={r['name']:r['frame'] for r in captures['off']['rows']}
+    for lane in captures.keys()-{'off'}:
+        for row in captures[lane]['rows']:
+            assert row['frame']==cpu[row['name']],(lane,row['name'],'CPU/GPU pixels differ')
+    if mode=='vulkan' and effects:
+        sources=output/'sources.js'
+        sources.write_text('try { include('+json.dumps(str(helper))+');\n'+
+                           Path(__file__).with_name('graph_sources.js').read_text()+
+                           '\n} catch(e) {echo("GRAPH_ERROR:"+String(e)); quit();}\n')
+        env['FREEJ_EFFECT_TRACE']=str(output/'frozen-source-plugin.trace')
+        p=native_run('frozen-sources',[str(cli),'--gpu','vulkan','-c','-s','32x16','-j',str(sources)])
+        rows=[json.loads(line[8:]) for line in p.stdout.splitlines() if line.startswith(b'SOURCES:')]
+        assert p.returncode==1 and len(rows)==1 and len(rows[0])==11,(p.returncode,p.stdout[-1000:])
+        source_rows,=rows
+        assert [row['trace']['uploads'] for row in source_rows]==[1,0,1,0,0,0,0,0,1,0,0],source_rows
+        assert all(row['trace']['gpuNodes']==2 and row['trace']['pluginCalls']==0 for row in source_rows),source_rows
+        # Publishing a new vector generation can drive the live canvas and
+        # allocate history targets. Check source storage separately in the driver.
+        (output/'frozen-source-trace.json').write_text(json.dumps(source_rows,indent=2)+'\n')
     procedural = output/'procedural.js'
     procedural.write_text('try { include(' + json.dumps(str(helper)) + ');\n' +
                           Path(__file__).with_name('procedural.js').read_text() +
                           '\n} catch(e) {echo("GRAPH_ERROR:"+String(e)); quit();}\n')
     last_procedural = None
-    for selected in captures:
+    for selected in (lane for lane in captures if lane!='unfused'):
         label = 'procedural-' + selected
         p = native_run(label, [str(cli), '--gpu', selected, '-c', '-s', '32x16', '-j', str(procedural)])
         assert p.returncode == 1, (label, p.returncode)
@@ -207,7 +253,8 @@ try:
                 'var a=Picture.native("native:source",[],{width:32,height:16});\n'+
                 'var up=Picture.native("native:brightness",[a],{amount:.1});\n'+
                 'var plugin=Picture.mix(id,[up,a],builtin?{p1:.5}:{});\n'+
-                'var out=Picture.native("native:contrast",[plugin],{amount:1.2});\n'+
+                'var first=Picture.native("native:contrast",[plugin],{amount:1.2});\n'+
+                'var out=Picture.native("native:saturation",[first],{amount:.5});\n'+
                 'try {out.render(new Screen(),.125);throw new Error("accepted late failure");}\n'+
                 'catch(e) {if(String(e).indexOf("GPU submission failed")<0)throw e;}\n'+
                 'echo("LATE:"+JSON.stringify(picture_trace())); quit();\n'+
