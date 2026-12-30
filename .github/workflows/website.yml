@@ -92,6 +92,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: freej-website-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     permissions:
@@ -116,11 +120,18 @@ jobs:
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
       - run: npm ci
         working-directory: website
+      - name: Cache locked WASI toolchain and source downloads
+        id: wasi-inputs
+        uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ${{ runner.temp }}/wasi-inputs
+          key: freej-wasi-inputs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/mozjs-probe/wasi.lock', 'tests/native-ci.lock', 'tests/wasi-graphics.lock') }}
       - name: Build the verified FreeJ WASI web package
         id: web_wasi
         env:
           GH_TOKEN: ${{ github.token }}
           FREEJ_CI_JOBS: '4'
+          FREEJ_MOZJS_DOWNLOAD_CACHE: ${{ runner.temp }}/wasi-inputs
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends autotools-dev clang lld llvm m4 meson ninja-build patch pkgconf
@@ -142,6 +153,15 @@ jobs:
             tests/show-replay/liquid-emblem*.js | xargs -0 sha256sum
           } | sha256sum | cut -c1-24)
           echo "tag=freej-wasi-web-$tag" >> "$GITHUB_OUTPUT"
+      - name: Save only the SHA256-checked input archives
+        if: steps.wasi-inputs.outputs.cache-hit != 'true'
+        run: |
+          work="$RUNNER_TEMP/wasi-build"
+          # A source bootstrap downloads the same toolchain in the producer tree.
+          sdk="$work/inputs"
+          if [[ -d "$work/producer" ]]; then sdk="$work/producer/inputs"; fi
+          mkdir -p "$RUNNER_TEMP/wasi-inputs"
+          cp "$sdk"/wasi-sdk-*.tar.gz "$work"/smoke/inputs/* "$work"/smoke/graphics/inputs/* "$RUNNER_TEMP/wasi-inputs/"
       - run: npm run build
         working-directory: website
         env:

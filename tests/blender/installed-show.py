@@ -52,8 +52,19 @@ try {
         return {visible,clear,pixels:sample.frame.pixels.length,scale:sample.state.scale,
             beatCount:sample.state.beatCount,seconds:sample.state.seconds,published:sample.state.published};
     }
-    const resting=verify(rest), pulsing=verify(beat);
-    const changedVideo=rest.video.pixels.reduce((n,p,i)=>n+(p!==beat.video.pixels[i]?1:0),0);
+    // The file cue advances on script time. The movie decoder publishes independently
+    // and may even loop back to the first frame during a slow software render.
+    // Keep the cue fixed and let the decoder run between synchronized captures.
+    const changed=video=>rest.video.pixels.reduce((n,p,i)=>n+(p!==video.pixels[i]?1:0),0);
+    const resting=verify(rest);
+    let pulsing=verify(beat), changedVideo=changed(beat.video);
+    for (let attempt=0;!changedVideo && attempt<50;++attempt) {
+        run(0);
+        if (!changed(picture_sample(blenderShow.movie,state.seconds))) continue;
+        beat=blenderShow.snapshot(state.seconds);
+        pulsing=verify(beat);
+        changedVideo=changed(beat.video);
+    }
     if(!changedVideo) throw Error('installed footage did not move');
     blenderShow.scene.clearPart(blenderShow.accent);blenderShow.scene.sample(beat.state.seconds);
     const cleared=picture_sample(blenderShow.scene,beat.state.seconds);

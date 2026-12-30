@@ -2,6 +2,15 @@ name: Windows portable archive
 
 on:
   pull_request:
+    paths:
+      - '**'
+      - '!website/**'
+      # The Windows drawing probe and portable package use these web fixtures.
+      - 'website/live/tests/vector-parity.js'
+      - 'website/live/examples/bolt-washer.svg'
+      - '!src/wasm/**'
+      - '!scripts/*-wasi-web.sh'
+      - '!.github/workflows/website.yml'
   workflow_call:
     inputs:
       version:
@@ -14,9 +23,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: freej-windows-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   windows-probes:
-    name: Windows x64 build, full tests, ZIP and Setup
+    name: Windows x64 build, full tests and portable ZIP
     runs-on: windows-2025
     timeout-minutes: 120
     env:
@@ -158,6 +171,7 @@ jobs:
             --ffmpeg "$env:FREEJ_UCRT64/bin/ffmpeg.exe"
       - name: Compile Inno Setup from the tested portable stage
         id: installer
+        if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           ARCHIVE: ${{ steps.package.outputs.archive }}
@@ -188,7 +202,7 @@ jobs:
             ${{ runner.temp }}/fj/mozjs
             ${{ runner.temp }}/fj/frei0r
             ${{ runner.temp }}/fj/engine-stage-manifest.json
-      - name: Upload the versioned runtime ZIP and Setup
+      - name: Upload the versioned Windows package
         id: archive-upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -263,7 +277,7 @@ jobs:
           if-no-files-found: ignore
 
   windows-archive-runtime:
-    name: Windows x64 fresh-runner ZIP and Setup playback
+    name: Windows x64 fresh-runner playback
     needs: windows-probes
     runs-on: windows-2025
     timeout-minutes: 15
@@ -293,12 +307,10 @@ jobs:
         env:
           ARCHIVE_NAME: ${{ needs.windows-probes.outputs.archive }}
           ARCHIVE_SHA256: ${{ needs.windows-probes.outputs.sha256 }}
-          INSTALLER_SHA256: ${{ needs.windows-probes.outputs.installer_sha256 }}
           FIXTURE_SHA256: ${{ needs.windows-probes.outputs.fixture_sha256 }}
           ARCHIVE_ID: ${{ needs.windows-probes.outputs.artifact_id }}
           ARCHIVE_DIGEST: ${{ needs.windows-probes.outputs.artifact_digest }}
           ARCHIVE_URL: ${{ needs.windows-probes.outputs.artifact_url }}
-          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -312,11 +324,22 @@ jobs:
             --fixtures ci-input/windows-fixtures/smoke --scratch "$env:RUNNER_TEMP/archive-smoke" `
             --expected-sha256 $env:ARCHIVE_SHA256 --artifact-id $env:ARCHIVE_ID `
             --artifact-digest $env:ARCHIVE_DIGEST --artifact-url $env:ARCHIVE_URL
+          "Fresh-runner ZIP ($env:ARCHIVE_SHA256) smoke passed for artifact $env:ARCHIVE_ID." >> $env:GITHUB_STEP_SUMMARY
+      - name: Verify Setup digest, installation, playback and uninstall
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          ARCHIVE_NAME: ${{ needs.windows-probes.outputs.archive }}
+          INSTALLER_SHA256: ${{ needs.windows-probes.outputs.installer_sha256 }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $setupName = [IO.Path]::GetFileNameWithoutExtension($env:ARCHIVE_NAME) + '-setup.exe'
           ./tests/windows/test-installer.ps1 -Setup "ci-input/windows-package/$setupName" `
             -ExpectedSha256 $env:INSTALLER_SHA256 -Delivery ci-input/windows-package/delivery.json `
             -Fixtures ci-input/windows-fixtures/smoke -Work "$env:RUNNER_TEMP/installer-smoke"
-          "Fresh-runner ZIP ($env:ARCHIVE_SHA256) and Setup ($env:INSTALLER_SHA256) smoke passed for artifact $env:ARCHIVE_ID." >> $env:GITHUB_STEP_SUMMARY
+          "Setup ($env:INSTALLER_SHA256) smoke passed." >> $env:GITHUB_STEP_SUMMARY
           if ($env:RELEASE_VERSION) {
             if ($env:ARCHIVE_NAME -cne "freej-$env:RELEASE_VERSION-windows-x86_64.zip") {
               throw 'The verified Windows package has the wrong release version.'
@@ -354,7 +377,9 @@ jobs:
               $captures += @('--capture', "$label=$($receipt.FullName)")
             }
           }
-          $captures += @('--capture', "installer=$env:RUNNER_TEMP/installer-smoke/logs")
+          if ($env:GITHUB_EVENT_NAME -ne 'pull_request') {
+            $captures += @('--capture', "installer=$env:RUNNER_TEMP/installer-smoke/logs")
+          }
           python tests/windows/stage-show-evidence.py --output ci-evidence/windows-runtime @captures
       - name: Retain installed output captures and diagnostics
         if: ${{ !cancelled() }}
