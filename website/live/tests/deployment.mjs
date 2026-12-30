@@ -49,7 +49,21 @@ async function verify(directory) {
   return assets
 }
 
+function buildPackage(wasm, pkg, cwd) {
+  execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning',
+    fileURLToPath(new URL('../package.mjs', import.meta.url)), wasm, pkg], { cwd })
+}
+
 test('deployed package hashes match its files and entry points', () => verify(root))
+
+test('packaging from another working directory preserves every asset hash', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'freej-package-cwd-'))
+  const pkg = join(temp, 'package')
+  try {
+    buildPackage(join(root, 'freej-web.wasm'), 'package', temp)
+    assert.deepEqual(await verify(pkg), (await load(root)).assets)
+  } finally { await rm(temp, { recursive: true, force: true }) }
+})
 
 test('changed Wasm bytes invalidate the worker, player and packaged example URLs', async () => {
   const original = await load(root)
@@ -60,8 +74,7 @@ test('changed Wasm bytes invalidate the worker, player and packaged example URLs
   const bytes = await readFile(join(root, 'freej-web.wasm'))
   await writeFile(wasm, Buffer.concat([bytes, Buffer.from([0, 2, 1, 120])]))
   try {
-    execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning',
-      fileURLToPath(new URL('../package.mjs', import.meta.url)), wasm, pkg])
+    buildPackage(wasm, pkg)
     const modified = await verify(pkg)
     for (const file of ['freej-web.wasm', 'worker.mjs', 'player.mjs', 'examples/player-example.mjs',
       'examples/index.html', 'examples/controls.html', 'examples/svg.html', 'examples/transition.html',
