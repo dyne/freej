@@ -277,6 +277,9 @@ set_tests_properties(gpu-auto-matrix PROPERTIES TIMEOUT 10)
 add_test(NAME gpu-rollout-ci-controls COMMAND "${Python3_EXECUTABLE}" -OB
     "${CMAKE_CURRENT_SOURCE_DIR}/gpu/rollout-ci-controls.py")
 set_tests_properties(gpu-rollout-ci-controls PROPERTIES TIMEOUT 10)
+add_test(NAME gpu-renderer-matrix-controls COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpu/matrix-controls.py")
+set_tests_properties(gpu-renderer-matrix-controls PROPERTIES TIMEOUT 10)
 add_executable(gpu-editor-auto-driver gpu/editor_auto.cpp)
 target_include_directories(gpu-editor-auto-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
 if(FREEJ_STRICT_STATIC)

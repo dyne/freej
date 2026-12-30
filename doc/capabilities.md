@@ -6,6 +6,8 @@
 | --- | --- | --- |
 | CPU rendering | Default, `--gpu off`, strict static and reference exports | Preserved independent oracle; CPU-only startup creates no FreeJ GPU device. |
 | Linux SDL GPU/Vulkan | Explicit `--gpu vulkan`; installed pixel/draw/present checks | Software Vulkan is functional evidence; physical performance is unknown. |
+| Browser WebGL 2 | Explicit `renderer: 'webgl2'` in the packaged worker. SwiftShader checks cover actual draws, completion fences and exact logical pixels. | Browser `auto` retains CPU. An unavailable forced renderer reports an error. Choose `cpu` to play or record through WASI. |
+| Browser delivery | Use a canvas for preview, an ordered writer for recording, or both. The web package example `examples/delivery.html` exposes these choices separately from rendering. | Writer-only delivery uses CPU pixels. Simultaneous WebGL preview and recording may read logical pixels for the writer. GPU display counters supply no codec or scanout evidence. |
 | Automatic GPU use | `--gpu auto` checks shipped backend/device/driver and frozen features | Shipped physical qualification data is empty; unqualified stacks stay CPU. |
 | Native Picture effects | `FREEJ_GPU_EFFECTS=ON`, eligible explicit Vulkan graph | CPU versions remain available; arbitrary frei0r callbacks still run on CPU. |
 | Video acceleration | Separate decode/recording capability paths | A compositor draw proves no codec or zero-copy capability. |
@@ -17,6 +19,15 @@ and [CI coverage](native-ci.md). `--gpu-info` reports discovery, not show usage.
 Build capability, adapter discovery, scene work, media codecs and plugin
 availability are separate observations. Dynamic system libraries may retain
 their own loader dependencies even with FreeJ GPU selection off.
+
+Local Linux x86-64 verification used SDL3 with Mesa Lavapipe and a packaged
+browser with SwiftShader. It covered CPU, presentation-only, full GPU,
+fused/unfused and automatic selections. Native 4K probes observed CPU or budget
+fallback, with unsupported routes recorded separately. Browser HD requires
+`hd: true` at 1280 × 720 or 1920 × 1080 and accepts the bounded built-in graph.
+The 320 × 192 control verifies straight RGBA8 bytes on each backend. Physical
+adapter, driver-private memory, power, scanout and physical benefit remain
+unknown. See the [local matrix and replay](gpu-benchmarks.md#local-software-matrix).
 
 ## Historical Linux reference
 

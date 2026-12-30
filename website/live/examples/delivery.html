@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreeJ preview and recording</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101923; color: #f0f4f6; }
+  body { margin: 0; }
+  main { max-width: 42rem; margin: auto; padding: 1rem; }
+  h1 { margin: 0 0 .75rem; font-size: 1.5rem; }
+  form, .actions { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem; }
+  label { display: grid; gap: .2rem; }
+  select, button { box-sizing: border-box; padding: .3rem .5rem; font: inherit; }
+  #status { display: block; min-height: 1.4em; margin: .55rem 0; overflow-wrap: anywhere; }
+  a { color: #a4d6ff; }
+  canvas { display: block; width: min(100%, 32rem); height: auto; background: #080f18; }
+</style>
+<main>
+  <h1>FreeJ preview and recording</h1>
+  <form>
+    <label>Renderer
+      <select id="renderer">
+        <option value="cpu">CPU</option>
+        <option value="webgl2">WebGL 2</option>
+        <option value="auto">Auto</option>
+      </select>
+    </label>
+    <label>Output
+      <select id="mode">
+        <option value="preview">Preview</option>
+        <option value="record">Recording</option>
+        <option value="combined">Preview + recording</option>
+      </select>
+    </label>
+    <label>Frame rate
+      <select id="fps">
+        <option value="30">30 fps</option>
+        <option value="60">60 fps</option>
+      </select>
+    </label>
+    <div class="actions">
+      <button id="start">Run 12 frames</button>
+      <button id="stop" type="button" disabled>Stop</button>
+      <button id="rollback" type="button" hidden>Run on CPU</button>
+    </div>
+  </form>
+  <output id="status" role="status">Ready</output>
+  <p id="file" hidden><a id="download" download>Download raw RGBA</a></p>
+  <div id="preview">
+    <canvas id="output" width="320" height="192" aria-label="FreeJ preview at 320 by 192 pixels"></canvas>
+  </div>
+</main>
+<script type="module" src="./delivery-demo.mjs"></script>
+</html>
