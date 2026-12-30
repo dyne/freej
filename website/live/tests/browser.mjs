@@ -14,7 +14,9 @@ import { exerciseLinearBlends } from './browser-blend.mjs'
 import { exerciseIntegerColor, exerciseTexturePool } from './browser-color.mjs'
 import { exerciseIntegerTransitions, exerciseTransitionSequence, installTransitionPlaybackProbe } from './browser-transition.mjs'
 import { exerciseRecovery, installRecoveryWorker, showRecoveredPlayer, verifyPlayerResize } from './browser-recovery.mjs'
-import { exerciseAutomaticSelection, exerciseWorkerDisplay } from './browser-display.mjs'
+import { exerciseAutomaticSelection, exerciseHdBudget, exerciseWorkerDisplay } from './browser-display.mjs'
+import { exerciseHdAdmission, exerciseHdDelivery, exerciseHdLifetimes, hdCases,
+  verifyHdAdmission, verifyHdDelivery, verifyHdDemo, verifyHdLifetimes } from './browser-hd.mjs'
 import { exerciseSvgRetention } from './browser-svg.mjs'
 import { exerciseObservation } from './browser-observation.mjs'
 import { captureIndexedStream, exerciseIndexedDelivery, indexedScene } from './browser-delivery.mjs'
@@ -32,11 +34,12 @@ const root = resolve(process.argv[2])
 const base = process.argv[3] ?? '/freej/'
 const flags = process.argv.slice(4)
 const webglRequired = flags.includes('--webgl-required')
+const hdOnly = flags.includes('--hd-only')
 const disableWebgl = flags.includes('--disable-webgl')
 const breakShader = flags.includes('--break-presentation-shader')
-if (flags.some(flag => !['--webgl-required', '--disable-webgl', '--break-presentation-shader'].includes(flag)) ||
-    (disableWebgl || breakShader) && !webglRequired || disableWebgl && breakShader)
-  throw Error('Usage: browser.mjs SITE_DIRECTORY [BASE [--webgl-required [--disable-webgl | --break-presentation-shader]]]')
+if (flags.some(flag => !['--webgl-required', '--disable-webgl', '--break-presentation-shader', '--hd-only'].includes(flag)) ||
+    (disableWebgl || breakShader) && (!webglRequired || hdOnly) || disableWebgl && breakShader)
+  throw Error('Usage: browser.mjs SITE_DIRECTORY [BASE] [--webgl-required] [--hd-only] [--disable-webgl | --break-presentation-shader]')
 const screenshots = process.env.FREEJ_BROWSER_SCREENSHOTS
 const viewport = process.env.FREEJ_BROWSER_VIEWPORT
 const indexedExport = process.env.FREEJ_BROWSER_INDEXED_EXPORT
@@ -249,6 +252,40 @@ try {
   }
   if (screenshots) await mkdir(screenshots, { recursive: true })
 
+  async function verifyHdPaths() {
+    if (disableWebgl || breakShader) return
+    const renderer = webglRequired ? 'webgl2' : 'cpu'
+    if (!viewport) {
+      await visit('freej-live/examples/hd.html', '#play')
+      const captures = await evaluate(`(${exerciseHdDelivery})(${JSON.stringify(assetPath('player.mjs'))},
+        ${JSON.stringify(hdCases)},${JSON.stringify(renderer)},${Boolean(screenshots)})`, 60000)
+      verifyHdDelivery(captures, renderer)
+      if (screenshots) {
+        for (const [index, capture] of captures.entries()) {
+          await writeFile(join(screenshots, `hd-${capture.width}-${hdCases[index].composite ? 'composite' : 'generated'}.png`),
+            Buffer.from(capture.png, 'base64'))
+          delete capture.png
+        }
+        await writeFile(join(screenshots, 'hd-delivery.json'), JSON.stringify(captures, null, 2) + '\n')
+      }
+      console.log(`PASS HD ${renderer} native-size generation and composition at both extents with exact preview and writer bytes`)
+      const admission = await evaluate(`(${exerciseHdAdmission})(${JSON.stringify(assetPath('player.mjs'))},
+        ${webglRequired})`, 60000)
+      verifyHdAdmission(admission, webglRequired)
+      const lifetimes = await evaluate(`(${exerciseHdLifetimes})(${JSON.stringify(assetPath('player.mjs'))},
+        ${JSON.stringify(renderer)})`, 60000)
+      verifyHdLifetimes(lifetimes, renderer)
+      if (screenshots) await writeFile(join(screenshots, 'hd-admission-and-lifetimes.json'),
+        JSON.stringify({ admission, lifetimes }, null, 2) + '\n')
+      console.log(`PASS HD ${renderer} extent validation, default 1024 and loaded/idle accounting across four starts`)
+    }
+    const demo = await verifyHdDemo({ visit, evaluate, until, screenshot, call, renderer })
+    if (screenshots) await writeFile(join(screenshots, 'hd-demo-layout.json'), JSON.stringify(demo, null, 2) + '\n')
+    console.log(`PASS HD ${renderer} responsive player, logical pointer coordinates, pause, resume, restart and size error`)
+  }
+
+  if (hdOnly) await verifyHdPaths()
+  else {
   if (rendererSelection) {
     const requestStart = requests.length
     const example = 'freej-live/examples/'
@@ -372,6 +409,25 @@ try {
 
   await visit('freej-live/examples/', 'button[data-play]')
   const displayURL = assetPath('player.mjs')
+  if (webglRequired && !disableWebgl && !breakShader) {
+    const evidence = await evaluate(`(${exerciseHdBudget})(${JSON.stringify(assetPath('worker.mjs'))})`)
+    assert.equal(evidence.refused.code, 'webgl2-limits')
+    assert.equal(evidence.refused.probeDraws, 0)
+    assert.equal(evidence.selected.selected, 'webgl2')
+    assert.equal(evidence.cpuReady.device, null)
+    for (const [[gpu, cpu], expectedFallback] of evidence.frames.map((pair, i) => [pair, Number(i === 1)])) {
+      assert.equal(gpu.hash, cpu.hash)
+      assert.deepEqual(gpu.bitmap, [1920, 1080])
+      assert.equal(gpu.counts.scene_calls, 1)
+      assert.equal(gpu.counts.composition_passes, 1 - expectedFallback)
+      assert.equal(gpu.counts.fallbacks, expectedFallback)
+      assert.equal(gpu.counts.upload_calls, expectedFallback)
+      assert(gpu.memory.host.hostPeakBytes <= gpu.memory.host.hostBudgetBytes)
+      assert(gpu.memory.device.devicePeakBytes <= gpu.memory.device.deviceBudgetBytes)
+    }
+    if (screenshots) await writeFile(join(screenshots, 'hd-budget.json'), JSON.stringify(evidence, null, 2) + '\n')
+    console.log('PASS HD texture preflight, constrained framebuffer, exact CPU/WebGL 1080p output and bounded graph fallback')
+  }
   if (!disableWebgl && !breakShader) {
     const delivery = await evaluate(`(${exerciseIndexedDelivery})(${JSON.stringify(displayURL)},
       ${JSON.stringify(indexedScene(60))},${JSON.stringify(webglRequired ? 'webgl2' : 'cpu')})`)
@@ -2298,6 +2354,8 @@ try {
     renderer: colorRenderer, layout: glowLayout, enabled, disabled, glowRequests
   }, null, 2) + '\n')
   console.log('PASS glow demo controls: visible halo, CSS-scaled pointer, pause/resume, restart and visible error')
+  await verifyHdPaths()
+  }
 } finally {
   socket?.close()
   if (browser.exitCode === null && browser.pid) {

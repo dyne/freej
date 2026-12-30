@@ -69,8 +69,8 @@ target_link_libraries(freej-web PRIVATE
     lunasvg::lunasvg plutovg::plutovg
     wasi-emulated-process-clocks wasi-emulated-getpid wasi-emulated-signal wasi-emulated-mman setjmp)
 target_link_options(freej-web PRIVATE
-    -mexec-model=reactor -Wl,--strip-debug,-z,stack-size=2097152)
-foreach(symbol IN ITEMS freej_init freej_source freej_load freej_frame freej_frame_input
+    -mexec-model=reactor -Wl,--strip-debug,-z,stack-size=2097152,--wrap=sbrk)
+foreach(symbol IN ITEMS freej_init freej_init_hd freej_source freej_load freej_frame freej_frame_input
         freej_frame_graph freej_frame_pixels freej_plugin_updates freej_svg_rasters freej_svg_unpacks
         freej_error freej_inventory freej_effect_audit freej_close)
     target_link_options(freej-web PRIVATE "-Wl,--export=${symbol}")

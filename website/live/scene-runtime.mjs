@@ -3,6 +3,8 @@ import { createFrameStats } from './frame-stats.mjs'
 import { frameGraph, readFrameGraph } from './frame-graph.mjs'
 import { frameView } from './frame-view.mjs'
 import { renderIndexedFrames, validateFrameSequence } from './frame-sequence.mjs'
+import { sceneInputLimit, validateCanvasExtent } from './canvas-budget.mjs'
+import { hdPointerEvents } from './pointer-events.mjs'
 
 // The same scene contract runs in a browser worker and in Node's WASI host.
 const shell = String.raw`
@@ -259,6 +261,19 @@ installRender(function(time, width, height, input) {
 
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
+const sourceCheck = '\n;if (typeof globalThis.scene !== "function") throw Error("Define a scene(frame, seconds) function");'
+export const hdSceneSourceLimit = sceneInputLimit - encoder.encode(shell + '\n' + sourceCheck).length
+
+function encodeScript(source, hd) {
+  if (!hd) return encoder.encode(shell + '\n' + source + sourceCheck)
+  if (source.length > hdSceneSourceLimit)
+    throw new RangeError('Scene source exceeds the 2 MiB limit.')
+  const script = shell + '\n' + source + sourceCheck
+  const buffer = new Uint8Array(sceneInputLimit)
+  const { read, written } = encoder.encodeInto(script, buffer)
+  if (read !== script.length) throw new RangeError('Scene source exceeds the 2 MiB limit.')
+  return buffer.subarray(0, written)
+}
 
 export async function createSceneRuntime(module, host, { frameStatsLimit = 0, substituteAuditedEffects = true } = {}) {
   const stats = createFrameStats(frameStatsLimit, 'wasi-cpu')
@@ -277,12 +292,23 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0, su
   let running = false
   let borrowed = false
   let graphRevision
+  let memoryPlan
+  let hostPeakBytes = 0
+
+  function checkHostMemory() {
+    if (!memoryPlan) return
+    hostPeakBytes = Math.max(hostPeakBytes,
+      wasm.memory.buffer.byteLength + memoryPlan.outputBytes + memoryPlan.stagingBytes)
+    if (hostPeakBytes > memoryPlan.hostBytes)
+      throw Object.assign(new RangeError('The HD canvas exceeds its host memory budget.'), { code: 'canvas-host-memory' })
+  }
 
   function requireUnborrowed() {
     if (borrowed) throw new Error('The current frame is still borrowed.')
   }
 
   function evaluateFrame(seconds, pointerEvents = [], sample, record = false) {
+    if (memoryPlan) pointerEvents = hdPointerEvents(pointerEvents)
     graphRevision = record ? {} : null
     const withInput = pointerEvents.length > 0
     if (withInput) {
@@ -295,6 +321,7 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0, su
     stats?.add(sample, 'scene_calls')
     const offset = record ? wasm.freej_frame_graph(seconds, Number(withInput), Number(substituteAuditedEffects))
       : withInput ? wasm.freej_frame_input(seconds) : wasm.freej_frame(seconds)
+    checkHostMemory()
     stats?.add(sample, 'plugin_updates', wasm.freej_plugin_updates())
     stats?.add(sample, 'svg_rasters', wasm.freej_svg_rasters?.() ?? 0)
     stats?.add(sample, 'svg_unpacks', wasm.freej_svg_unpacks?.() ?? 0)
@@ -345,31 +372,44 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0, su
       requireUnborrowed()
       return JSON.parse(text(wasm.freej_inventory()))
     },
-    load(source, width, height) {
+    load(source, width, height, { hd = false, hostBytes } = {}) {
       requireUnborrowed()
-      if (!Number.isInteger(width) || !Number.isInteger(height) ||
-          width < 8 || height < 8 || width > 1024 || height > 1024 ||
-          width % 8 || height % 8)
-        throw new RangeError('Canvas dimensions must be multiples of 8 between 8 and 1024.')
-      if (typeof source !== 'string') throw new TypeError('Expected JavaScript scene source.')
-      const script = encoder.encode(shell + '\n' + source +
-        '\n;if (typeof globalThis.scene !== "function") throw Error("Define a scene(frame, seconds) function");')
+      const plan = validateCanvasExtent(width, height, hd, { hostBytes })
       if (size) throw new Error('Close the current scene before loading.')
+      if (typeof source !== 'string') throw new TypeError('Expected JavaScript scene source.')
+      memoryPlan = plan
+      hostPeakBytes = 0
       try {
-        if (!wasm.freej_init(width, height)) throw new Error(text(wasm.freej_error()))
+        checkHostMemory()
+        const script = encodeScript(source, Boolean(plan))
+        const initialized = plan ? wasm.freej_init_hd(width, height, plan.arenaBytes, plan.linearBudget)
+          : wasm.freej_init(width, height)
+        if (!initialized) throw new Error(text(wasm.freej_error()))
+        // Build the bounded, linked inventory before scene-side allocations.
+        // effects() can then read it even when an HD scene fills its budget.
+        if (plan) wasm.freej_inventory()
+        checkHostMemory()
         const offset = wasm.freej_source(script.length)
         if (!offset) throw new RangeError('Scene source exceeds the 2 MiB limit.')
         new Uint8Array(wasm.memory.buffer, offset, script.length).set(script)
         if (!wasm.freej_load()) throw new Error(text(wasm.freej_error()))
+        checkHostMemory()
       } catch (error) {
         wasm.freej_close()
+        memoryPlan = undefined
         throw error
       }
       extent = { width, height }
       size = width * height * 4
     },
     frame(seconds, pointerEvents = []) {
-      return singleFrame(seconds, pointerEvents, copyFrame)
+      const destination = memoryPlan ? new Uint8ClampedArray(size) : undefined
+      return singleFrame(seconds, pointerEvents, (view, sample) => copyFrame(view, sample, destination))
+    },
+    memoryUsage() {
+      return memoryPlan ? { hostBudgetBytes: memoryPlan.hostBytes, hostPeakBytes,
+        wasmBytes: wasm.memory.buffer.byteLength, arenaBytes: memoryPlan.arenaBytes,
+        outputAllowanceBytes: memoryPlan.outputBytes, stagingAllowanceBytes: memoryPlan.stagingBytes } : null
     },
     frameStats() { return stats?.snapshot() ?? null },
     async renderFrames({ frames, fps, mode = 'render', write, present, signal }) {
@@ -385,9 +425,12 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0, su
           const sample = stats?.begin(index, seconds)
           let outcome = 'failed'
           try {
-            const pixels = copyFrame(drawFrame(seconds, undefined, sample), sample)
+            const destination = memoryPlan ? new Uint8ClampedArray(size) : undefined
+            const displayTarget = memoryPlan && present && write ? new Uint8ClampedArray(size) : undefined
+            const pixels = copyFrame(drawFrame(seconds, undefined, sample), sample, destination)
             if (present) {
-              const display = write ? pixels.slice() : pixels
+              if (displayTarget) displayTarget.set(pixels)
+              const display = displayTarget ?? (write ? pixels.slice() : pixels)
               if (write) stats?.payload(sample, 'display_copy', display.byteLength)
               stats?.payload(sample, 'display_delivery', display.byteLength)
               await present(display, index, seconds)
@@ -409,6 +452,7 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0, su
       if (running) throw new Error('Abort the frame sequence before closing.')
       wasm.freej_close()
       size = 0
+      memoryPlan = undefined
       graphRevision = null
     }
   }
@@ -452,6 +496,8 @@ export async function createSceneRuntime(module, host, { frameStatsLimit = 0, su
       return destination => {
         requireUnborrowed()
         if (graphRevision !== revision) throw new Error('The retained frame revision is no longer current.')
+        if (memoryPlan && destination === undefined)
+          throw new RangeError('HD recovery requires a reserved output buffer.')
         if (destination !== undefined && (!(destination instanceof Uint8ClampedArray) || destination.byteLength !== size))
           throw new RangeError('CPU recovery needs an output buffer of the frame extent.')
         graphRevision = null

@@ -1,6 +1,7 @@
 import { createSceneRuntime } from './scene-runtime.mjs'
 import { frameGraph } from './frame-graph.mjs'
 import { probeWebglPresenter } from './webgl-present.mjs'
+import { planHdCanvas } from './canvas-budget.mjs'
 
 let runtime
 let measure = false
@@ -12,12 +13,14 @@ let pending
 let frameBytes = 0
 let recoveryPixels
 let displayRecoveryPixels
+let hdPresentation
 const lifetime = new AbortController()
 
-function selectRenderer({ renderer, width, height }) {
+function selectRenderer({ renderer, width, height, hd }) {
   let probe
   try {
-    probe = probeWebglPresenter(width, height)
+    const plan = hd === true ? planHdCanvas(width, height) : undefined
+    probe = probeWebglPresenter(width, height, plan)
   } catch (error) {
     const fallback = renderer === 'auto'
     return { selected: fallback ? 'cpu' : null, fallback,
@@ -29,6 +32,7 @@ function selectRenderer({ renderer, width, height }) {
       message: 'WebGL 2 is available but has not qualified for automatic selection.', probeDraws: 1 }
   }
   presenter = probe
+  hdPresentation = hd === true ? { width, height } : undefined
   return { selected: 'webgl2', probeDraws: 1 }
 }
 
@@ -60,6 +64,17 @@ self.onmessage = async ({ data }) => {
     } else if (data.type === 'load') {
       if (loading || loaded) throw new Error('The worker already owns a scene.')
       loading = true
+      const hd = data.hd === true
+      const plan = hd ? planHdCanvas(data.width, data.height) : undefined
+      if (presenter && (hd !== Boolean(hdPresentation) ||
+          (hd && (data.width !== hdPresentation.width || data.height !== hdPresentation.height))))
+        throw new Error('The loaded canvas differs from the selected HD renderer extent.')
+      let textureBytes
+      if (plan && presenter) {
+        recoveryPixels = new Uint8ClampedArray(plan.frameBytes)
+        displayRecoveryPixels = new Uint8ClampedArray(plan.frameBytes)
+        textureBytes = presenter.resize(data.width, data.height)
+      }
       const wasmURL = typeof FREEJ_WASM_URL === 'undefined' ? './freej-web.wasm' : FREEJ_WASM_URL
       const response = await fetch(new URL(wasmURL, import.meta.url), { signal })
       if (!response.ok) throw new Error('Could not load FreeJ WASI (' + response.status + ').')
@@ -71,13 +86,14 @@ self.onmessage = async ({ data }) => {
       const scene = await createSceneRuntime(module, undefined, { frameStatsLimit: measure ? 1 : 0 })
       if (signal.aborted) { scene.close(); return }
       runtime = scene
-      runtime.load(data.source, data.width, data.height)
+      runtime.load(data.source, data.width, data.height, { hd })
       frameBytes = data.width * data.height * 4
-      const textureBytes = presenter?.resize(data.width, data.height)
+      if (!plan) textureBytes = presenter?.resize(data.width, data.height)
       loading = false
       loaded = true
       const ready = { type: 'ready' }
       if (measure && textureBytes) ready.textureBytes = textureBytes
+      if (plan) ready.memory = { host: runtime.memoryUsage(), device: presenter?.resources() ?? null }
       self.postMessage(ready)
     } else if (data.type === 'frame') {
       const frameId = data.frameId
@@ -92,6 +108,9 @@ self.onmessage = async ({ data }) => {
       let bitmap
       try {
         let pixels, recovery
+        let displayCopyTarget
+        if (runtime.memoryUsage() && !presenter && display && ownedPixels)
+          displayCopyTarget = new Uint8ClampedArray(frameBytes)
         if (presenter && display) {
           // Keep the transfer target ready before GPU submission, replacing it
           // only after a recovered frame transfers ownership to the player.
@@ -114,7 +133,10 @@ self.onmessage = async ({ data }) => {
             gpu.fallbacks = 1
             recovery = { code: failure.code ?? 'webgl2-frame', message: failure.message }
           }
-        } else pixels = runtime.frame(data.seconds, data.pointerEvents)
+        } else {
+          if (hdPresentation) recoveryPixels = displayRecoveryPixels = null
+          pixels = runtime.frame(data.seconds, data.pointerEvents)
+        }
         const message = { type: 'frame', frameId }
         const transfers = []
         if (bitmap) {
@@ -126,6 +148,9 @@ self.onmessage = async ({ data }) => {
             if (presenter) {
               displayRecoveryPixels.set(pixels)
               message.displayPixels = displayRecoveryPixels
+            } else if (displayCopyTarget) {
+              displayCopyTarget.set(pixels)
+              message.displayPixels = displayCopyTarget
             } else message.displayPixels = pixels.slice()
             displayCopy.display_copy_calls++
             displayCopy.display_copy_bytes += frameBytes
@@ -138,6 +163,8 @@ self.onmessage = async ({ data }) => {
         }
         if (measure) message.counts = frameCounts()
         if (presenter) message.resources = presenter.resources()
+        const memory = runtime.memoryUsage()
+        if (memory) message.memory = { host: memory, device: message.resources ?? null }
         if (recovery) message.recovery = recovery
         self.postMessage(message, transfers)
         bitmap = null // Ownership transferred to the receiving player.
@@ -150,6 +177,11 @@ self.onmessage = async ({ data }) => {
     }
   } catch (error) {
     if (signal.aborted) return
+    if (data.type === 'load') {
+      runtime?.close()
+      presenter?.close()
+      recoveryPixels = displayRecoveryPixels = null
+    }
     const message = { type: 'error', code: error.code, message: error.message }
     if (data.type === 'frame') {
       message.frameId = data.frameId

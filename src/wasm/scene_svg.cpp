@@ -338,7 +338,7 @@ std::shared_ptr<const SceneSvgAssets::Raster> SceneSvgAssets::render(JS::HandleV
     const auto instance = selected->root().generation;
     const auto before = selected->stats().frameRasters;
     const auto frame = selected->render(target_);
-    if (!frame) return {};
+    if (!frame || frame->pixels.empty()) return {};
     rasters += selected->stats().frameRasters - before;
     auto &borrowed = borrowed_[asset.toInt32()];
     for (auto entry = packed_.begin(); entry != packed_.end(); ++entry) {
@@ -362,9 +362,12 @@ std::shared_ptr<const SceneSvgAssets::Raster> SceneSvgAssets::render(JS::HandleV
     ++unpacks;
     // Every asset in a scene has the same target. Cache ownership is bounded
     // independently of the borrowed frame graph, which pins its own inputs.
-    while (packed_.size() >= maxPackedBytes / frame->pixels.size())
-        packed_.pop_back();
-    packed_.push_front(raster);
+    const auto capacity = maxPackedBytes / frame->pixels.size();
+    if (capacity) {
+        while (packed_.size() >= capacity)
+            packed_.pop_back();
+        packed_.push_front(raster);
+    }
     borrowed = raster;
     return raster;
 }

@@ -17,6 +17,14 @@ effect reference</a>. The <a :href="withBase('/freej-live/effects.json')">effect
 registry in JSON</a> lists all 172 effects and their controls. The bundle
 excludes GL and OpenCV.
 
+## Preview at 720p or 1080p
+
+The <a :href="withBase('/freej-live/examples/hd.html')">HD canvas example</a>
+renders at 1280 × 720 or 1920 × 1080 on CPU or WebGL 2. The preview scales to
+fit the page while clicks still use scene coordinates. The HD size option
+supports built-in generators, compositing and pixel effects within fixed
+memory limits. Use the ordinary canvas sizes for Cairo, SVG and frei0r.
+
 ## Animate SVG artwork
 
 The <a :href="withBase('/freej-live/examples/svg.html')">bolt and washer scene</a>
