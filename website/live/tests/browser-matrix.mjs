@@ -2,7 +2,18 @@ import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { sha256 } from './cpu-reference.mjs'
+import { verifyPhysicalAdapter, verifyPhysicalFrame, verifyPhysicalTrial } from './browser-physical.mjs'
+
+const matrixModes = ['cpu', 'presentation', 'gpu', 'unfused', 'fused', 'auto']
+const matrixWorkloads = [
+  ...['single', 'moving', 'svg', 'procedural', 'barrier', 'writer'].map(name => [name, 320, 192]),
+  ['moving', 640, 480], ['single', 1280, 720], ['procedural', 1920, 1080],
+]
+const matrixOutputs = ['preview', 'export', 'combined'].flatMap(output => [[output, 30], [output, 60]])
+export const browserMatrixCohorts = matrixWorkloads.flatMap(([workload, width, height]) =>
+  matrixOutputs.map(([output, fps]) => ({ workload, width, height, output, fps })))
 
 // Test-only collection on the deployed worker. Logical pixel checks use
 // separate runs, so canvas validation never enters a timed preview.
@@ -38,11 +49,20 @@ function scene(frame, seconds) {
 }
 
 async function collectMatrixRun(url, options) {
-  const { mode, source, width, height, output, fps, warmup, measured, validate, hd, pressure } = options
+  const { mode, source, width, height, output, fps, warmup, measured, validate, hd, pressure,
+    physical = false, capture = null } = options
   const script = URL.createObjectURL(new Blob([`
     import ${JSON.stringify(new URL(url, location.href).href)};
     const gl = WebGL2RenderingContext.prototype;
     const original = self.postMessage.bind(self);
+    const physical = ${physical};
+    const contexts = new WeakMap();
+    let nextContext = 1;
+    function recordContext(list, gl) {
+      if (!contexts.has(gl)) contexts.set(gl, nextContext++);
+      const id = contexts.get(gl);
+      if (!list.includes(id)) list.push(id);
+    }
     let device, stats, memory;
     const instantiate = WebAssembly.instantiate;
     WebAssembly.instantiate = async function(...args) {
@@ -59,10 +79,12 @@ async function collectMatrixRun(url, options) {
       };
     }
     function collect() {
-      return {draws:0, compositions:0, fences:0, completed:0, reads:0, uploadBytes:0, readBytes:0};
+      return {draws:0, compositions:0, fences:0, completed:0, reads:0, uploadBytes:0, readBytes:0,
+        ...(physical && {drawContexts:[], fenceContexts:[], completionContexts:[], fenceWaitNs:null})};
     }
     stats = collect();
     observe('drawArrays', function() {
+      if (physical) recordContext(stats.drawContexts, this);
       if (!device) {
         const ext = this.getExtension('WEBGL_debug_renderer_info');
         device = {renderer: ext && this.getParameter(ext.UNMASKED_RENDERER_WEBGL),
@@ -72,11 +94,24 @@ async function collectMatrixRun(url, options) {
       stats.draws++;
       if (this.getParameter(this.DRAW_FRAMEBUFFER_BINDING)) stats.compositions++;
     });
-    let lastFence;
-    observe('fenceSync', function(result) { if (result) { stats.fences++; lastFence = result; } });
+    let lastFence, fenceIssuedAt;
+    observe('fenceSync', function(result) {
+      if (!result) return;
+      stats.fences++;
+      lastFence = result;
+      if (physical) {
+        recordContext(stats.fenceContexts, this);
+        fenceIssuedAt = performance.now();
+      }
+    });
     observe('clientWaitSync', function(status, args) {
-      if (args[0] === lastFence && (status === this.ALREADY_SIGNALED || status === this.CONDITION_SATISFIED))
-        stats.completed++;
+      if (args[0] !== lastFence || (status !== this.ALREADY_SIGNALED && status !== this.CONDITION_SATISFIED))
+        return;
+      stats.completed++;
+      if (physical) {
+        recordContext(stats.completionContexts, this);
+        stats.fenceWaitNs = Math.round((performance.now() - fenceIssuedAt) * 1e6);
+      }
     });
     observe('texSubImage2D', function(_result, args) { stats.uploadBytes += args[8].byteLength; });
     observe('readPixels', function(_result, args) {
@@ -112,13 +147,17 @@ async function collectMatrixRun(url, options) {
   const digest = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
     byte => byte.toString(16).padStart(2, '0')).join('')
   try {
-    let selection
+    let selection, probe
     if (mode !== 'cpu') {
       selection = await request({ type: 'select-renderer', renderer: mode === 'auto' ? 'auto' : 'webgl2',
         width, height, hd }, 'renderer')
       if (!selection.selected) return { unsupported: selection.code, message: selection.message }
       if (mode === 'auto' && selection.selected !== 'cpu')
         throw Error('Software unexpectedly granted automatic WebGL eligibility')
+      if (physical) {
+        probe = { device: selection.device, draws: selection.observed.draws,
+          contexts: selection.observed.drawContexts }
+      }
     }
     const ready = await request({ type: 'load', source, width, height, hd, frameStats: true }, 'ready')
     const frames = [], hashes = []
@@ -159,7 +198,12 @@ async function collectMatrixRun(url, options) {
         const visual = display ? await digest(ctx.getImageData(0, 0, width, height).data) : null
         const logical = ownedPixels ? await digest(consumed) : null
         hashes.push({ index, seconds, visual, logical })
-      } else {
+        if (capture && ownedPixels) {
+          const response = await fetch(capture + '/' + index, { method: 'POST', body: consumed })
+          if (!response.ok) throw Error('Could not retain reference frame: ' + response.status)
+        }
+      }
+      if (!validate || physical) {
         const counts = result.counts
         if (counts.scene_calls !== 1) throw Error('Scene evaluation count changed')
         if (observed.draws !== counts.draw_passes ||
@@ -178,16 +222,146 @@ async function collectMatrixRun(url, options) {
           upload_bytes: observed.uploadBytes, download_bytes: observed.readBytes,
           host_bytes: result.memory?.host?.hostPeakBytes ?? result.wasmBytes ?? null,
           device_bytes: result.resources?.textureBytes ?? 0, written: Number(ownedPixels),
-          worker: counts, device: result.device })
+          worker: counts, device: result.device,
+          ...(physical && { submitted_fences: observed.fences, draw_contexts: observed.drawContexts, fence_contexts: observed.fenceContexts,
+            completion_contexts: observed.completionContexts, fence_wait_ns: observed.fenceWaitNs }) })
       }
     }
     const closed = await request({ type: 'close' }, 'closed')
-    return { frames, hashes, selection: selection ?? null, ready: ready.memory ?? null,
+    return { frames, hashes, probe: probe ?? null, selection: selection ?? null, ready: ready.memory ?? null,
       device: closed.device ?? null }
   } finally {
     worker.terminate()
     URL.revokeObjectURL(script)
   }
+}
+
+export async function runBrowserPhysicalIdentity({ assetPath, evaluate, getGpu, matrixFile,
+  matrixRevision, packageIdentity, runtime, recoveryCheck }) {
+  const lanes = []
+  for (const workload of ['single', 'procedural']) {
+    const options = { source: matrixWorkload(workload, 320, 60), width: 320, height: 192, fps: 60,
+      output: 'preview', warmup: 0, measured: 4, validate: true, physical: true }
+    const run = mode => evaluate(`(${collectMatrixRun})(${JSON.stringify(assetPath('worker.mjs'))},
+      ${JSON.stringify({ ...options, mode })})`, 60_000)
+    const cpu = await run('cpu')
+    const gpu = await run('gpu')
+    assert.ok(!gpu.unsupported, 'WebGL 2 physical attachment failed: ' + gpu.unsupported)
+    const adapter = verifyPhysicalAdapter(gpu.probe, await getGpu())
+    if (lanes.length) assert.deepEqual(adapter, lanes[0].adapter, 'active device changed between identity workloads')
+    assert.equal(gpu.frames.length, options.measured, 'missing workload frames')
+    for (const frame of gpu.frames) {
+      verifyPhysicalFrame(gpu.probe, frame)
+      assert.equal(frame.download_bytes, 0)
+    }
+    assert.deepEqual(gpu.hashes, cpu.hashes, 'physical WebGL pixels differ from CPU')
+    if (workload === 'single') {
+      const expected = sha256(Buffer.alloc(320 * 192 * 4).fill(Buffer.from([21, 33, 60, 255])))
+      assert.ok(cpu.hashes.every(frame => frame.visual === expected), 'single-layer reference pixels differ')
+    } else assert.ok(gpu.frames.every(frame => frame.compositions > 0), 'no actual composition work')
+    lanes.push({ workload, width: options.width, height: options.height, fps: options.fps,
+      input_sha256: sha256(options.source), adapter, probe: gpu.probe, frames: gpu.frames, validation: cpu.hashes })
+  }
+  const recovery = await recoveryCheck()
+  await writeFile(matrixFile, JSON.stringify({
+    schema: 1, purpose: 'physical-identity-and-correctness', commit: matrixRevision, package: packageIdentity, runtime,
+    display: { route: 'headless-worker-bitmap', refresh_hz: null, scanout_ns: null }, lanes, recovery
+  }, null, 2) + '\n', { flag: 'wx' })
+  console.log('PASS physical WebGL identity, exact reference pixels and recovery')
+}
+
+function observedRoute(mode, samples) {
+  return samples.some(f => f.fallback) ? 'fallback'
+    : samples.every(f => f.compositions > 0) ? (['fused', 'unfused'].includes(mode) ? mode : 'gpu')
+    : samples.every(f => f.draws > 0) ? 'presentation' : 'cpu'
+}
+
+function processCpu(before, after) {
+  if (!before?.length || !after?.length) return null
+  const start = new Map(before.map(process => [process.id, process.cpuTime]))
+  const end = new Map(after.map(process => [process.id, process.cpuTime]))
+  if (before.some(process => !end.has(process.id) || end.get(process.id) < process.cpuTime)) return null
+  const seconds = after.reduce((sum, process) => sum + process.cpuTime - (start.get(process.id) ?? 0), 0)
+  return Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1e9) : null
+}
+
+export async function runBrowserPhysicalTrial({ cohort, assetPath, evaluate, getGpu, getProcesses, matrixFile,
+  matrixRevision, packageIdentity, runtime, matrixWorker, matrixVariants, base, captureURL }) {
+  const { workload, width, height, output, fps } = cohort
+  const warmup = 60, measured = 600, repeats = 3
+  const source = matrixWorkload(workload, width, fps)
+  const options = { source, width, height, output, fps, hd: width >= 1280, pressure: workload === 'writer', physical: true }
+  const deviceDisplay = { route: 'headless-worker-bitmap', refresh_hz: null, scanout_ns: null }
+  const identity = {
+    backend: 'webgl2', runtime: runtime.browser.product, commit: matrixRevision,
+    artifact: packageIdentity.assets['freej-web.wasm'], assets: sha256(source), shaders: sha256(matrixWorker),
+    provider: packageIdentity.assets['effects.json'], physical: true,
+    workload, width, height, quality: 'exact-rgba8', output, fps, warmup, measured,
+    refresh_hz: null, scanout_ns: null, power: null,
+    memory_basis: options.hd ? 'HD host ledger and device textures' : 'WASM linear memory and device textures',
+  }
+  let adapter
+  async function measure(mode, validate) {
+    const url = mode === 'presentation' || mode === 'unfused'
+      ? base + 'freej-live/matrix-' + mode + '.mjs' : assetPath('worker.mjs')
+    const capture = validate && output !== 'preview' && ['cpu', 'gpu'].includes(mode) ? captureURL + '/' + mode : null
+    const args = { ...options, mode, validate, capture, warmup: validate ? 0 : warmup, measured: validate ? 4 : measured }
+    const before = validate ? null : await getProcesses()
+    const result = await evaluate(`(${collectMatrixRun})(${JSON.stringify(url)},${JSON.stringify(args)})`, 180_000)
+    if (before) result.process_cpu_ns = processCpu(before, await getProcesses())
+    if (result.probe && result.selection.selected === 'webgl2') {
+      const current = verifyPhysicalAdapter(result.probe, await getGpu())
+      if (adapter) assert.deepEqual(current, adapter, 'active device changed within a physical cohort')
+      else adapter = current
+    }
+    return { ...result, workerSha: sha256(matrixVariants.get(url) ?? matrixWorker) }
+  }
+
+  const validation = new Map()
+  for (const mode of matrixModes) validation.set(mode, await measure(mode, true))
+  const oracle = validation.get('cpu').hashes
+  assert.equal(oracle.length, 4)
+  if (workload === 'single') {
+    const expected = sha256(Buffer.alloc(width * height * 4).fill(Buffer.from([21, 33, 60, 255])))
+    assert.ok(oracle.every(frame => (frame.visual ?? frame.logical) === expected), 'single-layer reference pixels differ')
+  }
+  for (const result of validation.values()) {
+    if (!result.unsupported) assert.deepEqual(result.hashes, oracle, 'physical pixel parity')
+  }
+  assert.ok(adapter, 'no verified physical context in cohort')
+
+  const groups = []
+  for (let trial = 0; trial < repeats; trial++) {
+    const order = trial % 2 === 0 ? matrixModes : [...matrixModes].reverse()
+    const collected = new Map()
+    for (const mode of order) {
+      const checked = validation.get(mode)
+      const observation = { assets: identity.assets, probe: checked.probe, adapter,
+        selection: checked.selection, worker_sha256: checked.workerSha }
+      if (checked.unsupported) {
+        collected.set(mode, { ...identity, mode, status: 'unsupported', reason: checked.unsupported, observation })
+        continue
+      }
+      const result = await measure(mode, false)
+      assert.ok(!result.unsupported, 'runtime admission changed after validation')
+      assert.equal(result.workerSha, checked.workerSha, 'worker changed after validation')
+      assert.deepEqual(result.probe, checked.probe, 'worker probe changed after validation')
+      const coverage = verifyPhysicalTrial({ ...identity, mode }, result)
+      const selected = observedRoute(mode, result.frames.slice(warmup))
+      const reason = selected === 'cpu' && mode !== 'cpu'
+        ? result.selection?.code ?? (output === 'export' ? 'writer-only-cpu' : 'no-gpu-commands') : null
+      collected.set(mode, { ...identity, mode, status: 'measured', selected, reason, coverage,
+        pixels: true, process_cpu_ns: result.process_cpu_ns ?? null, noisy: null, memory_stable: null,
+        frames: result.frames, validation: checked.hashes, observation })
+    }
+    groups.push({ trial, order, reference: collected.get('cpu'),
+      candidates: matrixModes.slice(1).map(mode => collected.get(mode)) })
+    console.log('PASS physical repetition ' + (trial + 1) + '/' + repeats)
+  }
+  const report = { schema: 3, physical: true, cohort, display: deviceDisplay, runtime, adapter,
+    package: packageIdentity, groups }
+  await writeFile(matrixFile, gzipSync(JSON.stringify(report)), { flag: 'wx' })
+  console.log('PASS physical cohort ' + [workload, width + 'x' + height, output, fps].join('/'))
 }
 
 export async function runBrowserMatrix({ root, base, assets, assetPath, matrixFile, matrixRevision,
@@ -249,19 +423,14 @@ export async function runBrowserMatrix({ root, base, assets, assetPath, matrixFi
     return { ...result, workerSha: sha256(matrixVariants.get(url) ?? matrixWorker) }
   }
 
-  const workloads = smoke ? [['procedural', 320, 192]] : [
-    ...['single', 'moving', 'svg', 'procedural', 'barrier', 'writer'].map(name => [name, 320, 192]),
-    ['moving', 640, 480], ['single', 1280, 720], ['procedural', 1920, 1080],
-  ]
+  const workloads = smoke ? [['procedural', 320, 192]] : matrixWorkloads
   for (const [workload, width, height] of workloads) {
-    for (const [output, fps] of smoke ? [['preview', 60]] : [
-      ['preview', 30], ['preview', 60], ['export', 30], ['export', 60], ['combined', 30], ['combined', 60],
-    ]) {
+    for (const [output, fps] of smoke ? [['preview', 60]] : matrixOutputs) {
       const options = { source: matrixWorkload(workload, width, fps), width, height, output,
         fps, hd: width >= 1280, pressure: workload === 'writer' }
       if (options.hd && ['svg', 'moving', 'barrier'].includes(workload))
         throw Error('Matrix graph uses a CPU-only HD exclusion')
-      const modes = ['cpu', 'presentation', 'gpu', 'unfused', 'fused', 'auto']
+      const modes = matrixModes
       const validated = new Map()
       for (const mode of modes) validated.set(mode, await measure(options, mode, true))
       const oracle = validated.get('cpu').hashes
@@ -303,9 +472,7 @@ export async function runBrowserMatrix({ root, base, assets, assetPath, matrixFi
           assert.deepEqual(result.device, validation.device)
           assert.equal(result.workerSha, validation.workerSha)
           const samples = result.frames.slice(warmup)
-          const selected = samples.some(f => f.fallback) ? 'fallback'
-            : samples.every(f => f.compositions > 0) ? (['fused', 'unfused'].includes(mode) ? mode : 'gpu')
-            : samples.every(f => f.draws > 0) ? 'presentation' : 'cpu'
+          const selected = observedRoute(mode, samples)
           const reason = selected === 'cpu' && mode !== 'cpu'
             ? result.selection?.code ?? (output === 'export' ? 'writer-only-cpu' : 'no-gpu-commands') : null
           collected.set(mode, { ...identity, mode, selected, status: 'measured', reason,

@@ -268,14 +268,21 @@ def qualify_pairs(moving, single):
             (control, 'completion_ns', 'p95'),
         ) for side in ('reference', 'candidate')
     ]
-    if not all(metrics):
+    return benefit_verdict(*metrics)
+
+
+def benefit_verdict(ref_cpu, gpu_cpu, ref_p95, gpu_p95, ref_single, gpu_single):
+    if not all((ref_cpu, gpu_cpu, ref_p95, gpu_p95, ref_single, gpu_single)):
         return 'qualification-incomplete'
-    ref_cpu, gpu_cpu, ref_p95, gpu_p95, ref_single, gpu_single = metrics
     if gpu_single * 100 > ref_single * 105:
         return 'qualification-control-regression'
-    if gpu_cpu * 100 > ref_cpu * 85 and gpu_p95 * 100 > ref_p95 * 90:
+    if not meets_benefit_threshold(ref_cpu, gpu_cpu, ref_p95, gpu_p95):
         return 'qualification-no-benefit'
     return 'qualified-benefit'
+
+
+def meets_benefit_threshold(ref_cpu, gpu_cpu, ref_p95, gpu_p95):
+    return gpu_cpu * 100 <= ref_cpu * 85 or gpu_p95 * 100 <= ref_p95 * 90
 
 
 def analyze(matrix):
