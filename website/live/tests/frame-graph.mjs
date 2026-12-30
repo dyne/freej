@@ -41,6 +41,42 @@ function scene(frame, time) {
   }
 })
 
+for (const provider of ['invert0r', 'sobel']) {
+  test(`reentrant ${provider} preserves eager filter inputs and recovery`, async () => {
+    const source = `
+let calls = 0;
+function scene(frame, time) {
+  const red = frame.vector(g => g.clear(0xff0000ff));
+  const blue = frame.vector(g => g.clear(0x0000ffff));
+  const key = [0.6, 0.2, 0.3];
+  Object.defineProperty(key, 0, { get() {
+    if (calls++ !== time) throw Error("repeated or missing control getter");
+    frame.filter(blue, "${provider}");
+    return 0.6;
+  } });
+  const keyed = frame.filter(red, "bluescreen0r", { p1: key });
+  return frame.over(keyed, frame.filter(keyed, "${provider}"), 0);
+}`
+    const eager = await open(source)
+    const recorded = await open(source, module,
+      (engine, host) => createSceneRuntime(engine, host, { frameStatsLimit: 2 }))
+    try {
+      for (const time of [0, 1]) {
+        const expected = eager.frame(time)
+        // The nested update historically restages the outer filter's input.
+        assert.deepEqual(firstPixel(expected), [0, 0, 255, 255])
+        let kinds
+        const recover = frameGraph.get(recorded)(time, [], graph => {
+          kinds = graph.nodes.map(node => node.kind)
+        })
+        assert.deepEqual(recover(), expected)
+        assert.deepEqual(kinds, ['source', 'source', 'source', 'source', 'audited-filter', 'over'])
+        assert.equal(recorded.frameStats().latest.counts.plugin_updates, 2)
+      }
+    } finally { eager.close(); recorded.close() }
+  })
+}
+
 const temporal = `
 let evaluations = 0, order = [];
 function scene(frame, seconds) {
