@@ -79,18 +79,21 @@ for (const name of ['scene.js', 'retained-svg.js', 'placed-svg.js', 'liquid-embl
   'procedural.js', 'glow.js', 'audited-filters.js', 'hd-scene.js'])
   await stamp('examples/' + name)
 
-async function versionExample(name, references) {
-  const file = 'examples/' + name
-  let html = await readFile(join(outdir, file), 'utf8')
+async function versionFile(file, references) {
+  let contents = await readFile(join(outdir, file), 'utf8')
   for (const [from, to] of Object.entries(references)) {
-    if (!html.includes(from)) throw new Error('Missing package asset reference in ' + name + ': ' + from)
-    html = html.replaceAll(from, to)
+    if (!contents.includes(from)) throw new Error('Missing package asset reference in ' + file + ': ' + from)
+    contents = contents.replaceAll(from, to)
   }
-  await writeFile(join(outdir, file), html)
+  await writeFile(join(outdir, file), contents)
   await stamp(file)
 }
 
+await cp(join(source, 'embed.mjs'), join(outdir, 'embed.mjs'))
+await versionFile('embed.mjs', { './player.mjs': './' + assetURL('player.mjs') })
+const versionExample = (name, references) => versionFile('examples/' + name, references)
 const playerURL = '../' + assetURL('player.mjs')
+await versionExample('embed.html', { '../embed.mjs': '../' + assetURL('embed.mjs') })
 await versionExample('hd-demo.mjs', {
   '../player.mjs': playerURL,
   './hd-scene.js': assetURL('examples/hd-scene.js', './hd-scene.js')

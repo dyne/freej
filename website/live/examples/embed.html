@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>FreeJ in a web page</title>
+<script type="module" src="../embed.mjs"></script>
+<freej-player>
+  <script type="application/freej+javascript">
+    function scene(frame, seconds) {
+      return frame.vector(g => {
+        g.color(0x20b0a0ff)
+        g.circle_fill(160, 96, 42 + 12 * Math.sin(seconds * 3))
+      })
+    }
+  </script>
+</freej-player>

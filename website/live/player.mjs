@@ -10,6 +10,17 @@ const workerFrameCounts = Symbol('worker frame counts')
 const workerURL = new URL(typeof FREEJ_WORKER_URL === 'undefined' ? './worker.mjs' : FREEJ_WORKER_URL,
   import.meta.url)
 
+function startWorker() {
+  if (typeof location === 'undefined' || workerURL.origin === location.origin)
+    return new Worker(workerURL, { type: 'module' })
+  // A worker's entry point must be local. Import the hosted module so its
+  // import.meta.url still resolves the matching Wasm file on the same CDN.
+  const entry = URL.createObjectURL(new Blob(['import ' + JSON.stringify(workerURL.href)],
+    { type: 'text/javascript' }))
+  try { return new Worker(entry, { type: 'module' }) }
+  finally { URL.revokeObjectURL(entry) }
+}
+
 function validateRenderer(renderer) {
   if (!['cpu', 'webgl2', 'auto'].includes(renderer))
     throw new TypeError('Renderer must be cpu, webgl2, or auto.')
@@ -205,7 +216,7 @@ export function createFreejPlayer(canvas, scene, {
   function startSession() {
     const initialWidth = canvas.width, initialHeight = canvas.height
     const width = hdPlan ? hdWidth : initialWidth, height = hdPlan ? hdHeight : initialHeight
-    const worker = new Worker(workerURL, { type: 'module' })
+    const worker = startWorker()
     const abort = new AbortController()
     const active = { worker, abort, ready: false, webgl: false, pending: null, frameId: 0,
       width, height, setupCounts: stats ? {} : null, fail, terminate }
@@ -408,7 +419,7 @@ export function playFreej(canvas, scene, options) {
 }
 
 function openSequenceWorker() {
-  const worker = new Worker(workerURL, { type: 'module' })
+  const worker = startWorker()
   let pending, failure
   worker.onmessage = ({ data }) => {
     if (pending && data.frameId === pending.frameId && data.type === pending.type)

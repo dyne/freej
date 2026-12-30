@@ -6,6 +6,75 @@ The WASI module has no preopened filesystem or browser DOM. Vector drawing,
 frei0r generators, filters, mixers, and alpha compositing are available.
 Native movie, image, audio, text and device layers are outside this runtime.
 
+## Embed FreeJ in a page
+
+Save this as `index.html`. The hosted player draws a pulsing circle.
+
+```html
+<script type="module" src="https://dyne.org/freej/freej-live/embed.mjs"></script>
+<freej-player>
+  <script type="application/freej+javascript">
+    function scene(frame, seconds) {
+      return frame.vector(g => {
+        g.color(0x20b0a0ff)
+        g.circle_fill(160, 96, 42 + 12 * Math.sin(seconds * 3))
+      })
+    }
+  </script>
+</freej-player>
+```
+
+Serve the directory over HTTPS or run `python3 -m http.server 8000` and
+open `http://localhost:8000/`. To keep the scene in a file, move the
+function to `scene.js` beside your page and use these two lines instead.
+
+```html
+<script type="module" src="https://dyne.org/freej/freej-live/embed.mjs"></script>
+<freej-player src="./scene.js"></freej-player>
+```
+
+Load the module once per page. Each player starts at 320 × 192 and 25 fps.
+Set `width` and `height` in multiples of 8 from 8 to 1024. Removing a
+player stops its worker. Scene URLs must share the page's origin.
+For playback controls, use [the JavaScript API](#control-playback-from-your-page).
+
+## Hosting
+
+The hosted player follows the current [FreeJ site](https://dyne.org/freej/).
+It fetches the [WASI module](https://dyne.org/freej/freej-live/freej-web.wasm)
+automatically. The binary alone needs a WASI host.
+
+To pin a build, pick a [WASI web release](https://github.com/dyne/freej/releases?q=freej-wasi-web).
+Extract `freej-wasi-web.tar.gz` beside your page and use
+`src="./freej-wasi-web/embed.mjs"` on the module script. The
+<a href="./examples/embed.html">standalone example</a> uses local files.
+For a minimal deployment, copy these four assets from the same release.
+
+| File | Serve as | Purpose |
+| --- | --- | --- |
+| `embed.mjs` | `text/javascript` | Registers `<freej-player>` |
+| `player.mjs` | `text/javascript` | Controls playback and paints the canvas |
+| `worker.mjs` | `text/javascript` | Runs scenes off the main thread |
+| `freej-web.wasm` | `application/wasm` | FreeJ, SpiderMonkey and the effects |
+
+Keep all four files together. For scripted downloads, replace `TAG` in
+`https://github.com/dyne/freej/releases/download/TAG/freej-web.wasm`
+with the full `freej-wasi-web-…` tag. The GitHub release redirect can
+block browser requests across origins. Use the Pages URL above for embeds.
+
+To serve a pinned copy through [jsDelivr](https://www.jsdelivr.com/?docs=gh),
+commit the four files to a public GitHub repository and use
+`https://cdn.jsdelivr.net/gh/OWNER/REPO@COMMIT/embed.mjs`. Its GitHub
+endpoint reads files from the repository tree. Release attachments alone
+won't appear there.
+
+For a separate asset host, allow cross-origin requests for all four files.
+If you set a Content Security Policy, allow the host in `script-src` and
+`connect-src`, WebAssembly compilation via `'wasm-unsafe-eval'` in
+`script-src`, and `blob:` in `worker-src` for the
+[cross-origin worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker/Worker).
+Self-hosting on the page's origin avoids the blob worker.
+
 ## Run the examples
 
 Extract the package and serve the directory over HTTPS or local HTTP:
@@ -79,10 +148,10 @@ The example writes raw frames to standard output. FFmpeg owns the destination.
 Check both processes before using the file, since a broken pipe or script
 error can leave a shorter file.
 
-## Embed a scene in HTML
+## Start a scene from JavaScript
 
-Put the package files on the same origin as the page. Serve the `.mjs` files
-as JavaScript. Keep the player, worker, and Wasm module in the same directory.
+Use your own canvas with `playFreej`. This example imports a local copy.
+For the hosted player, import `https://dyne.org/freej/freej-live/player.mjs`.
 
 ```html
 <canvas id="output" width="320" height="192"></canvas>
