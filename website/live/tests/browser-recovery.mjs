@@ -273,6 +273,7 @@ export function installRecoveryWorker(playerURL) {
     ]) {
       const make = gl[create], drop = gl[remove]
       gl[create] = function (...args) {
+        if (create === 'createTexture' && fire('allocation')) return null
         const resource = make.apply(this, args)
         if (resource) {
           set.add(resource)

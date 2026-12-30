@@ -6,13 +6,19 @@
 | --- | --- | --- |
 | CPU rendering | Default, `--gpu off`, strict static and reference exports | Preserved independent oracle; CPU-only startup creates no FreeJ GPU device. |
 | Linux SDL GPU/Vulkan | Explicit `--gpu vulkan`; installed pixel/draw/present checks | Software Vulkan is functional evidence; physical performance is unknown. |
-| Browser WebGL 2 | Explicit `renderer: 'webgl2'` in the packaged worker. SwiftShader checks cover actual draws, completion fences and exact logical pixels. | Browser `auto` retains CPU. An unavailable forced renderer reports an error. Choose `cpu` to play or record through WASI. |
+| Browser WebGL 2 | Explicit `renderer: 'webgl2'` in the packaged worker. SwiftShader checks cover actual draws, completion fences and exact logical pixels. | Browser `auto` selects CPU. A failed forced probe reports an error. Choose `renderer: 'cpu'` to skip the WebGL probe. |
 | Browser delivery | Use a canvas for preview, an ordered writer for recording, or both. The web package example `examples/delivery.html` exposes these choices separately from rendering. | Writer-only delivery uses CPU pixels. Simultaneous WebGL preview and recording may read logical pixels for the writer. GPU display counters supply no codec or scanout evidence. |
-| Automatic GPU use | `--gpu auto` checks shipped backend/device/driver and frozen features | Shipped physical qualification data is empty; unqualified stacks stay CPU. |
+| Automatic GPU use | Native `--gpu auto` and browser `renderer: 'auto'` both select CPU in this release. | Zero of 54 headless browser cohorts qualified, and native Vulkan lacks physical qualification. Static and Windows-lite builds use native CPU rendering. |
 | Native Picture effects | `FREEJ_GPU_EFFECTS=ON`, eligible explicit Vulkan graph | CPU versions remain available; arbitrary frei0r callbacks still run on CPU. |
 | Video acceleration | Separate decode/recording capability paths | A compositor draw proves no codec or zero-copy capability. |
 | Blender | Separate renderer and baked playback/export controls | Ray CPU and software EGL checks establish no physical GPU benefit. |
 | Metal/Direct3D/WebGPU | Portable assets/policy fixtures, where tested | No native platform/driver support inferred from Linux or WASI checks. |
+
+A failed automatic GPU operation recovers the current frame from frozen inputs
+and retires that route for the session. The automatic recovery path was exercised
+with isolated eligibility fixtures. Forced browser playback can restore WebGL
+after frame recovery, while forced native device failures remain visible to the
+caller. The CPU controls are available on every restart.
 
 See [operator commands](native-profiles.md), [measurement rules](gpu-benchmarks.md)
 and [CI coverage](native-ci.md). `--gpu-info` reports discovery, not show usage.

@@ -294,6 +294,12 @@ export function createFreejPlayer(canvas, scene, {
           if (data.bitmap) stats.add(frame.sample, 'worker_transfer_calls')
           else stats.payload(frame.sample, 'worker_transfer', data.pixels.byteLength)
         }
+        if (data.rendererFallback) {
+          const { opaqueBrowserCopies: _gpuCopies, ...status } = rendererStatus
+          rendererStatus = { ...status, ...data.rendererFallback,
+            contextEpoch: data.resources?.epoch, recovery: data.recovery }
+          if (data.memory) active.memory = data.memory
+        }
         if (frame.version !== frameVersion) {
           data.bitmap?.close()
           stats?.add(frame.sample, 'dropped_presentations')
@@ -316,7 +322,7 @@ export function createFreejPlayer(canvas, scene, {
           data.bitmap?.close()
           stats?.finish(frame.sample, outcome)
         }
-        if (data.resources) {
+        if (data.resources && !data.rendererFallback) {
           const { recovery: _priorRecovery, ...status } = rendererStatus
           rendererStatus = { ...status, contextEpoch: data.resources.epoch,
             ...(data.recovery ? { recovery: data.recovery } : {}) }
@@ -521,6 +527,7 @@ export async function renderFreejFrames(scene, {
             if (data.pixels) stats.payload(sample, 'worker_transfer', data.pixels.byteLength)
           }
           signal?.throwIfAborted()
+          if (data.rendererFallback) Object.assign(rendererStatus, data.rendererFallback)
           if (data.recovery) rendererStatus.lastRecovery = data.recovery
           if (data.memory) memory = data.memory
           if (display) {

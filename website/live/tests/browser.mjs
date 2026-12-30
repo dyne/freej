@@ -22,7 +22,7 @@ import { exerciseHdAdmission, exerciseHdDelivery, exerciseHdLifetimes, hdCases,
   verifyHdAdmission, verifyHdDelivery, verifyHdDemo, verifyHdLifetimes } from './browser-hd.mjs'
 import { exerciseSvgRetention } from './browser-svg.mjs'
 import { exerciseObservation } from './browser-observation.mjs'
-import { captureIndexedStream, exerciseIndexedDelivery, indexedScene } from './browser-delivery.mjs'
+import { captureIndexedStream, exerciseIndexedDelivery, exerciseIndexedRollback, indexedScene } from './browser-delivery.mjs'
 import { colorCases, colorSource, verifyColorExample } from './color-reference.mjs'
 import { exerciseWorkerGenerators } from './browser-generator.mjs'
 import { generatorCases, generatorPixels, generatorScene, pluginSource } from './generator-reference.mjs'
@@ -818,6 +818,50 @@ try {
     if (screenshots) await writeFile(join(screenshots, 'frame-observations.json'),
       JSON.stringify({ observations, portable }, null, 2))
     console.log('PASS worker output demands: preview only, write only, exact combined observation, short chain and context loss')
+    if (!viewport) {
+      const args = [displayURL, indexedScene(30)].map(value => JSON.stringify(value))
+      const rollback = await evaluate(`(${exerciseIndexedRollback})(${args[0]},(${installRecoveryWorker}),${args[1]})`)
+      const { cases, frames, fps } = rollback
+      assert.equal(cases.length, 10)
+      assert.equal(frames, 6)
+      const ticks = Array.from({ length: frames }, (_, i) => i / fps)
+      const expectedCallbacks = ticks.flatMap((time, index) => [['present', index, time], ['write', index, time]])
+      const expectedRequests = ticks.map((time, index) => [index + 1, time, { display: true, ownedPixels: true }])
+      const codes = { allocation: 'webgl2-allocation', 'draw-error': 'webgl2-draw',
+        'before-publication': 'webgl2-context-lost' }
+      for (const row of cases) {
+        const reference = cases.find(item => item.mode === row.mode && item.renderer === 'cpu')
+        assert.deepEqual(row.requests, expectedRequests)
+        assert.deepEqual(row.callbacks, expectedCallbacks)
+        assert.deepEqual(row.recording, reference.recording)
+        assert.deepEqual(row.preview, reference.recording)
+        assert.equal(new Set(row.recording.map(pixels => sha256(Buffer.from(pixels)))).size, frames)
+        assert.deepEqual(row.heldRequests, [1])
+        assert.equal(row.staleClosed, 1)
+        assert.equal(row.progress.status, 'completed')
+        for (const output of ['completed', 'displayed', 'presented', 'written'])
+          assert.equal(row.progress[output], frames)
+        assert.equal(row.receipts.length, frames)
+        for (const [index, receipt] of row.receipts.entries()) {
+          assert.equal(receipt.frame, index + 1)
+          assert.equal(receipt.sceneCalls, 1)
+          assert.ok(receipt.textures <= 8 * 8 * 4 * 6)
+          assert.ok(receipt.allocations <= 12)
+        }
+        if (row.fault) {
+          assert.equal(row.receipts[0].code, codes[row.fault], row.fault)
+          assert.equal(row.receipts[0].fallbacks, 1)
+        } else {
+          assert.ok(row.receipts.every(receipt => receipt.fallbacks === 0))
+          assert.equal(row.progress.renderer.selected, row.renderer === 'auto' ? 'cpu' : row.renderer)
+          assert.equal(row.receipts.some(receipt => receipt.drawPasses > 0), row.renderer === 'webgl2')
+        }
+        row.recordingSha256 = sha256(Buffer.concat(row.recording.map(pixels => Buffer.from(pixels))))
+      }
+      if (screenshots) await writeFile(join(screenshots, 'indexed-rollback.json'), JSON.stringify(rollback, null, 2) + '\n')
+      console.log('PASS indexed rollback: ten render/live streams preserve the input sequence and both callbacks during faults, stale delivery and a held writer')
+    }
+
   }
   if (webglRequired) {
     const motion = Array.from({ length: 20 }, (_, i) => ({

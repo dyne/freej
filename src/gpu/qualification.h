@@ -2,6 +2,7 @@
 #include "device_policy.h"
 #include <array>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -29,7 +30,7 @@ struct AutoMeasurements {
 struct AutoQualification {
     std::string_view backend,device,driver,version,evidence;
     std::uint64_t features=0;
-    unsigned max_width=0,max_height=0;
+    unsigned width=0,height=0;
     AutoMeasurements measured;
     bool physical_hardware=false;
     Adapter measured_adapter=Adapter::unknown;
@@ -61,28 +62,33 @@ inline AutoDecision auto_benefit(const AutoMeasurements& m) {
        !auto_reduction(m.candidate_p95,m.reference_p95,10))return {false,"qualification-no-benefit"};
     return {true,"qualified-benefit"};
 }
-// No physical adapter passed L19 qualification. Software timings are excluded.
-// Adding a class requires reviewed, retained hardware evidence, never runtime telemetry.
+// L16 established no eligible physical Vulkan cohort.
+// A row requires reviewed, retained hardware measurements.
 inline std::span<const AutoQualification> shipped_qualifications() {
     static constexpr std::array<AutoQualification,0> classes{};
     return classes;
 }
-inline AutoDecision decide_auto(const Observation& o,AutoWorkload w,
+inline AutoDecision decide_auto(const Observation& o,std::optional<AutoWorkload> workload,
                                std::span<const AutoQualification> classes) {
     if(o.adapter==Adapter::software)return {false,"software-rejected"};
     if(o.adapter!=Adapter::hardware)return {false,"adapter-unknown"};
     if(!o.hardware_required)return {false,"hardware-unverified"};
     if(o.state!=ProbeState::ready || !o.draw_verified)return {false,"draw-unverified"};
-    if(w.features&~std::uint64_t(255))return {false,"qualification-features"};
+    if(workload && (!workload->width || !workload->height))
+        return {false,"qualification-incomplete"};
+    if(workload && (workload->features&~std::uint64_t(255)))return {false,"qualification-features"};
+    bool matching_device=false;
     for(const auto& q:classes) {
         if(o.driver!=q.backend || o.device_name!=q.device || o.driver_name!=q.driver ||
            o.driver_version!=q.version)continue;
-        if(q.evidence.empty() || !q.max_width || !q.max_height || !(q.features&auto_composite) ||
+        matching_device=true;
+        if(q.evidence.empty() || !q.width || !q.height || !(q.features&auto_composite) ||
            (q.features&~std::uint64_t(255)) || q.device.empty() || q.device=="unknown" ||
            q.driver.empty() || q.driver=="unknown" || q.version.empty() || q.version=="unknown")
             return {false,"qualification-incomplete"};
-        if((w.features&~q.features) || w.width>q.max_width || w.height>q.max_height)
-            return {false,"qualification-features"};
+        if(workload && (workload->features!=q.features ||
+                        workload->width!=q.width || workload->height!=q.height))
+            continue;
         const auto benefit=auto_benefit(q.measured);
         if(!benefit.eligible)return benefit;
         const auto frames=std::uint64_t(q.measured.samples)*q.measured.repetitions;
@@ -93,9 +99,13 @@ inline AutoDecision decide_auto(const Observation& o,AutoWorkload w,
             return {false,"qualification-gpu-work"};
         return benefit;
     }
-    return {false,"qualification-unknown"};
+    return {false,matching_device?"qualification-features":"qualification-unknown"};
 }
-inline AutoDecision decide_auto(const Observation& o,AutoWorkload w={}) {
-    return decide_auto(o,w,shipped_qualifications());
+inline AutoDecision decide_auto(const Observation& o,AutoWorkload workload) {
+    return decide_auto(o,workload,shipped_qualifications());
+}
+// Startup checks device readiness before any frame has supplied its workload.
+inline AutoDecision decide_auto(const Observation& o) {
+    return decide_auto(o,std::nullopt,shipped_qualifications());
 }
 }
