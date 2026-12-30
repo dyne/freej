@@ -24,6 +24,38 @@ embedded artwork and recolors the square when you click it. Its
 and the washer's two contours under the named bolt group.
 The liquid emblem scene is also included as `examples/liquid-emblem.js`.
 
+Open the <a href="./examples/delivery.html">preview and recording example</a>
+to run an exact 12-frame procedural sequence. Set the renderer independently
+of the output and rate.
+
+| Example URL | Output |
+| --- | --- |
+| `examples/delivery.html?renderer=cpu&output=preview&fps=30` | Indexed CPU preview |
+| `examples/delivery.html?renderer=webgl2&output=preview&fps=60` | Forced WebGL 2 preview |
+| `examples/delivery.html?renderer=cpu&output=record&fps=30` | Recording without a canvas |
+| `examples/delivery.html?renderer=webgl2&output=combined&fps=60` | Preview plus recording |
+
+Choose **Run 12 frames**. **Stop** cancels the sequence. A forced WebGL
+probe failure offers **Run on CPU** to replay the same output and rate.
+If a frame recovers after a WebGL error, the status shows the worker
+diagnostic and offers the same CPU replay. The status uses successful
+bitmap transfers and fallback counters to distinguish WebGL preview,
+CPU recovery and mixed delivery. **Auto** retains CPU behavior. A
+writer-only sequence uses CPU pixels even if a WebGL capability probe
+succeeds. The preview and downloaded sequence use straight RGBA8 at
+320 × 192. The download name includes the selected rate.
+
+Use the SDK FFmpeg CLI to wrap the downloaded bytes in a lossless
+Matroska file. Match the rate to the download and choose a new output
+path:
+
+```sh
+ffmpeg -n -f rawvideo -pixel_format rgba -video_size 320x192 \
+  -framerate 30 -i freej-320x192-30fps.rgba -c:v ffv1 -pix_fmt bgra demo.mkv
+ffmpeg -n -v error -i demo.mkv -pix_fmt rgba -f rawvideo decoded.rgba
+cmp freej-320x192-30fps.rgba decoded.rgba
+```
+
 Node 24 runs the same scene without a native FreeJ installation:
 
 ```sh
@@ -200,6 +232,17 @@ A changed source can replace its old upload without discarding other sources.
 When the pool is full, an unused cached source can make room for a draw.
 Texture counters include retained GPU slots. The worker owns at most one
 byte copy per cached input position.
+
+Use `rendererStatus()` and `frameStats()` to investigate an unsupported
+extent, a lost context or a byte-budget fallback. Compare with
+`renderer: 'cpu'` at the same logical size, inputs and timing. A
+presentation draw can consist of a CPU result uploaded for WebGL display.
+Composition, generation and effect counters identify device work for
+those stages. Preview with no writer is the download-free comparison.
+Display-and-write may require a readback for the writer. Local SwiftShader
+checks verify API behavior and exact pixels. Physical speed, power and
+scanout are unknown.
+
 
 The packaged `deployment.json` records SHA-256 fingerprints of the delivered
 files. Packaged examples and the VitePress demo use the current fingerprint in

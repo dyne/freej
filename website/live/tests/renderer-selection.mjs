@@ -348,3 +348,155 @@ test('a lost receiving 2D context reports one canvas-present error for either fr
     worker.reply({ type: 'closed' })
   })
 })
+
+function qualifiedInput() {
+  const identity = { build: 'test-build', runtime: 'test-chromium', driver: 'test-driver',
+    device: 'test-adapter', graph: 'test-moving-plus-single', output: 'preview', width: 320,
+    height: 192, power: 'AC', refresh: 60, fps: 60, quality: 'exact-rgba8',
+    assets: '1'.repeat(64), provider: '2'.repeat(64) }
+  const attempt = {
+    warmup: 60, measured: 600, draws: 600, gpuFrames: 600, presents: 600, completed: 600, fallbacks: 0,
+    displayDownloads: 0, cpuMisses: 0, gpuMisses: 0,
+    cpuMedian: 10000, gpuMedian: 8500, cpuP95: 10000, gpuP95: 10000,
+    singleCpuP95: 10000, singleGpuP95: 10500,
+    disjoint: false, pixelsExact: true, memoryStable: true, recoveryVerified: true, noisy: false,
+  }
+  return {
+    probe: { ready: true },
+    environment: { identity, adapter: 'hardware', gpuEnabled: true, graphSupported: true, policy: 'auto' },
+    report: { version: 1, identity: { ...identity }, adapter: 'hardware', physical: true,
+      trials: Array.from({ length: 3 }, (_, index) => ({ ...attempt, id: 'trial-' + index,
+        order: index % 2 ? ['webgl2', 'cpu'] : ['cpu', 'webgl2'] })) }
+  }
+}
+
+test('synthetic thresholds include the exact benefit boundaries and cannot enable auto', async () => {
+  const { createWebglSelection, evaluateWebglQualification } = await import('../renderer-policy.mjs')
+  const selector = createWebglSelection()
+  for (const [cpu, latency, control, expected] of [
+    [8500, 10000, 10500, 'qualified-benefit'], [8501, 9000, 10500, 'qualified-benefit'],
+    [8501, 9001, 10500, 'webgl2-slower'], [8500, 9000, 10501, 'webgl2-slower'],
+  ]) {
+    const input = qualifiedInput()
+    for (const row of input.report.trials)
+      Object.assign(row, { gpuMedian: cpu, gpuP95: latency, singleGpuP95: control })
+    assert.deepEqual(evaluateWebglQualification(input.environment, input.report),
+      { eligible: expected === 'qualified-benefit', code: expected })
+    const selected = selector.select('auto', input)
+    assert.equal(selected.selected, 'cpu')
+    assert.equal(selected.code, expected === 'qualified-benefit' ? 'webgl2-unqualified' : expected)
+  }
+})
+
+test('synthetic invalid inputs cannot grant automatic eligibility', async () => {
+  const { createWebglSelection, evaluateWebglQualification } = await import('../renderer-policy.mjs')
+  const selector = createWebglSelection()
+  const cases = [
+    ['webgl2-disabled', input => { input.environment.gpuEnabled = false }],
+    ['webgl2-software', input => { input.environment.adapter = 'software' }],
+    ['webgl2-adapter-unknown', input => { input.environment.adapter = 'unknown' }],
+    ['webgl2-graph-unsupported', input => { input.environment.graphSupported = false }],
+    ['webgl2-cpu-policy', input => { input.environment.policy = 'cpu' }],
+    ['webgl2-stale-report', input => { input.environment.identity.power = 'battery' }],
+    ['webgl2-stale-report', input => { input.environment.identity.build = 'other' }],
+    ['webgl2-stale-report', input => { input.environment.identity.graph = 'other' }],
+    ['webgl2-stale-report', input => { input.environment.identity.width = 321 }],
+    ['webgl2-incomplete', input => { input.report.version = 2 }],
+    ['webgl2-incomplete', input => { delete input.environment.policy }],
+    ['webgl2-incomplete', input => { delete input.report.trials[1].draws }],
+    ['webgl2-incomplete', input => { input.report.trials[1].completed = 599 }],
+    ['webgl2-incomplete', input => { input.report.trials[1].warmup = 59 }],
+    ['webgl2-incomplete', input => { input.report.trials[1].measured = 599 }],
+    ['webgl2-incomplete', input => { input.report.trials[1].id = input.report.trials[0].id }],
+    ['webgl2-incomplete', input => { input.report.trials[1].order.reverse() }],
+    ['webgl2-hardware-unverified', input => { input.report.physical = false }],
+    ['webgl2-software', input => { input.report.adapter = 'software' }],
+    ['webgl2-disjoint', input => { input.report.trials[1].disjoint = true }],
+    ['webgl2-fallback', input => { input.report.trials[1].fallbacks = 1 }],
+    ['webgl2-downloads', input => { input.report.trials[1].displayDownloads = 1 }],
+    ['webgl2-deadlines', input => { input.report.trials[1].gpuMisses = 1 }],
+    ['webgl2-memory', input => { input.report.trials[1].memoryStable = false }],
+    ['webgl2-pixels', input => { input.report.trials[1].pixelsExact = false }],
+    ['webgl2-recovery', input => { input.report.trials[1].recoveryVerified = false }],
+    ['webgl2-noisy', input => { input.report.trials[1].noisy = true }],
+  ]
+  for (const [expected, mutate] of cases) {
+    const input = qualifiedInput()
+    mutate(input)
+    assert.deepEqual(evaluateWebglQualification(input.environment, input.report),
+      { eligible: false, code: expected })
+    const selected = selector.select('auto', input)
+    assert.equal(selected.selected, 'cpu')
+    assert.equal(selected.code, expected)
+  }
+})
+
+test('synthetic repetitions and input identity must match exactly', async t => {
+  const { createWebglSelection, evaluateWebglQualification } = await import('../renderer-policy.mjs')
+  const cases = [
+    ['unbalanced warmup', 'webgl2-incomplete', input => { input.report.trials[1].warmup++ }],
+    ['unbalanced measured inventory', 'webgl2-incomplete', input => {
+      for (const key of ['measured', 'draws', 'gpuFrames', 'presents', 'completed']) input.report.trials[1][key]++
+    }],
+    ['different cadence on the same display', 'webgl2-stale-report', input => { input.environment.identity.fps = 30 }],
+    ['different quality', 'webgl2-stale-report', input => { input.report.identity.quality = 'reduced' }],
+    ['different inputs', 'webgl2-stale-report', input => { input.report.identity.assets = '3'.repeat(64) }],
+    ['different provider', 'webgl2-stale-report', input => { input.report.identity.provider = '4'.repeat(64) }],
+    ['unknown cadence', 'webgl2-incomplete', input => { input.report.identity.fps = 'unknown' }],
+    ['invalid cadence', 'webgl2-incomplete', input => { input.report.identity.fps = 0 }],
+    ['unknown quality', 'webgl2-incomplete', input => { input.report.identity.quality = 'unknown' }],
+    ['matched but unsupported quality', 'webgl2-incomplete', input => {
+      input.environment.identity.quality = input.report.identity.quality = 'reduced'
+    }],
+    ['unknown inputs', 'webgl2-incomplete', input => { input.report.identity.assets = 'unknown' }],
+    ['malformed provider digest', 'webgl2-incomplete', input => { input.report.identity.provider = 'abc' }],
+    ['missing provider', 'webgl2-incomplete', input => { delete input.report.identity.provider }],
+  ]
+  await t.test('matched longer repetitions at 30 Hz on a 60 Hz display', () => {
+    const input = qualifiedInput()
+    input.environment.identity.fps = input.report.identity.fps = 30
+    for (const trial of input.report.trials)
+      for (const key of ['warmup', 'measured', 'draws', 'gpuFrames', 'presents', 'completed']) trial[key]++
+    assert.deepEqual(evaluateWebglQualification(input.environment, input.report),
+      { eligible: true, code: 'qualified-benefit' })
+    assert.deepEqual(createWebglSelection().select('auto', input).selected, 'cpu')
+  })
+  for (const [label, code, mutate] of cases) await t.test(label, () => {
+    const input = qualifiedInput()
+    mutate(input)
+    assert.deepEqual(evaluateWebglQualification(input.environment, input.report), { eligible: false, code })
+    const selection = createWebglSelection().select('auto', input)
+    assert.equal(selection.selected, 'cpu')
+    assert.equal(selection.code, code)
+  })
+})
+
+test('CPU override avoids a probe and a loss disables auto for just the current session', async () => {
+  const { createWebglSelection } = await import('../renderer-policy.mjs')
+  const selector = createWebglSelection()
+  const input = qualifiedInput()
+  assert.equal(selector.select('cpu', { get probe() { assert.fail('Unexpected probe') } }).selected, 'cpu')
+  selector.disableAutomation()
+  assert.equal(selector.select('auto', input).code, 'webgl2-session-disabled')
+  assert.equal(selector.select('auto', qualifiedInput()).code, 'webgl2-session-disabled')
+  assert.equal(createWebglSelection().select('auto', input).code, 'webgl2-unqualified')
+  input.environment.policy = 'cpu'
+  assert.equal(selector.select('webgl2', input).selected, 'webgl2')
+  input.environment.gpuEnabled = false
+  assert.equal(selector.select('webgl2', input).selected, null)
+})
+
+test('the production worker ignores a synthetically passing report during selection', async t => {
+  const calls = mockOffscreen(t)
+  const { send, messages } = await workerMessages(t)
+  const selection = { type: 'select-renderer', width: 8, height: 8 }
+  await send({ ...selection, renderer: 'cpu', ...qualifiedInput() })
+  const baseline = messages.shift()
+  assert.equal(baseline.selected, 'cpu')
+  assert.equal(baseline.probeDraws, 0)
+  assert.equal(calls.draws, 0)
+  await send({ ...selection, renderer: 'auto', ...qualifiedInput() })
+  assert.equal(messages[0].selected, 'cpu')
+  assert.equal(messages[0].code, 'webgl2-unqualified')
+  assert.equal(calls.draws, 1)
+})

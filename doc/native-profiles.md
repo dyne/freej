@@ -97,6 +97,39 @@ guide's "Renderer selection and exact output" section is in `doc/editor.md`
 in source or `share/doc/freej/editor.md` in a regular installation. The static
 archive carries it at `.agents/skills/freej/guide/editor.md`.
 
+### Indexed delivery from an install
+
+Run these commands from the installed JavaScript directory used above.
+Use absolute paths to a fresh output directory and to the installed
+executable. The example uses procedural Picture input and has no media
+dependencies.
+
+```sh
+freej_bin=/absolute/path/to/install/bin/freej
+out=/absolute/path/to/new-output-directory
+mkdir -p "$out"
+"$freej_bin" edit render --show examples/indexed-delivery.js --size 80 64 \
+  --fps 30 --duration 1 --monitor off -o "$out/offscreen.mkv"
+"$freej_bin" edit render --show examples/indexed-delivery.js --size 80 64 \
+  --fps 30 --duration 1 --monitor live -o "$out/monitored.mkv"
+```
+
+The live commands above select CPU or Vulkan. Pick `--gpu off` to
+recover from an unavailable Vulkan probe or to compare CPU pixels. The two
+indexed commands use the CPU reference encoder. `--monitor off` delivers
+recording alone, `--monitor render` adds a preview at render speed, and
+`--monitor live` adds a paced preview. Both files contain the same 30
+pictures and timestamps, including alpha in the FFV1 reference. Closing
+the monitor leaves the indexed writer running. Decode both outputs to
+`rgba` with the SDK FFmpeg and compare the byte streams. Use SDK FFprobe
+to compare frame counts and timestamps at container precision.
+
+Classic `--record-show` captures the CPU SDL viewport synchronously at
+actual presentation times. For Vulkan playback and VA-API encoding,
+use the separate [explicit recorder](#explicit-va-api-recording) after
+checking codec and device availability. Physical encoder results are
+outside the local software checks.
+
 ## Moving from FreeJ 1.x to 2.0
 
 Build the Linux amd64 compatibility profile from source if a set uses external

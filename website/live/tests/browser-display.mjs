@@ -70,6 +70,15 @@ export async function exerciseAutomaticSelection(url) {
       if (++frames === 2) { player.pause(); observed.resolve() }
     } })
   const timer = setTimeout(() => errors.reject(Error('Automatic renderer counters timed out')), 8000)
+  const OriginalWorker = globalThis.Worker
+  globalThis.Worker = class extends OriginalWorker {
+    postMessage(data, ...transfer) {
+      // Reports and policy conditions are not inputs to the packaged worker.
+      if (data.type === 'select-renderer' && data.renderer === 'auto')
+        data = { ...data, environment: { gpuEnabled: false }, report: { version: 1 } }
+      return super.postMessage(data, ...transfer)
+    }
+  }
   try {
     player.play()
     await Promise.race([observed.promise, errors.promise])
@@ -81,7 +90,11 @@ export async function exerciseAutomaticSelection(url) {
     player.play()
     await Promise.race([observed.promise, errors.promise])
     return { first, firstSelection, restarted: player.frameStats(), secondSelection: player.rendererStatus() }
-  } finally { clearTimeout(timer); player.stop() }
+  } finally {
+    globalThis.Worker = OriginalWorker
+    clearTimeout(timer)
+    player.stop()
+  }
 }
 
 export async function exerciseWorkerDisplay(url, demoURL) {

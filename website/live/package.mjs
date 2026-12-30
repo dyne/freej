@@ -94,8 +94,16 @@ await versionExample('hd-demo.mjs', {
   './hd-scene.js': assetURL('examples/hd-scene.js', './hd-scene.js')
 })
 await versionExample('hd.html', { './hd-demo.mjs': assetURL('examples/hd-demo.mjs', './hd-demo.mjs') })
+await versionExample('delivery-demo.mjs', {
+  '../player.mjs': playerURL,
+  './procedural.js': assetURL('examples/procedural.js', './procedural.js')
+})
+await versionExample('delivery.html', {
+  './delivery-demo.mjs': assetURL('examples/delivery-demo.mjs', './delivery-demo.mjs')
+})
 await versionExample('player-example.mjs', { '../player.mjs': playerURL })
 await versionExample('index.html', {
+  './delivery.html': assetURL('examples/delivery.html', './delivery.html'),
   './player-example.mjs': assetURL('examples/player-example.mjs', './player-example.mjs'),
   './scene.js': assetURL('examples/scene.js', './scene.js')
 })

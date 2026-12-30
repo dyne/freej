@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { runBrowserMatrix } from './browser-matrix.mjs'
 import { cpuReferences, deliveryScene, sha256, verifyDeliveryFrame, verifyReferenceFrame } from './cpu-reference.mjs'
 import { expectTraffic } from './frame-traffic.mjs'
 import { drawCheckerFixtures } from './browser-shader.mjs'
@@ -45,6 +46,8 @@ const viewport = process.env.FREEJ_BROWSER_VIEWPORT
 const indexedExport = process.env.FREEJ_BROWSER_INDEXED_EXPORT
 const indexedExportURL = base + '__test/indexed-rgba'
 let indexedSink
+const deliveryCapture = process.env.FREEJ_BROWSER_DELIVERY_CAPTURE
+const deliveryCapturePath = base + '__test/delivery-rgba/'
 if (indexedExport && (!webglRequired || disableWebgl || breakShader))
   throw Error('Indexed export requires the enabled WebGL lane')
 const shaderContract = !disableWebgl && (webglRequired || process.env.FREEJ_BROWSER_SHADER_CONTRACT === '1')
@@ -83,6 +86,24 @@ const shaderMutations = new Map([
   [hiddenGlowFixture, ['if (peak >= p.y) maskAlpha = source.a;', 'if (peak >= p.y) maskAlpha = 255u;']],
   [reversedMatteFixture, ['texelFetch(matteTexture, at, 0).bgr', 'texelFetch(matteTexture, at, 0).rgb']]
 ])
+const matrixFile = process.env.FREEJ_BROWSER_MATRIX
+const matrixRevision = process.env.FREEJ_BROWSER_MATRIX_COMMIT
+if (matrixFile && (!webglRequired || disableWebgl || breakShader || hdOnly || !/^[0-9a-f]{40}$/.test(matrixRevision ?? '')))
+  throw Error('Matrix requires enabled WebGL and a full FREEJ_BROWSER_MATRIX_COMMIT')
+const matrixWorker = matrixFile && await readFile(join(root, 'freej-live', 'worker.mjs'), 'utf8')
+const matrixVariants = new Map()
+if (matrixWorker) {
+  function variant(name, original, replacement) {
+    assert.equal(matrixWorker.split(original).length, 2, 'expected one benchmark hook: ' + name)
+    // Keep the worker in the package directory so its relative inputs resolve.
+    matrixVariants.set(base + 'freej-live/matrix-' + name + '.mjs', matrixWorker.replace(original, replacement))
+  }
+  variant('presentation',
+    'const useCpu = observation && plan.passes < 2 && !plan.effectPasses && !plan.generationPasses;',
+    'const useCpu = true;')
+  variant('unfused', 'const plan = planComposition(graph);',
+    'const plan = planComposition(graph, { fuseColor: false });')
+}
 const references = await cpuReferences(name => readFile(join(root, 'freej-live', 'examples', name), 'utf8'))
 const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm',
                 '.html': 'text/html', '.css': 'text/css', '.svg': 'image/svg+xml' }
@@ -109,6 +130,33 @@ const server = createServer(async (req, res) => {
     } catch (error) {
       res.writeHead(400).end(error.message)
     }
+    return
+  }
+  if (deliveryCapture && path.startsWith(deliveryCapturePath) && req.method === 'POST') {
+    try {
+      const name = path.slice(deliveryCapturePath.length)
+      assert.match(name, /^(cpu-record|webgl2-combined)-(30|60)\.rgba$/)
+      const length = 12 * 320 * 192 * 4
+      assert.equal(req.headers['content-length'], String(length))
+      const chunks = []
+      let size = 0
+      for await (const chunk of req) {
+        size += chunk.length
+        assert.ok(size <= length)
+        chunks.push(chunk)
+      }
+      assert.equal(size, length)
+      await mkdir(deliveryCapture, { recursive: true })
+      await writeFile(join(deliveryCapture, name), Buffer.concat(chunks), { flag: 'wx' })
+      res.writeHead(204).end()
+    } catch (error) {
+      res.writeHead(400).end(error.message)
+    }
+    return
+  }
+  if (matrixVariants.has(path)) {
+    res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' })
+    res.end(matrixVariants.get(path))
     return
   }
   if (webglRequired && path === reversedBlendFixture) {
@@ -234,10 +282,38 @@ try {
       assert.deepEqual(observed, { width, height, dpr, fontPercent: font })
     }
   }
-  async function screenshot(name) {
+  async function screenshot(name, targets) {
     if (!screenshots) return
-    const { data } = await call('Page.captureScreenshot', { format: 'png' })
-    await writeFile(join(screenshots, name + '.png'), Buffer.from(data, 'base64'))
+    let alignment
+    if (targets) {
+      alignment = await evaluate(`(async () => {
+        const targets = ${JSON.stringify(targets)}.map(selector => document.querySelector(selector))
+        if (targets.some(target => !target || !target.getClientRects().length))
+          throw Error('A screenshot target is missing or hidden')
+        const before = scrollY
+        const rects = targets.map(target => target.getBoundingClientRect())
+        const top = Math.min(...rects.map(rect => rect.top))
+        const bottom = Math.max(...rects.map(rect => rect.bottom))
+        if (top < 0 || bottom > innerHeight)
+          window.scrollTo({ top: before + (top + bottom - innerHeight) / 2, behavior: 'instant' })
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        return { before, viewport: [innerWidth, innerHeight],
+          targets: targets.map(target => {
+            const {left, top, right, bottom} = target.getBoundingClientRect()
+            return {left, top, right, bottom}
+          }) }
+      })()`)
+      for (const rect of alignment.targets)
+        assert.ok(rect.left >= 0 && rect.top >= 0 && rect.right <= alignment.viewport[0] &&
+          rect.bottom <= alignment.viewport[1], name + ' controls or outcome outside viewport: ' + JSON.stringify(alignment))
+    }
+    try {
+      const { data } = await call('Page.captureScreenshot', { format: 'png' })
+      await writeFile(join(screenshots, name + '.png'), Buffer.from(data, 'base64'))
+      if (alignment) await writeFile(join(screenshots, name + '-bounds.json'), JSON.stringify(alignment) + '\n')
+    } finally {
+      if (alignment) await evaluate(`window.scrollTo({ top: ${alignment.before}, behavior: 'instant' })`)
+    }
   }
   // Resource Timing includes page requests satisfied from the module or HTTP cache.
   const pageResources = () => evaluate(`performance.getEntriesByType('resource').map(({ name }) => {
@@ -251,6 +327,12 @@ try {
     await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile: false })
   }
   if (screenshots) await mkdir(screenshots, { recursive: true })
+
+  if (matrixFile) {
+    await visit('freej-live/examples/', 'button[data-play]')
+    await runBrowserMatrix({ root, base, assets, assetPath, matrixFile, matrixRevision, matrixWorker, matrixVariants,
+      browserPid: browser.pid, version: await call('Browser.getVersion'), evaluate })
+  } else {
 
   async function verifyHdPaths() {
     if (disableWebgl || breakShader) return
@@ -284,8 +366,121 @@ try {
     console.log(`PASS HD ${renderer} responsive player, logical pointer coordinates, pause, resume, restart and size error`)
   }
 
+  async function verifyPublishedDelivery() {
+    const current = webglRequired ? 'webgl2' : 'cpu'
+    const cases = disableWebgl || breakShader ? [{ renderer: 'webgl2', output: 'combined', fps: 30, rollback: true }]
+      : [{ renderer: current, output: 'preview', fps: 30 },
+        ...[30, 60].map(fps => ({ renderer: current, output: current === 'cpu' ? 'record' : 'combined', fps })),
+        ...(current === 'webgl2' ? [{ renderer: current, output: 'combined', fps: 30, recovery: true }] : []),
+        ...(current === 'webgl2' && !viewport ? [{ renderer: current, output: 'record', fps: 30 }] : [])]
+    const results = []
+    const begin = requests.length
+    for (const {renderer, output, fps, recovery, rollback = recovery} of cases) {
+      const name = 'delivery-' + renderer + '-' + output + '-' + fps + (recovery ? '-recovery' : '')
+      await visit('freej-live/examples/delivery.html?' + new URLSearchParams({ renderer, output, fps }), '#start')
+      assert.deepEqual(await evaluate(`['renderer', 'mode', 'fps'].map(id => document.getElementById(id).value)`),
+        [renderer, output, String(fps)])
+      if (recovery) await evaluate(`(() => {
+        const original = globalThis.Worker
+        const { openWorker, dispose } = (${installRecoveryWorker})(${JSON.stringify(assetPath('player.mjs'))})
+        const receipts = globalThis.deliveryReceipts = []
+        globalThis.Worker = class {
+          constructor() {
+            globalThis.Worker = original
+            const worker = openWorker({ fault: 'fence-timeout', allowReadback: true })
+            dispose()
+            worker.addEventListener('message', ({ data }) => {
+              if (data.type === 'frame') receipts.push({
+                bitmap: Boolean(data.bitmap), recovery: data.recovery, draws: data.counts.draw_passes
+              })
+            })
+            return worker
+          }
+        }
+      })()`)
+      await evaluate(`document.querySelector('#start').click()`)
+      await until(() => evaluate(`!document.querySelector('#start').disabled &&
+        document.querySelector('#status').value !== 'Ready'`))
+      let recovered
+      if (recovery) {
+        recovered = await evaluate(`(async () => ({
+          status: document.querySelector('#status').value,
+          bytes: [...new Uint8Array(await crypto.subtle.digest('SHA-256',
+            await (await fetch(document.querySelector('#download').href)).arrayBuffer()))],
+          receipts: globalThis.deliveryReceipts
+        }))()`)
+        assert.equal(recovered.receipts.length, 12)
+        const first = recovered.receipts[0]
+        assert.equal(first.recovery.code, 'webgl2-timeout')
+        assert.equal(first.bitmap, false)
+        assert.ok(first.draws > 0)
+        const route = recovered.receipts.some(frame => frame.bitmap)
+          ? 'mixed WebGL 2 and CPU fallback' : 'CPU recovery'
+        const latest = recovered.receipts.findLast(frame => frame.recovery).recovery
+        assert.equal(recovered.status, 'Preview and recording complete with ' + route +
+          ' · 12 frames · ' + latest.message)
+        await screenshot(name, ['form', '#rollback', '#status', '#download'])
+        await screenshot(name + '-output', ['#status', '#download', '#output'])
+      }
+      if (rollback) {
+        if (!recovery) {
+          assert.match(await evaluate(`document.querySelector('#status').value`),
+            disableWebgl ? /WebGL 2 is unavailable/ : /shader/i)
+          await screenshot(name + '-rejected', ['form', '#rollback', '#status'])
+        }
+        await evaluate(`document.querySelector('#rollback').click()`)
+        await until(() => evaluate(`!document.querySelector('#start').disabled && Boolean(document.querySelector('#download').href)`))
+        assert.equal(await evaluate(`document.querySelector('#renderer').value`), 'cpu')
+      }
+      const result = await evaluate(`(async () => {
+        const screenshotBytes = bytes => crypto.subtle.digest('SHA-256', bytes)
+          .then(hash => [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join(''))
+        const canvas = document.querySelector('#output');
+        const preview = !document.querySelector('#preview').hidden;
+        const download = document.querySelector('#download');
+        const result = { status: document.querySelector('#status').value, preview,
+          width: canvas.width, height: canvas.height, name: download.getAttribute('download'), recording: null }
+        if (preview) result.previewHash = await screenshotBytes(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data)
+        if (!document.querySelector('#file').hidden) {
+          const blob = await (await fetch(download.href)).blob();
+          const bytes = await blob.arrayBuffer();
+          result.recording = { length: bytes.byteLength, hash: await screenshotBytes(bytes),
+            last: await screenshotBytes(bytes.slice(-320 * 192 * 4)) };
+          if (${Boolean(deliveryCapture && !viewport && !rollback && output !== 'preview' &&
+                         (renderer === 'cpu' || output === 'combined'))}) {
+            const response = await fetch(${JSON.stringify(deliveryCapturePath + renderer + '-' + output + '-' + fps + '.rgba')},
+              { method: 'POST', body: blob })
+            if (!response.ok) throw Error(await response.text())
+          }
+        }
+        return result;
+      })()`)
+      const expectedOutput = output === 'preview' ? 'Preview' : output === 'combined' ? 'Preview and recording' : 'Recording'
+      const expectedRoute = renderer === 'webgl2' && output !== 'record' && !rollback ? 'WebGL 2' : 'CPU'
+      assert.equal(result.status, expectedOutput + ' complete on ' + expectedRoute + ' · 12 frames')
+      assert.deepEqual([result.width, result.height, result.preview], [320, 192, output !== 'record'])
+      if (output === 'preview') assert.equal(result.recording, null)
+      else {
+        assert.equal(result.name, 'freej-320x192-' + fps + 'fps.rgba')
+        assert.equal(result.recording.length, 12 * 320 * 192 * 4)
+      }
+      if (output === 'combined') assert.equal(result.previewHash, result.recording.last)
+      if (recovered) assert.equal(Buffer.from(recovered.bytes).toString('hex'), result.recording.hash)
+      await screenshot(name + (rollback ? '-cpu-rollback' : ''), [
+        'form', '#status', ...(output === 'preview' ? [] : ['#download']), ...(output === 'record' ? [] : ['#output'])
+      ])
+      results.push({ renderer, output, fps, rollback: Boolean(rollback), recovered, ...result })
+    }
+    const delivered = requests.slice(begin)
+    for (const file of ['examples/delivery-demo.mjs', 'examples/procedural.js', 'player.mjs', 'worker.mjs'])
+      assert.ok(delivered.includes(assetPath(file)), 'missing fingerprinted delivery asset ' + file)
+    if (screenshots) await writeFile(join(screenshots, 'published-delivery.json'), JSON.stringify(results, null, 2) + '\n')
+    console.log('PASS published delivery controls: independently selected rendering, preview, recording and rollback')
+  }
+
   if (hdOnly) await verifyHdPaths()
   else {
+  await verifyPublishedDelivery()
   if (rendererSelection) {
     const requestStart = requests.length
     const example = 'freej-live/examples/'
@@ -303,7 +498,7 @@ try {
     const background = `Array.from(document.querySelector('#inline-output').getContext('2d')
       .getImageData(0,0,1,1).data)`
     assert.deepEqual(await evaluate(background), [20, 29, 42, 255])
-    await screenshot('renderer-auto-fallback')
+    await screenshot('renderer-auto-fallback', ['button[data-play="inline"]', '#inline-status'])
     console.log('PASS browser renderer selection: automatic CPU fallback with a visible diagnostic')
     const auto = await evaluate(`(${exerciseAutomaticSelection})(${JSON.stringify(assetPath('player.mjs'))})`)
     for (const selection of [auto.firstSelection, auto.secondSelection]) {
@@ -348,7 +543,7 @@ try {
       assert.equal(shaderContract && !breakShader, true, 'disabled WebGL or a broken shader cannot present')
       assert.match(autoStatus, /not qualified/)
       assert.deepEqual(await evaluate(background), [20, 29, 42, 255])
-      await screenshot('renderer-webgl2')
+      await screenshot('renderer-webgl2', ['button[data-play="inline"]', '#inline-status'])
       await start()
       assert.equal(await status(), 'Stopped')
       await start()
@@ -357,7 +552,7 @@ try {
       console.log('PASS browser renderer selection: real worker WebGL 2 draw and restart on an existing 2D canvas')
     } else {
       assert.equal(await evaluate(`document.querySelector('#inline-output').toDataURL()`), original)
-      await screenshot('renderer-webgl2-rejected')
+      await screenshot('renderer-webgl2-rejected', ['button[data-play="inline"]', '#inline-status'])
     }
     const receipts = await evaluate('window.rendererReceipts')
     assert.equal(receipts.length, presented ? 2 : 1)
@@ -374,9 +569,13 @@ try {
         assert.equal(firstFrame, null)
       }
     }
-    const packageRequests = requests.slice(requestStart)
-    for (const asset of ['examples/player-example.mjs', 'player.mjs', 'worker.mjs', 'freej-web.wasm'])
-      assert.ok(packageRequests.includes(assetPath(asset)), 'missing fingerprinted example request for ' + asset)
+    const packageRequests = [...new Set([...requests.slice(requestStart), ...await pageResources()])]
+    assert.ok(packageRequests.includes(assetPath('examples/player-example.mjs')), 'missing fingerprinted example entry point')
+    // Player and worker dependencies may already be cached by the delivery
+    // example on this origin. Worker fetch timings are separate from the page.
+    for (const asset of ['player.mjs', 'worker.mjs', 'freej-web.wasm'])
+      assert.ok(requests.includes(assetPath(asset)) || packageRequests.includes(assetPath(asset)),
+        'missing fingerprinted package request for ' + asset)
     if (screenshots) await writeFile(join(screenshots, 'renderer-selection.json'),
       JSON.stringify({ autoStatus, forcedStatus, receipts, packageRequests, auto }, null, 2) + '\n')
     if (!presented) {
@@ -397,7 +596,7 @@ try {
           });
         })()`)
         assert.deepEqual(await evaluate(background), [20, 29, 42, 255])
-        await screenshot('renderer-recovered')
+        await screenshot('renderer-recovered', ['button[data-play="inline"]', '#inline-status'])
         throw Error('WebGL-required presentation failed [' + code + ']: ' + forcedStatus)
       }
       assert.equal(shaderContract, false)
@@ -2355,6 +2554,7 @@ try {
   }, null, 2) + '\n')
   console.log('PASS glow demo controls: visible halo, CSS-scaled pointer, pause/resume, restart and visible error')
   await verifyHdPaths()
+  }
   }
 } finally {
   socket?.close()

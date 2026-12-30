@@ -80,6 +80,90 @@ off. Requested Vulkan with CPU fallback and zero GPU draws is CPU work; a
 presentation count alone never qualifies GPU acceleration. Preserve failures
 and unknown hardware alongside successful software checks.
 
+## Local software matrix
+
+The local Linux x86-64 trial uses independent SDL3/Lavapipe and Chromium/
+SwiftShader runs. It compares moving multilayer, a single opaque source,
+repeated SVG placement, procedural effects, a CPU filter barrier and
+deliberate writer pressure. The shared 320 × 192 solid is exactly straight
+RGBA8 on both APIs. The 320 × 192 procedural chain measures six offscreen
+draws before fusion and four with fusion on each API. Compare runs only
+within the same backend, inputs, quality, resolution, rate and output mode.
+
+The collectors run separate pixel-validation passes, then alternate two
+diagnostic repetitions with three warmup and eight measured frames by
+default. Preview and combined output run at 30 and 60 Hz. Indexed export
+runs uncapped with the same scene ticks. The writer-pressure sink introduces
+an ordered delay to reveal debt and misses. Encoding and disk throughput
+belong to the separate recording replay. The browser package's
+`examples/delivery.html` provides a
+bounded sequence for that replay. Native indexed recording and monitor
+commands are in [native profiles](native-profiles.md#indexed-delivery-from-an-install).
+
+To repeat the native matrix, use a Release compatibility build with SDL3,
+`FREEJ_GPU=ON`, `FREEJ_GPU_VULKAN=ON` and `FREEJ_GPU_EFFECTS=ON`. Export
+`FREEJ_GPU_TEST_ICD` with the absolute path to the local Lavapipe ICD manifest,
+and use the compatibility build's runtime library paths.
+
+```sh
+python3 -B tests/gpu/matrix-native.py --driver BUILD/tests/gpu-rollout-driver \
+  --plugin BUILD/tests/libgpu-rollout-effect.so --commit "$(git rev-parse HEAD)" \
+  --output /absolute/path/native-matrix
+```
+
+A bundled frei0r profile uses `--plugin builtin`. The collector starts a
+private Xvfb at 4000 × 2300, retains the actual probe and frame receipts,
+and writes `runs.json`, `checks.json` and `report.json`. It includes 1080p
+and 4K probes. Native offscreen Vulkan export and the explicit Picture
+presentation-only control have unsupported rows. At 4K, actual SDL
+CPU-window fallback is separate from completed Vulkan presents.
+
+Build the site with the final package assets under `/freej/`. To collect
+the packaged browser matrix on the local software driver, run:
+
+```sh
+FREEJ_BROWSER_MATRIX=/absolute/path/browser-runs.json \
+  FREEJ_BROWSER_MATRIX_COMMIT="$(git rev-parse HEAD)" \
+  node website/live/tests/browser.mjs SITE_DIRECTORY /freej/ --webgl-required
+python3 -B tests/gpu/matrix.py /absolute/path/browser-runs.json \
+  /absolute/path/browser-report.json
+```
+
+The test harness supplies SwiftShader and verifies real WebGL calls and
+fence completion. The presentation-only and unfused controls modify
+only their test-served worker variants. Browser GPU display and CPU
+writer-only results retain the requested selection and observed work
+separately. Browser HD rows use admitted logical extents. Recording with
+preview can observe a final GPU texture; preview-only validation reads
+the canvas in the separate correctness pass. The report retains service,
+completion and release-to-completion tails, misses, transfers, repetition
+ranges and memory bases. Native process CPU includes software-driver
+workers. Chromium process CPU covers the invocation. Per-frame browser
+CPU time is unknown. Host RSS, WASM linear memory and tracked device
+textures describe different quantities. Driver-private memory, power and
+physical scanout remain unknown.
+
+| Stage | Local alignment and remaining boundary |
+|---|---|
+| Presentation | The worker can present a WASI-produced frame with an upload and a WebGL draw. The native CPU-presentation control keeps raster and composition on CPU. Probe draws never count as scene work. |
+| Composition and effects | Resident integer operations preserve byte semantics. Count submitted composition, transition, source, spatial and color work independently. Native Picture and WebGL retain eligible inputs and fuse eligible color runs. Arbitrary frei0r callbacks and CPU barriers retain script order. |
+| SVG and vectors | Reuse a retained SVG raster and its upload across placement changes. SVG edits and general Cairo rasterization remain CPU work. HD excludes these and arbitrary frei0r. |
+| Movies and recording | Owned NV12 staging, canvas observation and upload reuse have their own counters. Canvas draws grant no decoder, foreign-image import or encoder capability. Writer-only CPU export and GPU display are separate claims. |
+| Size and platform | Admission uses the existing payload budgets. Static and Windows-lite builds use native CPU rendering. Metal and Direct3D shader files remain validation assets. Browser WebGPU and native hardware acceleration on untested adapters remain outside the verified matrix. |
+
+### Local handoff to physical benchmarking
+
+Retain the exact source revision, installed executable, package manifest,
+worker and WASM hashes, shader and provider identities, raw run receipts,
+correctness captures, software report and the native/Node/browser test
+results together. Start L16 from that inventory when a local physical
+adapter is available. Bind probe, drawing and completion independently
+on each API, and record operating conditions and matched input/provider
+fingerprints before collection. Use the physical qualification counts and
+thresholds below. Software, browser requests, SDL submission and a visible
+canvas establish no physical completion or scanout metric. The software
+matrix leaves automatic eligibility empty.
+
 ## Automatic eligibility
 
 The shipped physical qualification table is empty. `auto` retains CPU rendering

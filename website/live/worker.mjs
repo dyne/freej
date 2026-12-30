@@ -2,6 +2,7 @@ import { createSceneRuntime } from './scene-runtime.mjs'
 import { frameGraph } from './frame-graph.mjs'
 import { probeWebglPresenter } from './webgl-present.mjs'
 import { planHdCanvas } from './canvas-budget.mjs'
+import { createWebglSelection } from './renderer-policy.mjs'
 
 let runtime
 let measure = false
@@ -15,25 +16,23 @@ let recoveryPixels
 let displayRecoveryPixels
 let hdPresentation
 const lifetime = new AbortController()
+const selection = createWebglSelection()
 
 function selectRenderer({ renderer, width, height, hd }) {
+  if (renderer === 'cpu') return selection.select(renderer)
   let probe
   try {
     const plan = hd === true ? planHdCanvas(width, height) : undefined
     probe = probeWebglPresenter(width, height, plan)
   } catch (error) {
-    const fallback = renderer === 'auto'
-    return { selected: fallback ? 'cpu' : null, fallback,
-      code: error.code ?? 'webgl2-probe', message: error.message, probeDraws: 0 }
+    return selection.select(renderer, { probe: { ready: false, code: error.code, message: error.message } })
   }
-  if (renderer === 'auto') {
-    probe.close()
-    return { selected: 'cpu', code: 'webgl2-unqualified',
-      message: 'WebGL 2 is available but has not qualified for automatic selection.', probeDraws: 1 }
-  }
-  presenter = probe
-  hdPresentation = hd === true ? { width, height } : undefined
-  return { selected: 'webgl2', probeDraws: 1 }
+  const decision = selection.select(renderer, { probe: { ready: true } })
+  if (decision.selected === 'webgl2') {
+    presenter = probe
+    hdPresentation = hd === true ? { width, height } : undefined
+  } else probe.close()
+  return decision
 }
 
 self.onmessage = async ({ data }) => {
@@ -130,6 +129,7 @@ self.onmessage = async ({ data }) => {
           if (ownedPixels || failure)
             pixels = ticket?.observed ? observation : recover(recoveryPixels)
           if (failure) {
+            selection.disableAutomation()
             gpu.fallbacks = 1
             recovery = { code: failure.code ?? 'webgl2-frame', message: failure.message }
           }
