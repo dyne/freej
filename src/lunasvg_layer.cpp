@@ -3,6 +3,8 @@
 #ifdef WITH_LUNASVG
 
 #include "svg_pixels.h"
+#include "engine/frame_diagnostics.h"
+#include "engine/frame_storage.h"
 
 #include <factory.h>
 
@@ -14,6 +16,19 @@
 namespace {
 
 void *make_lunasvg_layer() { return static_cast<Layer *>(new LunaSvgLayer); }
+
+void unpack(const freej::SvgDocument::Frame &frame, std::vector<std::uint32_t> &words) {
+    using namespace freej_engine::observation;
+    Phase conversion(Stage::conversion);
+    words.resize(std::size_t(frame.width) * frame.height);
+    for (int y = 0; y < frame.height; ++y) {
+        const auto *rgba = frame.pixels.data() + std::size_t(y) * frame.stride;
+        auto *row = words.data() + std::size_t(y) * frame.width;
+        for (int x = 0; x < frame.width; ++x, rgba += 4)
+            row[x] = freej_pixels::unpack_rgba(rgba);
+    }
+    conversion.payload(frame.pixels.size());
+}
 
 } // namespace
 
@@ -81,6 +96,7 @@ bool LunaSvgLayer::replace_document(std::string_view xml, const char *filename) 
     if (!geo.bytesize)
         return false;
     document_ = std::move(candidate);
+    published_raster_.reset();
     set_filename(filename);
     opened = true;
     return true;
@@ -94,6 +110,7 @@ void LunaSvgLayer::close() {
     std::lock_guard drawing_lock(drawing_mutex_);
     clear_frame();
     document_.reset();
+    published_raster_.reset();
     opened = false;
 }
 
@@ -113,25 +130,53 @@ std::shared_ptr<const freej::SvgDocument::Frame> LunaSvgLayer::render_element(
     return document_ ? document_->renderElement(part, target) : nullptr;
 }
 
+std::shared_ptr<const freej::SvgDocument::Frame> LunaSvgLayer::sample_raster() {
+    if (!document_) return {};
+    using namespace freej_engine::observation;
+    const auto before = document_->stats().frameRasters;
+    Phase raster(Stage::raster);
+    auto frame = document_->render({geo.w, geo.h, freej::SvgDocument::Fit::Contain});
+    raster.count(Counter::calls, document_->stats().frameRasters - before);
+    return frame;
+}
+
+bool LunaSvgLayer::publish_retained_frame() {
+    std::lock_guard<Layer> layer_lock(*this);
+    std::lock_guard filters_lock(filters);
+    if (filters.len() || geo.bpp != 32 || geo.bytewidth != unsigned(geo.w) * 4)
+        return false;
+    std::lock_guard drawing_lock(drawing_mutex_);
+    const auto raster = sample_raster();
+    if (!raster) {
+        clear_frame();
+        return true;
+    }
+    auto current = frames_->acquire();
+    if (current && current->retained_svg && published_raster_.lock() == raster &&
+        buffer == current->pixels.data())
+        return true;
+    auto frame = std::make_shared<freej_engine::Frame>();
+    frame->layout = {geo.w, geo.h, geo.bytewidth, freej_engine::FrameFormat::rgba32};
+    frame->retained_svg = true;
+    unpack(*raster, frame->pixels);
+    buffer = frame->pixels.data();
+    frames_->publish(std::move(frame));
+    published_raster_ = raster;
+    return true;
+}
+
 void *LunaSvgLayer::feed() {
     std::shared_ptr<const freej::SvgDocument::Frame> frame;
     {
         std::lock_guard lock(drawing_mutex_);
-        if (document_)
-            frame = document_->render({geo.w, geo.h, freej::SvgDocument::Fit::Contain});
+        frame = sample_raster();
     }
     if (!frame)
         return nullptr;
 
     // The document owns its cached straight RGBA frame. Filters get a fresh,
     // mutable native-word copy on every feed, including cache hits.
-    filter_input_.resize(std::size_t(frame->width) * frame->height);
-    for (int y = 0; y < frame->height; ++y) {
-        const auto *rgba = frame->pixels.data() + std::size_t(y) * frame->stride;
-        auto *row = filter_input_.data() + std::size_t(y) * frame->width;
-        for (int x = 0; x < frame->width; ++x, rgba += 4)
-            row[x] = freej_pixels::unpack_rgba(rgba);
-    }
+    unpack(*frame, filter_input_);
     return filter_input_.data();
 }
 

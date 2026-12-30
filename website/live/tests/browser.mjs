@@ -15,6 +15,7 @@ import { exerciseIntegerColor, exerciseTexturePool } from './browser-color.mjs'
 import { exerciseIntegerTransitions, exerciseTransitionSequence, installTransitionPlaybackProbe } from './browser-transition.mjs'
 import { exerciseRecovery, installRecoveryWorker, showRecoveredPlayer, verifyPlayerResize } from './browser-recovery.mjs'
 import { exerciseAutomaticSelection, exerciseWorkerDisplay } from './browser-display.mjs'
+import { exerciseSvgRetention } from './browser-svg.mjs'
 import { exerciseObservation } from './browser-observation.mjs'
 import { captureIndexedStream, exerciseIndexedDelivery, indexedScene } from './browser-delivery.mjs'
 import { colorCases, colorSource, verifyColorExample } from './color-reference.mjs'
@@ -478,6 +479,75 @@ try {
       JSON.stringify({ observations, portable }, null, 2))
     console.log('PASS worker output demands: preview only, write only, exact combined observation, short chain and context loss')
   }
+  if (webglRequired) {
+    const motion = Array.from({ length: 20 }, (_, i) => ({
+      x: i % 7 - 3, y: i % 5 - 2, width: i === 19 ? 0 : 4 + i % 5, height: 5 + i % 4,
+      rotate: (i % 4) * 90, flipX: Boolean(i & 4), flipY: Boolean(i & 8),
+      opacity: i % 3 ? 255 : 128, crop: [1, 0, 7, 7]
+    }))
+    const { held: evidence, moving } = await evaluate(`(${exerciseSvgRetention})(${JSON.stringify(assetPath('worker.mjs'))},${JSON.stringify(motion)})`)
+    if (screenshots) {
+      await writeFile(join(screenshots, 'svg-retention.json'), JSON.stringify(evidence) + '\n')
+      await writeFile(join(screenshots, 'svg-motion.json'), JSON.stringify({ motion, moving }) + '\n')
+    }
+    assert.deepEqual(evidence.map(({ width, height, frames }) => [width, height, frames.length]), [[8, 8, 304], [16, 8, 5]])
+    for (const { frames, probe, closed, calls, loss } of evidence) {
+      let actualUploads = probe.uploads
+      for (const frame of frames) {
+        const fresh = Number([0, 2, 3].includes(frame.seconds))
+        actualUploads += fresh
+        assert.equal(frame.calls.uploads, actualUploads,
+          'actual SVG transfer for this asset instance and raster at tick ' + frame.seconds)
+        assert.deepEqual(frame.counts, [fresh, fresh, fresh, 1])
+        assert.deepEqual(frame.pixel, frame.seconds === 3 ? [224, 96, 32, 255] : [32, 64, 96, 255])
+        assert.equal(frame.calls.reads, 0)
+        assert.equal(frame.resources.pendingFence, false)
+      }
+      if (loss) {
+        assert.equal(loss.cpu.recovery.code, 'webgl2-context-lost')
+        assert.equal(loss.cpu.resources.textureBytes, 0)
+        assert.equal(loss.cpu.calls.uploads, actualUploads)
+        assert.equal(loss.gpu.calls.uploads, actualUploads + 1)
+        for (const recovered of [loss.cpu, loss.gpu]) {
+          assert.deepEqual(recovered.pixel, [32, 64, 96, 255])
+          assert.equal(recovered.counts.svg_rasters, 0)
+          assert.equal(recovered.counts.svg_unpacks, 0)
+          assert.equal(recovered.counts.scene_calls, 1)
+        }
+      }
+      assert.equal(calls.draws - probe.draws, (frames.length + Number(Boolean(loss))) * 2)
+      assert.equal(calls.created, calls.deleted)
+      assert.equal(closed.textureBytes, 0)
+    }
+    console.log('PASS SVG raster identity: 300 hold frames, shared placements, distinct identical assets, recolor and closed texture pools')
+    const closest = (at, extent) => Array.from({ length: 8 }, (_, position) => ({
+      position, distance: Math.abs((2 * position + 1) * extent - (2 * at + 1) * 8)
+    })).sort((a, b) => a.distance - b.distance || b.position - a.position)[0].position
+    for (const [i, frame] of moving.frames.entries()) {
+      const box = motion[i]
+      const oriented = []
+      for (let sy = 0; sy < 8; sy++) for (let sx = 0; sx < 8; sx++) {
+        let u = box.flipX ? 7 - sx : sx, v = box.flipY ? 7 - sy : sy
+        for (let angle = 0; angle < box.rotate; angle += 90) [u, v] = [7 - v, u]
+        oriented[v * 8 + u] = sx < 4 ? [32, 64, 96, box.opacity]
+          : sy >= 6 ? [0, 0, 0, 0] : i < 16 ? [224, 96, 32, box.opacity] : [224, 99, 224, box.opacity]
+      }
+      const reference = []
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+        const inside = x >= 1 && x < 7 && y < 7 && x >= box.x && x < box.x + box.width &&
+          y >= box.y && y < box.y + box.height
+        reference.push(...(inside ? oriented[8 * closest(y - box.y, box.height) + closest(x - box.x, box.width)] : [0, 0, 0, 0]))
+      }
+      assert.deepEqual(frame.raw, reference, 'SVG logical pixels at motion tick ' + i)
+      const fresh = Number(i === 0 || i === 16)
+      assert.deepEqual(frame.counts, [fresh, fresh, fresh, 0])
+      assert.equal(frame.placements, 1)
+      assert.equal(frame.calls.uploads, moving.probe.uploads + (i >= 16 ? 2 : 1))
+      assert.equal(frame.calls.reads, i + 1)
+    }
+    assert.equal(moving.calls.draws - moving.probe.draws, 2 * motion.length)
+    console.log('PASS SVG WebGL motion: 20 exact logical frames, all quarter turns, both flips, clips, opacity, ties and singular width')
+  }
   const displayEvidence = webglRequired ?
     await evaluate(`(${exerciseWorkerDisplay})(${JSON.stringify(displayURL)},${JSON.stringify(assetPath('examples/scene.js'))})`) : null
   if (displayEvidence) {
@@ -517,7 +587,7 @@ try {
         assert.equal(frame.gl.integerTargets, true)
         assert.equal(frame.gl.graphFrames, index + 1)
         assert.equal(frame.gl.materializations, 0)
-        assert.deepEqual(frame.gl.graph, { version: 8, nodes: index === 0 ? 1 : 2 })
+        assert.deepEqual(frame.gl.graph, { version: 10, nodes: index === 0 ? 1 : 2 })
         expectTraffic(gpu.stats.frames[index].counts, {
           scene_calls: 1, plugin_updates: Number(index === 2), upload_calls: 1, upload_bytes: bytes, draw_passes: index === 1 ? 2 : 1,
           composition_passes: Number(index === 1), texture_bytes: index <= 1 ? bytes : 0,
@@ -553,7 +623,7 @@ try {
       for (const [index, frame] of fixture.frames.entries()) {
         assert.deepEqual(frame.difference, null)
         assert.deepEqual(frame.opaqueDifference, null)
-        assert.deepEqual(frame.gl.graph, { version: 8, nodes: expectedNodes[index] })
+        assert.deepEqual(frame.gl.graph, { version: 10, nodes: expectedNodes[index] })
         assert.equal(frame.gl.graphFrames, index + 1)
         assert.equal(frame.gl.materializations, 0)
         assert.equal(frame.gl.readbacks, 0)
@@ -565,6 +635,7 @@ try {
         assert.equal(frame.gl.allocations, 1 + slots[index], 'actual textures including the renderer probe')
         expectTraffic(fixture.gpu.stats.frames[index].counts, {
           scene_calls: 1, plugin_updates: pluginUpdates[index], upload_calls: uploads, upload_bytes: uploads * bytes,
+          svg_rasters: Number(fixture === evidence.mixed), svg_unpacks: Number(fixture === evidence.mixed),
           composition_passes: passes, draw_passes: passes + 1,
           texture_bytes: (slots[index] - (slots[index - 1] ?? 0)) * bytes, texture_peak_bytes: slots[index] * bytes,
           worker_transfer_calls: 1, present_calls: 1, present_bytes: bytes
@@ -813,7 +884,7 @@ try {
           assert.equal(capture.actual.textures, textures)
           assert.equal(capture.counts.texture_peak_bytes, capture.resources.textureBytes)
           assert.equal(capture.counts.scene_calls, 1)
-          assert.equal(capture.counts.fallbacks, 0)
+          assert.equal(capture.counts.fallbacks, 0, name + ' frame ' + i + ': ' + JSON.stringify(capture.recovery))
         }
         assert.equal(hashes.size, name === 'motion' ? 6 : 1)
         cacheCases[name] = captures
@@ -1126,6 +1197,33 @@ try {
   await delay(300)
   assert.equal(await evaluate(`document.querySelector('#output').toDataURL()`), stoppedSvg)
   console.log('PASS packaged SVG worker, animated bolt, transparent hole, CSS-scaled picking, recolor and stop')
+
+  await visit('freej-live/examples/svg.html?placement=bitmap&renderer=' + (webglRequired ? 'webgl2' : 'cpu'), '#play')
+  const svgSnapshot = () => evaluate(`document.querySelector('#output').toDataURL()`)
+  const svgState = () => evaluate(`document.querySelector('#status').value`)
+  await evaluate(`document.querySelector('#play').click()`)
+  await until(() => svgState().then(value => value === 'Playing'))
+  await until(async () => await colorAt(286, 96) === '98,113,217,255')
+  const placedBefore = await svgSnapshot()
+  await until(async () => await svgSnapshot() !== placedBefore)
+  await screenshot('svg-placement-moving')
+  await clickAt(286, 96)
+  await until(async () => await colorAt(286, 96) === '242,119,107,255')
+  await screenshot('svg-placement-picked')
+  await evaluate(`document.querySelector('#pause').click()`)
+  assert.equal(await svgState(), 'Paused')
+  const placedPaused = await svgSnapshot()
+  await delay(200)
+  assert.equal(await svgSnapshot(), placedPaused)
+  await screenshot('svg-placement-paused')
+  await evaluate(`document.querySelector('#play').click()`)
+  await until(async () => await svgState() === 'Playing' && await svgSnapshot() !== placedPaused)
+  await screenshot('svg-placement-resumed')
+  await evaluate(`document.querySelector('#stop').click(); document.querySelector('#play').click()`)
+  await until(async () => await svgState() === 'Playing' && await colorAt(286, 96) === '98,113,217,255')
+  await screenshot('svg-placement-restarted')
+  await evaluate(`document.querySelector('#stop').click()`)
+  console.log('PASS packaged SVG placement: CSS-scaled inverse pick, visible recolor, pause, resume and restart')
 
   // The committed pixel references are checked at the worker boundary, before
   // the player adds a Canvas 2D compositor and browser alpha conversion.

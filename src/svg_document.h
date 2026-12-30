@@ -53,6 +53,7 @@ public:
     struct Frame {
         int width, height, stride;
         std::vector<std::uint8_t> pixels; // Straight-alpha RGBA, top row first.
+        std::uint64_t raster = 0; // Whole-document raster sequence, scoped to this document.
     };
 
     struct Stats {

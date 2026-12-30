@@ -46,9 +46,11 @@ std::vector<FrozenDraw> freeze_layers(ViewPort &viewport, std::uint64_t epoch,bo
     draw.zoom_y = layer->zoom_y;
     draw.background = layer->bgcolor;
     if (layer->blitter) draw.placement = freej_engine::FrameAccess::placement(*layer->blitter);
+    draw.raster_placement = freej_engine::FrameAccess::svg_placement(*layer);
     if (auto *blit = layer->current_blit) {
       draw.cpu_fun=blit->fun;draw.cpu_sdl_fun=blit->sdl_fun;
-      if(cpu_snapshot && (std::string(blit->name)=="SDL" || std::string(blit->name)=="ALPHA" || std::string(blit->name)=="SRCALPHA")) {
+      if(cpu_snapshot && !draw.raster_placement &&
+          (std::string(blit->name)=="SDL" || std::string(blit->name)=="ALPHA" || std::string(blit->name)=="SRCALPHA")) {
         static Blitter builtins;
         static const bool initialized=[] {setup_linear_blits(&builtins);setup_sdl_blits(&builtins);return true;}();
         (void)initialized;

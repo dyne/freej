@@ -205,6 +205,92 @@ function scene(frame, time) {
   assert.deepEqual(svgRuntime.frame(0), first)
 })
 
+test('retained SVG holds unpack once per raster and preserve previously published pixels', async () => {
+  const host = await makeRuntime({ frameStatsLimit: 303 })
+  const xml = '<svg width="8" height="8"><rect id="paint" width="8" height="8" fill="#204060"/></svg>'
+  host.load(`
+const art = new SvgAsset(${JSON.stringify(xml)});
+const paint = art.byId("paint");
+function scene(frame, time) {
+  const a = frame.svg(art);
+  if (time === 300) paint.setFill("#e06020");
+  return frame.over(a, frame.svg(art), time === 300 ? 0.5 : 1);
+}
+`, 8, 8)
+  try {
+    const first = host.frame(0)
+    for (let i = 1; i < 300; i++) assert.deepEqual(host.frame(i), first)
+    assert.deepEqual(sample(host.frame(300), 8, 0, 0), [128, 80, 64, 255])
+    assert.deepEqual(sample(host.frame(301), 8, 0, 0), [224, 96, 32, 255])
+    assert.deepEqual(sample(first, 8, 0, 0), [32, 64, 96, 255])
+    const { totals, frames } = host.frameStats()
+    assert.equal(totals.svg_rasters, 2)
+    assert.equal(totals.svg_unpacks, 2)
+    assert.deepEqual(frames.slice(298).map(({ counts }) => [counts.svg_rasters, counts.svg_unpacks]),
+      [[0, 0], [0, 0], [1, 1], [0, 0]])
+  } finally { host.close() }
+})
+
+test('SVG post-raster placement and hit testing use the same nearest source texel', async () => {
+  const host = await makeRuntime({ frameStatsLimit: 16 })
+  const setup = `
+const art = new SvgAsset('<svg width="8" height="8"><rect id="a" width="4" height="8" fill="#204060"/><rect id="b" x="4" width="4" height="8" fill="#e06020"/></svg>');
+const [offset] = new Float64Array([1]);
+const options = { x: offset, y: -1, width: 5, height: 6, rotate: 90, flipX: true, opacity: 128,
+  crop: [2, 0, 5, 5] };
+function scene(frame, time) {
+  const p = time === 1 ? {...options, width: 0} : options;
+  if (time === 2) {
+    if (art.hitTestPlaced(1, 0, options) !== null || art.hitTestPlaced(2, 0, options)?.id !== "b" ||
+        art.hitTestPlaced(4, 2, options)?.id !== "a" || art.hitTestPlaced(5, 2, options) !== null ||
+        art.hitTestPlaced(2, 0, {...options, width: 0}) !== null)
+      throw Error("incorrect inverse SVG pick");
+  }
+  if (time === 3) return frame.svg(art, {...options, rotate: 17});
+  return frame.svg(art, p);
+}`
+  host.load(setup, 8, 8)
+  try {
+    const placed = host.frame(0)
+    for (let y = 0; y < 8; ++y) for (let x = 0; x < 8; ++x) {
+      const expected = x >= 2 && x < 5 && y < 5
+        ? y < 2 ? [224, 96, 32, 128] : [32, 64, 96, 128]
+        : [0, 0, 0, 0]
+      assert.deepEqual(sample(placed, 8, x, y), expected, `placed pixel ${x},${y}`)
+    }
+    assert.deepEqual(host.frame(1), new Uint8ClampedArray(8 * 8 * 4))
+    assert.deepEqual(host.frame(2), placed)
+    assert.throws(() => host.frame(3), /SVG raster placement/)
+    assert.equal(host.frameStats().totals.svg_rasters, 1)
+    assert.equal(host.frameStats().totals.svg_unpacks, 1)
+  } finally { host.close() }
+})
+
+test('SVG placed picks keep fractional viewport and crop edges at double precision', async () => {
+  const host = await makeRuntime()
+  host.load(`
+const art = new SvgAsset('<svg width="8" height="8"><rect id="a" width="4" height="8" fill="#204060"/><rect id="b" x="4" width="4" height="8" fill="#e06020"/></svg>');
+const cases = [[3.99999999, 2, "a"], [4, 2, "b"], [7.99999999, 7.99999999, "b"],
+  [8, 2, null], [-1e-50, 2, null], [3.99999999, 6.99999999, "a", true],
+  [4, 2, null, true], [2, 7, null, true]];
+function scene(frame, time) {
+  const [x, y, expected, clipped] = cases[time];
+  const placement = clipped ? {crop:[0, 0, 4, 7]} : {};
+  const hit = art.hitTestPlaced(x, y, placement)?.id ?? null;
+  if (hit !== expected) throw Error("pick at " + x + "," + y + ": expected " + expected + ", got " + hit);
+  return frame.svg(art, placement);
+}`, 8, 8)
+  try {
+    const first = host.frame(0)
+    assert.deepEqual(sample(first, 8, 3, 2), [32, 64, 96, 255])
+    assert.deepEqual(sample(first, 8, 4, 2), [224, 96, 32, 255])
+    for (let i = 1; i < 8; ++i) {
+      const pixels = host.frame(i)
+      if (i >= 5) assert.deepEqual(sample(pixels, 8, 4, 2), [0, 0, 0, 0])
+    }
+  } finally { host.close() }
+})
+
 test('WASI SVG bytes, edits, resource and frame handle limits, and teardown', async () => {
   const svgRuntime = await makeRuntime()
   const bytes = [...new TextEncoder().encode('<svg width="8" height="8"><path id="é" d="M0 0H8V8H0Z"/></svg>')]

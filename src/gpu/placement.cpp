@@ -93,6 +93,17 @@ Placement plan_placement(const FrozenDraw &draw,int width,int height) {
   int sw=draw.geometry.w,sh=draw.geometry.h;
   if (!sw || !sh) return p;
   if (sw>8192 || sh>8192) return reject("source-extent");
+  if (draw.raster_placement) {
+    const auto &raster = *draw.raster_placement;
+    if (!raster.valid()) return reject("svg-raster-placement");
+    const auto box = raster.visible(width, height);
+    if (box.left >= box.right || box.top >= box.bottom) return p;
+    p.destination = {raster.x, raster.y, raster.width, raster.height};
+    p.scissor = {box.left, box.top, box.right - box.left, box.bottom - box.top};
+    p.sampling = {raster.x, raster.y, 3, raster.flags(), raster.width, raster.height, 0, 0,
+                  0, 0, sw, sh, 9, 0, raster.opacity, 0, 0, 0, 0, 0};
+    return p;
+  }
   int operation=0,alpha=255;
   if(draw.blit_type==Blit::LINEAR) {
     const auto *mode=linear_mode(draw.blit_name);

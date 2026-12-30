@@ -13,6 +13,27 @@ layout(std140, set = 3, binding = 0) uniform Placement {
 void main() {
     ivec2 at = ivec2(gl_FragCoord.xy) - placement.origin_mode_flip.xy;
     ivec2 source = at;
+    if (placement.origin_mode_flip.z == 3) {
+        ivec2 size = placement.base_size.zw;
+        int flags = placement.origin_mode_flip.w;
+        int turns = flags & 3;
+        ivec2 oriented = (turns & 1) != 0 ? size.yx : size;
+        ivec2 texel = (2 * at + 1) * oriented / (2 * placement.inverse.xy);
+        source = turns == 1 ? ivec2(texel.y, size.y - 1 - texel.x) :
+                 turns == 2 ? size - 1 - texel :
+                 turns == 3 ? ivec2(size.x - 1 - texel.y, texel.x) : texel;
+        if ((flags & 4) != 0) source.x = size.x - 1 - source.x;
+        if ((flags & 8) != 0) source.y = size.y - 1 - source.y;
+        ivec4 over = ivec4(round(texelFetch(image, source, 0) * 255.0));
+        ivec4 under = ivec4(round(texelFetch(previous, ivec2(gl_FragCoord.xy), 0) * 255.0));
+        int a = (over.a * placement.blend.z + 127) / 255;
+        int b = under.a * (255 - a);
+        int alpha = a * 255 + b;
+        if (a == 0) pixel = vec4(under) / 255.0;
+        else pixel = vec4(ivec4((over.rgb * a * 255 + under.rgb * b + alpha / 2) / alpha,
+                              (alpha + 127) / 255)) / 255.0;
+        return;
+    }
     if (placement.origin_mode_flip.z != 0) {
         source = (ivec2(placement.inverse.x * at.x + placement.inverse.y * at.y,
                        placement.inverse.z * at.x + placement.inverse.w * at.y)

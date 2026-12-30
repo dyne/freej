@@ -13,6 +13,7 @@
 #include <osc_ctrl.h>
 #include <jsparser_data.h>
 #include <soft_screen.h>
+#include <sdl_screen.h>
 #include <video_encoder.h>
 #include <video_layer.h>
 #ifdef WITH_TEXTLAYER
@@ -626,6 +627,44 @@ void svg_js_animation() {
         context.cafudda(0);
     }
     evaluate(context, "verifyReplay()", "compare fixed-time SVG script replay");
+    auto placementScreen = std::make_unique<SdlScreen>(true);
+    require(placementScreen->init(128, 128, 32) && context.add_screen(placementScreen.get()),
+            "attach SDL CPU viewport for SVG placement");
+    placementScreen.release();
+    evaluate(context, R"JS(
+        var placed = new SVGLayer(120, 120);
+        check(placed.open("renderer-contract.svg") && add_layer(placed), "attach SVG for explicit placement");
+        var placedBolt = placed.byId("bolt");
+        var placedWasher = placed.byId("washer");
+        var svgBefore = JSON.stringify([placedBolt.authoredMatrix(), placedBolt.localMatrix(), placedWasher.bounds("global")]);
+        var heldElement = placedWasher.renderElement(24, 12, "stretch").pixels.toString();
+        placed.placeRaster({x:3, y:7, crop:[20, 0, 100, 100]});
+        check(placed.hitTestPlaced(20, 51) === placedWasher && placed.hitTestPlaced(19.99, 51) === null,
+              "inverse raster pick checks a transparent hole within bounds and the crop edge");
+        check(placed.hitTestPixels(17, 44) === placedWasher &&
+              JSON.stringify([placedBolt.authoredMatrix(), placedBolt.localMatrix(), placedWasher.bounds("global")]) === svgBefore &&
+              placedWasher.renderElement(24, 12, "stretch").pixels.toString() === heldElement,
+              "placement leaves authored geometry and element snapshots intact");
+        throws(() => placed.placeRaster({rotate:17}), /SVG raster placement/);
+        check(placed.hitTestPlaced(20, 51) === placedWasher, "rejected placement leaves the valid placement active");
+        placed.placeRaster({width:0});
+        check(placed.hitTestPlaced(20, 51) === null, "singular destination never picks");
+        placed.placeRaster(null);
+        check(placed.hitTestPlaced(20, 51) === null && placed.hitTestPixels(17, 44) === placedWasher,
+              "clearing placement restores the legacy route and raster-space pick");
+        var edges = new SVGLayer(8, 8);
+        check(edges.loadSVG('<svg width="8" height="8"><rect id="a" width="4" height="8"/><rect id="b" x="4" width="4" height="8"/></svg>') &&
+              add_layer(edges), "attach SVG edge fixture");
+        edges.placeRaster({});
+        check(edges.hitTestPlaced(3.99999999, 2)?.id === "a" && edges.hitTestPlaced(4, 2)?.id === "b" &&
+              edges.hitTestPlaced(7.99999999, 7.99999999)?.id === "b" &&
+              edges.hitTestPlaced(8, 2) === null && edges.hitTestPlaced(-1e-50, 2) === null,
+              "fractional coordinates select the displayed texel before rounding at viewport edges");
+        edges.placeRaster({crop:[0, 0, 4, 7]});
+        check(edges.hitTestPlaced(3.99999999, 6.99999999)?.id === "a" &&
+              edges.hitTestPlaced(4, 2) === null && edges.hitTestPlaced(2, 7) === null,
+              "crop uses exact exclusive right and bottom edges");
+    )JS", "native post-raster SVG picking leaves authored coordinates intact");
     std::puts("PASS svg-js-animation: frames=6 clock=0,1,2,2,1,0 edits, picking, matrices and pixels verified");
 }
 #endif

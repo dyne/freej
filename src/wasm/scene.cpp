@@ -4,7 +4,7 @@
 #include "engine/portable_operations.h"
 #include "rgba_pixels.h"
 #include "scene_svg.h"
-#include "svg_pixels.h"
+#include "svg_raster_js.h"
 #include "vector_painter.js.h"
 
 #include <algorithm>
@@ -39,8 +39,8 @@ namespace {
 constexpr uint32_t max_nodes = 16;
 constexpr uint32_t max_source_bytes = 2 * 1024 * 1024;
 // Private little-endian bridge. See website/live/frame-graph.mjs for the reader.
-constexpr uint32_t graph_version = 8, graph_color = 8, graph_transition = 9, graph_checker = 10, graph_solid = 11,
-                   graph_gaussian = 12, graph_convolution = 13, graph_glow = 14;
+constexpr uint32_t graph_version = 10, graph_color = 8, graph_transition = 9, graph_checker = 10, graph_solid = 11,
+                   graph_gaussian = 12, graph_convolution = 13, graph_glow = 14, graph_svg_place = 15;
 constexpr uint32_t graph_header_words = 5, graph_node_words = 9;
 const JSClass global_class = {"FreeJScene", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps};
 
@@ -56,6 +56,8 @@ struct Transition {
 
 struct Layer {
   std::vector<uint32_t> pixels;
+  std::shared_ptr<const freej::SceneSvgAssets::Raster> svg;
+  std::optional<freej_svg::Placement> svgPlacement;
   uint32_t background = 0, foreground = 0;
   double opacity = 1;
   freej_ops::LinearBlend blend = freej_ops::LinearBlend::none;
@@ -69,11 +71,12 @@ struct Layer {
   bool materialized = false;
 
   bool spatial() const { return radius || convolution || glow; }
+  const std::vector<uint32_t> &words() const { return svg ? svg->words : pixels; }
 
   uint32_t dependencies() const {
     if (materialized || generator) return 0;
     auto inputs = 1u << (foreground - 1);
-    if (!color && !spatial()) inputs |= 1u << (background - 1);
+    if (!color && !spatial() && !svgPlacement) inputs |= 1u << (background - 1);
     if (transition && transition->matte) inputs |= 1u << (transition->matte - 1);
     return inputs;
   }
@@ -173,11 +176,23 @@ struct Scene {
     return id > 0 && uint32_t(id) <= nodes ? uint32_t(id) : 0;
   }
 
+  uint32_t placed_svg_pixel(const Layer &layer, uint32_t x, uint32_t y) const {
+    const auto &place = *layer.svgPlacement;
+    const auto box = place.visible(width, height);
+    if (int(x) < box.left || int(x) >= box.right || int(y) < box.top || int(y) >= box.bottom) return 0;
+    const auto src = place.source(x, y, width, height);
+    return place.modulate(layers[layer.foreground - 1].words()[src.y * width + src.x]);
+  }
+
   const std::vector<uint32_t> &materialize(uint32_t id) {
     auto &layer = layers[id - 1];
     if (!layer.materialized) {
       layer.pixels.resize(size);
-      if (layer.generator) {
+      if (layer.svgPlacement) {
+        for (uint32_t y = 0; y < height; ++y)
+          for (uint32_t x = 0; x < width; ++x)
+            layer.pixels[y * width + x] = placed_svg_pixel(layer, x, y);
+      } else if (layer.generator) {
         for (uint32_t y = 0; y < height; ++y)
           for (uint32_t x = 0; x < width; ++x)
             layer.pixels[y * width + x] = layer.generator->pixel(x, y);
@@ -229,7 +244,7 @@ struct Scene {
       }
       layer.materialized = true;
     }
-    return layer.pixels;
+    return layer.words();
   }
 
   // Replay the reachable pure nodes one pixel at a time into the output
@@ -251,7 +266,7 @@ struct Scene {
       if (!(reachable & (1u << index))) continue;
       order[count++] = index;
       const auto &layer = layers[index];
-      if (!layer.materialized && !layer.generator && !layer.color && !layer.transition &&
+      if (!layer.materialized && !layer.generator && !layer.color && !layer.transition && !layer.svgPlacement &&
           layer.blend == freej_ops::LinearBlend::none)
         for (uint32_t a = 0; a < 256; ++a)
           alpha[index][a] = freej_ops::opacity_alpha(a << 24, layer.opacity);
@@ -265,11 +280,15 @@ struct Scene {
           const auto index = order[step];
           const auto &layer = layers[index];
           if (layer.materialized) {
-            value[index] = layer.pixels[pixel];
+            value[index] = layer.words()[pixel];
             continue;
           }
           if (layer.generator) {
             value[index] = layer.generator->pixel(x, y);
+            continue;
+          }
+          if (layer.svgPlacement) {
+            value[index] = placed_svg_pixel(layer, x, y);
             continue;
           }
           const auto foreground = value[layer.foreground - 1];
@@ -302,7 +321,7 @@ struct Scene {
       const auto &layer = layers[rendered - 1];
       if (layer.materialized) {
         for (uint32_t i = 0; i < size; ++i)
-          freej_pixels::pack_rgba(rgba.data() + i * 4, layer.pixels[i]);
+          freej_pixels::pack_rgba(rgba.data() + i * 4, layer.words()[i]);
       } else {
         pack_recorded();
       }
@@ -311,7 +330,7 @@ struct Scene {
     return rgba.data();
   }
 
-  std::vector<uint32_t> *output() {
+  Layer *source_layer() {
     if (nodes == max_nodes) return nullptr;
     auto &layer = layers[nodes++];
     layer.background = layer.foreground = 0;
@@ -322,8 +341,14 @@ struct Scene {
     layer.glow.reset();
     layer.radius = 0;
     layer.materialized = true;
-    layer.pixels.resize(size);
-    return &layer.pixels;
+    return &layer;
+  }
+
+  std::vector<uint32_t> *output() {
+    auto *layer = source_layer();
+    if (!layer) return nullptr;
+    layer->pixels.resize(size);
+    return &layer->pixels;
   }
 
   bool compose(uint32_t background, uint32_t foreground, double opacity,
@@ -416,7 +441,7 @@ struct Scene {
       for (uint32_t id = source; id > 0; --id) {
         if (!(reachable & (1u << (id - 1)))) continue;
         auto &input = layers[id - 1];
-        input.pixels.reserve(size);
+        if (!input.svg) input.pixels.reserve(size);
         reachable |= input.dependencies();
       }
     }
@@ -433,7 +458,18 @@ struct Scene {
       const auto &layer = layers[i];
       auto *record = descriptor.data() + graph_header_words + i * graph_node_words;
       std::fill_n(record, graph_node_words, 0u);
-      if (layer.generator) {
+      if (!layer.materialized && layer.svgPlacement) {
+        const auto &p = *layer.svgPlacement;
+        record[0] = graph_svg_place;
+        record[1] = layer.foreground;
+        record[2] = uint32_t(p.x);
+        record[3] = uint32_t(p.y);
+        record[4] = p.width;
+        record[5] = p.height;
+        record[6] = p.opacity | (p.flags() << 8);
+        record[7] = p.crop.left | (p.crop.top << 16);
+        record[8] = p.crop.right | (p.crop.bottom << 16);
+      } else if (layer.generator) {
         record[0] = layer.generator->operation == freej_ops::Operation::solid ? graph_solid : graph_checker;
         record[1] = layer.generator->value;
         record[2] = layer.generator->phase;
@@ -491,8 +527,14 @@ struct Scene {
       } else {
         // A CPU output owns its revision until the next evaluation. A pure
         // node materialized for a filter is also available as a CPU source.
-        record[1] = uint32_t(reinterpret_cast<uintptr_t>(layer.pixels.data()));
+        record[1] = uint32_t(reinterpret_cast<uintptr_t>(layer.words().data()));
         record[2] = size * sizeof(uint32_t);
+        if (layer.svg) {
+          record[3] = uint32_t(layer.svg->asset);
+          record[4] = uint32_t(layer.svg->asset >> 32);
+          record[5] = uint32_t(layer.svg->revision);
+          record[6] = uint32_t(layer.svg->revision >> 32);
+        }
       }
     }
     return descriptor.data();
@@ -537,17 +579,36 @@ bool svg_access(JSContext *cx, unsigned argc, JS::Value *vp) {
 
 bool svg_node(JSContext *cx, unsigned argc, JS::Value *vp) {
   const auto args = JS::CallArgsFromVp(argc, vp);
-  if (!scene->active || argc != 1) return scene->fail("SVG rendering needs a frame and an asset");
-  auto *out = scene->output();
+  if (!scene->active || (argc != 1 && argc != 2)) return scene->fail("SVG rendering needs a frame and an asset");
+  freej_svg::Placement place{0, 0, int(scene->width), int(scene->height)};
+  const bool placed = argc == 2 && !args[1].isUndefined();
+  if (placed && !freej_svg::read_placement(cx, args[1], place))
+    return scene->fail("invalid SVG raster placement");
+  if (placed && scene->nodes >= max_nodes - 1)
+    return scene->fail("too many layers and effects in a frame");
+  auto *out = scene->source_layer();
   if (!out) return scene->fail("too many layers and effects in a frame");
-  const auto image = scene->svg.render(args[0]);
-  if (!image) return scene->fail("could not render SVG asset");
-  for (uint32_t y = 0; y < scene->height; ++y) {
-    const auto *row = image->pixels.data() + y * image->stride;
-    for (uint32_t x = 0; x < scene->width; ++x)
-      (*out)[y * scene->width + x] = freej_pixels::unpack_rgba(row + x * 4);
+  out->svg = scene->svg.render(args[0]);
+  if (!out->svg) return scene->fail("could not render SVG asset");
+  // Keep the existing per-call admission limit. Exactly shared rasters use
+  // the first source ID so the compositor's lifetime analysis sees one input.
+  uint32_t source = scene->nodes;
+  for (uint32_t id = 1; id < scene->nodes; ++id) {
+    if (scene->layers[id - 1].svg == out->svg) {
+      source = id;
+      break;
+    }
   }
-  args.rval().setInt32(scene->nodes);
+  if (placed) {
+    auto *node = scene->source_layer();
+    node->foreground = source;
+    node->svgPlacement = place;
+    node->materialized = false;
+    // Reserve fallback storage while recording, before dispatch can fail.
+    node->pixels.reserve(scene->size);
+    source = scene->nodes;
+  }
+  args.rval().setInt32(source);
   return true;
 }
 
@@ -705,6 +766,10 @@ bool effect_node(JSContext *cx, unsigned argc, JS::Value *vp) {
       auto &temp = scene->filter_inputs[i];
       temp.resize(scene->size);
       std::transform(input.begin(), input.end(), temp.begin(), freej_pixels::swap_red_blue);
+      inputs[i] = temp.data();
+    } else if (scene->layers[id - 1].svg) {
+      auto &temp = scene->filter_inputs[i];
+      temp = input;
       inputs[i] = temp.data();
     } else {
       inputs[i] = input.data();
@@ -1053,6 +1118,11 @@ static bool evaluate_frame(double time, bool with_input, bool recording) {
   scene->rendered = 0;
   scene->packed = false;
   scene->plugin_updates = 0;
+  scene->svg.begin_frame();
+  for (auto &layer : scene->layers) {
+    layer.svg.reset();
+    layer.svgPlacement.reset();
+  }
   auto *cx = scene->cx;
   JSAutoRealm realm(cx, scene->global);
   JS::RootedValue render(cx), result(cx);
@@ -1110,6 +1180,14 @@ extern "C" const uint32_t *freej_frame_graph(double time, int with_input) {
 
 extern "C" uint32_t freej_plugin_updates() {
   return scene ? scene->plugin_updates : 0;
+}
+
+extern "C" uint32_t freej_svg_rasters() {
+  return scene ? scene->svg.rasters : 0;
+}
+
+extern "C" uint32_t freej_svg_unpacks() {
+  return scene ? scene->svg.unpacks : 0;
 }
 
 extern "C" const char *freej_error() {

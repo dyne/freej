@@ -1,3 +1,4 @@
+#include "engine/frame_diagnostics.h"
 #include "frame_storage.h"
 #include "lunasvg_layer.h"
 
@@ -22,6 +23,7 @@ namespace {
 using freej::SvgDocument;
 using freej_engine::FrameAccess;
 using freej_engine::FrameLease;
+namespace observation = freej_engine::observation;
 using namespace std::chrono_literals;
 
 constexpr int width = 32, height = 24;
@@ -82,11 +84,15 @@ bool matches(const FrameLease &lease, const Pixels &pixels) {
            std::ranges::equal(lease->pixels, pixels);
 }
 
-FrameLease observe(Layer &layer, const Pixels &pixels, std::uint64_t after = 0) {
+enum class Publication { any, retained };
+
+FrameLease observe(Layer &layer, const Pixels &pixels, std::uint64_t after = 0,
+                   Publication publication = Publication::any) {
     FrameLease lease;
     const bool ready = await([&] {
         lease = FrameAccess::layer(layer);
-        return lease && lease->generation > after && matches(lease, pixels);
+        return lease && lease->generation > after && matches(lease, pixels) &&
+               (publication == Publication::any || lease->retained_svg);
     });
     if (!ready && lease && lease->pixels.size() == pixels.size()) {
         const auto mismatch = std::mismatch(pixels.begin(), pixels.end(), lease->pixels.begin());
@@ -272,6 +278,8 @@ void replay() {
     FeedGate gate;
     SwapFilter swap(original), hold(moved, &gate);
 
+    observation::Ledger ledger(512, 1);
+    struct ResetObservation { ~ResetObservation() { observation::active = nullptr; } } reset;
     Context context;
     SdlScreen screen;
     require(context.init() && screen.init(screen_width, screen_height, 32),
@@ -284,13 +292,21 @@ void replay() {
         return frame && frame->pixels.front() == background;
     }), "underlay did not publish");
 
+    // The underlay has already rasterized and now only samples its cache.
+    observation::active = &ledger;
     std::unique_ptr<Layer> layer(Factory<Layer>::new_instance("SVGLayer"));
     auto *svg = dynamic_cast<LunaSvgLayer *>(layer.get());
     require(svg && svg->init(width, height) && svg->load_svg(art) &&
             screen.add_layer(svg) && svg->set_blit("SRCALPHA") && svg->start() == 0,
             "start retained factory layer with source alpha");
 
-    const auto first = observe(*svg, original);
+    const auto first = observe(*svg, original, 0, Publication::retained);
+    const auto initial_spans = ledger.spans();
+    const auto cold_raster = std::ranges::find_if(initial_spans, [](const auto &span) {
+        return span.stage == observation::Stage::raster && span.ended &&
+               span.counts[unsigned(observation::Counter::calls)].value == 1;
+    });
+    require(cold_raster != initial_spans.end(), "SVG worker did not report its initial raster");
     const auto washer = svg->by_id("washer");
     const SvgDocument::Target isolated{12, 12, SvgDocument::Fit::Contain};
     const auto element = svg->render_element(washer, isolated);
@@ -307,8 +323,21 @@ void replay() {
     require(swap.intact && matches(first, original),
             "filter writes contaminated repeated feed input or an older published frame");
     remove_filter(*svg, swap_instance);
-    const auto restored = observe(*svg, original, repeated->generation);
-    observe(*svg, original, restored->generation);
+    const auto restored = observe(*svg, original, repeated->generation, Publication::retained);
+    const auto after_restore = ledger.spans().back().id;
+    require(await([&] {
+        // The next sample on this lane can begin only after the previous sample published.
+        return std::ranges::count_if(ledger.spans(), [&](const auto &span) {
+            return span.id > after_restore && span.lane == cold_raster->lane &&
+                   span.stage == observation::Stage::raster;
+        }) >= 2;
+    }), "SVG worker did not complete an unchanged sample after filter removal");
+    const auto held = FrameAccess::layer(*svg);
+    require(held == restored && matches(held, original),
+            "unchanged SVG worker sample replaced the restored publication");
+    require(matches(with_filter, filtered) && matches(repeated, filtered),
+            "filter removal changed earlier filtered snapshots");
+    std::puts("SVG replay verified restored publication across a completed unchanged worker sample");
     expect_screen(screen, original, 0, 0);
 
     svg->set_position(3, 4);
@@ -318,10 +347,11 @@ void replay() {
     }), "whole-layer placement did not apply");
     expect_screen(screen, original, 3, 4);
     require(svg->set_matrix(washer, {1, 0, 0, 1, 5, 0}), "edit washer independently of layer placement");
-    const auto moved_frame = observe(*svg, moved, restored->generation);
+    const auto moved_frame = observe(*svg, moved, restored->generation, Publication::retained);
     expect_screen(screen, moved, 3, 4);
     const auto moved_element = svg->render_element(washer, isolated);
-    require(moved_element && moved_element->pixels == element->pixels && matches(first, original),
+    require(moved_element && moved_element->pixels == element->pixels && matches(first, original) &&
+            matches(restored, original),
             "element edit or layer placement changed an independent snapshot");
 
     require(!svg->load_svg("<invalid") && svg->by_id("washer") == washer,

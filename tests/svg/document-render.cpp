@@ -77,6 +77,40 @@ bool matches(const std::optional<SvgDocument::Bounds>& bounds, float x, float y,
     return bounds && bounds->x == x && bounds->y == y && bounds->width == w && bounds->height == h;
 }
 
+void checkRetainedTargets(const std::string& xml)
+{
+    SvgDocument document;
+    require(document.load(xml), "Load retained artwork");
+    const auto washer = document.byId("washer");
+    constexpr auto small = SvgDocument::Target{120, 120, Fit::Contain};
+    const auto wide = document.render(viewport);
+    const auto contained = document.render(small);
+    for (unsigned i = 0; i < 300; ++i)
+        require(document.render(viewport) == wide && document.render(small) == contained,
+                "Two live targets must retain their raster through every hold");
+    require(document.stats().frameRasters == 2, "Two target rasters for 300 holds");
+    require(document.setFill(washer, "red"), "Recolor retained artwork");
+    const auto editedWide = document.render(viewport);
+    const auto editedSmall = document.render(small);
+    require(editedWide != wide && editedSmall != contained &&
+            document.stats().frameRasters == 4, "Edit invalidates both targets exactly once");
+    expectPixel(editedWide, 24, 18, {255, 0, 0, 255});
+    expectPixel(editedSmall, 12, 39, {255, 0, 0, 255});
+    expectPixel(wide, 24, 18, washerPaint);
+    expectPixel(contained, 12, 39, washerPaint);
+
+    constexpr auto other = SvgDocument::Target{120, 120, Fit::Stretch};
+    const std::weak_ptr<const SvgDocument::Frame> evicted = editedWide;
+    require(document.render(other) != editedSmall, "Fit is part of target identity");
+    require(document.render(small) == editedSmall && document.render(other) != editedSmall,
+            "The two most recently used targets remain cached");
+    const std::weak_ptr<const SvgDocument::Frame> released = document.render({8, 8, Fit::Contain});
+    document.render(small);
+    document.render(other);
+    require(released.expired() && !evicted.expired(),
+            "Target eviction releases unheld rasters while preserving held snapshots");
+}
+
 void checkInspection(const std::string& xml)
 {
     SvgDocument document;
@@ -277,6 +311,7 @@ int main(int argc, char** argv)
                 "Register the fixture font explicitly");
         const std::filesystem::path fixtures(argv[1]);
         const auto artwork = read(fixtures / "renderer-contract.svg");
+        checkRetainedTargets(artwork);
         checkInspection(artwork);
         checkEdits(artwork);
         checkAnimation(artwork, read(fixtures / "malformed.svg"));

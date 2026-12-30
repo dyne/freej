@@ -77,6 +77,13 @@ are needed by an installed executable.
 | fusion.frag | RGBA output at 0 | set 2 binding 0 source sampler2D; set 3 binding 0 Fusion | 1 sampler, 1 uniform buffer |
 | editor.frag | RGBA output at 0 | set 2 bindings 0 source, 1 previous and 2 coordinate-map sampler2D; set 3 binding 0 Editor | 3 samplers, 1 uniform buffer |
 
+SVG raster placement uses the existing 80-byte Placement block. Mode 3 reads
+destination width and height from the first two inverse fields, and source
+extent from the last two base fields. Its flags encode clockwise quarter turns
+in bits 0–1 and source-axis flips in bits 2–3. The host sets scissor bounds
+before drawing. The fragment samples at exact integer pixel centers and
+performs straight-alpha source-over using the previous target as an input.
+
 Editor reuses placement.vert and a 32-byte std140 block: uvec4 numerator-low,
 numerator-high, denominator-low, denominator-high; then uvec4 exchange-axes,
 normalize-hidden-RGB and two reserved zeros. Only the final published-view pass

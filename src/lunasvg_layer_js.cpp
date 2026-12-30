@@ -4,6 +4,10 @@
 #include "windows/show_host.h"
 #else
 #include "lunasvg_layer.h"
+#include "svg_raster_js.h"
+#include "engine/plane_access.h"
+#include <blitter.h>
+#include <sdl_screen.h>
 #include <factory.h>
 #include <jsparser.h>
 #endif
@@ -693,6 +697,53 @@ JS(svg_stylesheet) {
     return true;
 }
 
+#ifndef FREEJ_WINDOWS_SHOW_HOST
+JS(svg_place_raster) {
+    auto *lay = native_svg(cx, obj);
+    if (!lay) JS_ERROR("expected a live SVG layer");
+    JS_CHECK_ARGC(1);
+    std::optional<freej_svg::Placement> placement;
+    if (!argv[0].isNull()) {
+        {
+            std::lock_guard<Layer> lock(*lay);
+            placement = freej_svg::Placement{0, 0, lay->geo.w, lay->geo.h};
+        }
+        if (!freej_svg::read_placement(cx, argv[0], *placement))
+            JS_ERROR("invalid SVG raster placement");
+    }
+    std::lock_guard<Layer> lock(*lay);
+    if (!lay->blitter || !dynamic_cast<SdlScreen *>(lay->screen))
+        JS_ERROR("attach the SVG layer to an SDL viewport before raster placement");
+    freej_engine::FrameAccess::set_svg_placement(*lay, placement);
+    lay->need_crop = true;
+    lay->hidden = false;
+    rval.setUndefined();
+    return true;
+}
+
+JS(svg_pick_placed) {
+    auto *lay = native_svg(cx, obj);
+    if (!lay) JS_ERROR("expected a live SVG layer");
+    JS_CHECK_ARGC(2);
+    double x, y;
+    if (!freej_svg::read_pick_coordinate(argv[0], x) || !freej_svg::read_pick_coordinate(argv[1], y))
+        JS_ERROR("expected two finite SVG pick coordinates");
+    SelectedPart hit;
+    {
+        std::lock_guard<Layer> lock(*lay);
+        const auto &placement = freej_engine::FrameAccess::svg_placement(*lay);
+        if (lay->screen && placement) {
+            const auto target = layer_target(*lay);
+            if (const auto texel = placement->pick(x, y, target.width, target.height, lay->screen->geo.w, lay->screen->geo.h))
+                lay->with_svg_document([&](Document &document) {
+                    hit = selected_part(document, document.hitTestPixels(texel->x + 0.5f, texel->y + 0.5f, target));
+                });
+        }
+    }
+    return wrap_part(cx, obj, hit, rval);
+}
+#endif
+
 enum class Pick { Viewport, Pixels, Convert };
 
 template<Pick operation>
@@ -808,6 +859,10 @@ JSFunctionSpec layer_methods[] = {
     JS_FN("hitTest", (js_method<svg_layer_method<svg_pick<Pick::Viewport>>, &svg_layer_class>), 2, 0),
     JS_FN("hitTestPixels", (js_method<svg_layer_method<svg_pick<Pick::Pixels>>, &svg_layer_class>), 2, 0),
     JS_FN("viewportPoint", (js_method<svg_layer_method<svg_pick<Pick::Convert>>, &svg_layer_class>), 2, 0),
+#ifndef FREEJ_WINDOWS_SHOW_HOST
+    JS_FN("placeRaster", (js_method<svg_layer_method<svg_place_raster>, &svg_layer_class>), 1, 0),
+    JS_FN("hitTestPlaced", (js_method<svg_layer_method<svg_pick_placed>, &svg_layer_class>), 2, 0),
+#endif
     JS_FS_END
 };
 

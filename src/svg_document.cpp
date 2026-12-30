@@ -330,7 +330,7 @@ std::optional<lunasvg::Matrix> fit(Bounds source, Target target)
     return lunasvg::Matrix(sx, 0, 0, sy, x, y);
 }
 
-std::shared_ptr<const Frame> snapshot(lunasvg::Bitmap& bitmap)
+std::shared_ptr<Frame> snapshot(lunasvg::Bitmap& bitmap)
 {
     bitmap.convertToRGBA();
     const auto stride = bitmap.width() * 4;
@@ -386,13 +386,18 @@ struct SvgDocument::State {
     std::unordered_map<std::string, Handle> ids;
     std::vector<std::string> duplicates;
     bool layoutDirty = true;
-    std::optional<Target> cachedTarget;
-    std::shared_ptr<const Frame> cachedFrame;
+    struct CachedRaster {
+        Target target{};
+        std::shared_ptr<const Frame> frame;
+    };
+    // Keep two common targets without doubling the cache for very large CPU renders.
+    static constexpr std::size_t cacheBytes = 16 * 1024 * 1024;
+    CachedRaster recent, previous;
 
     void changed()
     {
         layoutDirty = true;
-        cachedFrame.reset();
+        recent = previous = {};
     }
 
     void observeLayout(Stats& stats)
@@ -810,8 +815,12 @@ std::shared_ptr<const Frame> SvgDocument::render(Target target) const
 {
     if (!state_ || !validTarget(target))
         return {};
-    if (state_->cachedFrame && state_->cachedTarget == target)
-        return state_->cachedFrame;
+    if (state_->recent.frame && state_->recent.target == target)
+        return state_->recent.frame;
+    if (state_->previous.frame && state_->previous.target == target) {
+        std::swap(state_->previous, state_->recent);
+        return state_->recent.frame;
+    }
     state_->observeLayout(stats_);
     const auto viewport = state_->viewport();
     auto bitmap = lunasvg::Bitmap(target.width, target.height);
@@ -822,10 +831,14 @@ std::shared_ptr<const Frame> SvgDocument::render(Target target) const
         if (target.fit == Fit::Contain)
             clearLetterbox(bitmap, *mapping, viewport, target);
     }
-    state_->cachedFrame = snapshot(bitmap);
-    state_->cachedTarget = target;
-    ++stats_.frameRasters;
-    return state_->cachedFrame;
+    auto frame = snapshot(bitmap);
+    frame->raster = ++stats_.frameRasters;
+    auto& recent = state_->recent;
+    state_->previous = recent.frame && frame->pixels.size() <= State::cacheBytes &&
+        recent.frame->pixels.size() <= State::cacheBytes - frame->pixels.size()
+        ? std::move(recent) : State::CachedRaster{};
+    recent = {target, frame};
+    return frame;
 }
 
 std::shared_ptr<const Frame> SvgDocument::renderElement(Handle handle, Target target) const

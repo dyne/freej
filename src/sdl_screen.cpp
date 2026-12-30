@@ -38,6 +38,7 @@
 #include "sdl_pixels.h"
 #include "sdl_video_thread.h"
 #include "engine/frame_storage.h"
+#include "engine/plane_access.h"
 #include "engine/live_viewport.h"
 #ifdef FREEJ_SHOW_TESTING
 #include "gpu/cpu_replay.h"
@@ -130,6 +131,21 @@ void SdlScreen::blit(Layer *layer) {
 #ifdef FREEJ_SHOW_TESTING
   freej_gpu::CpuReplay::Measure placement(freej_gpu::CpuReplay::placement);
 #endif
+  if (const auto &placement = freej_engine::FrameAccess::svg_placement(*layer)) {
+    const auto &p = *placement;
+    const auto bounds = p.visible(sdl_screen->w, sdl_screen->h);
+    const auto *source = static_cast<const std::uint32_t *>(layer->buffer);
+    auto *destination = static_cast<std::uint32_t *>(sdl_screen->pixels);
+    const auto dstStride = sdl_screen->pitch / sizeof(*destination);
+    const auto srcStride = layer->geo.bytewidth / sizeof(*source);
+    for (int y = bounds.top; y < bounds.bottom; ++y) {
+      for (int x = bounds.left; x < bounds.right; ++x) {
+        const auto texel = p.source(x, y, layer->geo.w, layer->geo.h);
+        freej_pixels::straight_over(destination[y * dstStride + x], p.modulate(source[texel.y * srcStride + texel.x]));
+      }
+    }
+    return;
+  }
   auto *blit = layer->current_blit;
   if (!blit)
     return;
