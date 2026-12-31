@@ -67,6 +67,9 @@ public:
   struct Estimate { std::uint64_t bytes = 0; const char *reason = "none"; };
   Estimate estimate(const std::vector<FrozenDraw> &draws);
   bool capacity(unsigned additions) const {return additions<=256 && entries_.size()<=256-additions;}
+#ifdef FREEJ_GPU_TESTING
+  void hold_completions_for_test(bool hold) { hold_completions_=hold; }
+#endif
 private:
   struct Entry;
   struct Nv12Pipeline;
@@ -79,6 +82,9 @@ private:
   UploadCounters &counters_;
   ResourceStats *budget_;
   Entries entries_;
+#ifdef FREEJ_GPU_TESTING
+  bool hold_completions_=false;
+#endif
 };
 
 }

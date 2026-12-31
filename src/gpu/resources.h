@@ -58,6 +58,7 @@ public:
 #ifdef FREEJ_GPU_TESTING
   void defer_present_for_test(int mode) { defer_present_=mode; }
   void hold_completions(bool value) { hold_=value; }
+  void hold_upload_completions_for_test(bool value) { uploads_.hold_completions_for_test(value); }
   void fail_allocation_after(int value) { fail_after_=value; }
   void fail_submit_for_test() { fail_submit_=true; }
   void fail_wait_for_test() { fail_wait_=true; }
