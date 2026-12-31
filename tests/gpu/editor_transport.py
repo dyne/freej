@@ -290,38 +290,63 @@ with x11(root,env,screen='8600x1440x24') as name:
             e=playback_environment(name,root/(case+'.pcm'));e.update(env,DISPLAY=name,FREEJ_TEST_REVIEW_CONTROL=str(control),FREEJ_TEST_SCREEN_TRACE=str(trace))
             e.update(LD_PRELOAD=str(barrier),FREEJ_TEST_REVIEW_EVENT_TRACE='1')
             command=[str(driver),'edit','play',str(project),'--gpu','vulkan','--pause-at','00:00:00','--timings']
+            def set_fault(value):
+                replacement=control.with_suffix('.next')
+                replacement.write_text(value)
+                replacement.replace(control)
             with owned(command,root,e,case) as p:
                 win=await_title(display,p,'Paused');key(display,win,0xff53);await_title(display,p,frame_title(1),'Paused')
                 if fault=='stop-H':
-                    control.write_text('H');key(display,win,0xff53)
+                    set_fault('H');key(display,win,0xff53)
                     until(lambda:any(x['event']=='gpu_fence_held'for x in rows(trace)),p)
                     began=time.monotonic();key(display,win,ord('q'));assert p.wait(timeout=2)==0 and time.monotonic()-began<2
                     continue
-                control.write_text(fault)
+                set_fault(fault)
                 key(display,win,0xff53)
                 event=dict(F='gpu_submit_failed',W='gpu_window_loss',D='gpu_deferred',H='gpu_fence_held')[fault]
                 until(lambda:any(x['event']==event for x in rows(trace)),p)
                 if fault in ('F','W'):
                     until(lambda:'fallback=review-submit'in(root/(case+'.log')).read_text(),p)
                     win=await_title(display,p,frame_title(1),'Paused')
-                    control.write_text('0');key(display,win,0xff53);await_title(display,p,frame_title(2),'Paused')
+                    set_fault('0');key(display,win,0xff53);await_title(display,p,frame_title(2),'Paused')
                 elif fault=='D':
-                    assert frame_title(1)in display.window_title(win)
-                    acknowledged(display,win,p,trace,ord('n'),ord('n'))
-                    acknowledged(display,win,p,trace,0xff0d,13)
-                    assert not project.with_name(project.name+'.notes.json').exists(),'invisible note saved'
+                    sidecar=project.with_name(project.name+'.notes.json')
+                    try:
+                        assert frame_title(1)in display.window_title(win)
+                        acknowledged(display,win,p,trace,ord('n'),ord('n'))
+                        acknowledged(display,win,p,trace,0xff0d,13)
+                        assert not sidecar.exists(),'invisible note saved'
+                        acknowledged(display,win,p,trace,ord('a'),ord('a'))
+                        acknowledged(display,win,p,trace,0xff0d,13)
+                        assert not sidecar.exists(),'invisible approval saved'
+                    finally:
+                        set_fault('0')
                     # Preserve the admitted pending frame without another decode.
-                    control.write_text('0');key(display,win,0xff09);await_title(display,p,frame_title(2),'Paused')
-                    control.write_text('D')
+                    key(display,win,0xff09);win=await_title(display,p,frame_title(2),'Paused')
+                    assert 'Confirm approval' not in display.window_title(win),'invisible frame opened approval'
+
+                    # Open the dialog on a visible frame, then defer its redraw.
                     acknowledged(display,win,p,trace,ord('a'),ord('a'))
-                    acknowledged(display,win,p,trace,0xff0d,13)
-                    assert not project.with_name(project.name+'.notes.json').exists(),'invisible approval saved'
-                    control.write_text('0');await_title(display,p,'Confirm approval')
+                    await_title(display,p,'Confirm approval')
+                    deferred=sum(x['event']=='gpu_deferred'for x in rows(trace))
+                    approval_titles=sum(x['event']=='review_approval_title'for x in rows(trace))
+                    try:
+                        set_fault('D')
+                        acknowledged(display,win,p,trace,0xff09,9)
+                        until(lambda:sum(x['event']=='gpu_deferred'for x in rows(trace))>deferred,p)
+                        # Two Tab presses leave Confirm focused again.
+                        acknowledged(display,win,p,trace,0xff09,9)
+                        acknowledged(display,win,p,trace,0xff0d,13)
+                        assert not sidecar.exists(),'deferred approval saved'
+                    finally:
+                        set_fault('0')
+                    until(lambda:sum(x['event']=='review_approval_title'for x in rows(trace))>approval_titles,p)
+                    await_title(display,p,'Confirm approval')
                     key(display,win,0xff1b);await_title(display,p,frame_title(2),'Paused')
                 else:
                     await_title(display,p,frame_title(2),'Paused');key(display,win,0xff53);await_title(display,p,frame_title(3),'Paused');key(display,win,0xff53)
                     until(lambda:'deferred=clock-capacity'in(root/(case+'.log')).read_text(),p)
-                    control.write_text('0');await_title(display,p,frame_title(4),'Paused')
+                    set_fault('0');await_title(display,p,frame_title(4),'Paused')
                 capture_window(display,win,root/(case+'-recovered.png'))
                 key(display,win,ord('q'));assert p.wait(timeout=5)==0
             assert not any(x['event']=='gpu_blocking_wait'for x in rows(trace))

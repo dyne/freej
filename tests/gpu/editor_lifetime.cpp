@@ -121,7 +121,11 @@ void budget_controls() {
     DeviceOwner &owner;
     std::uint64_t epoch;
     ~ReleaseHold() {
-      owner.operate(epoch,[&](auto*){owner.resources(epoch).hold_completions(false);});
+      owner.operate(epoch,[&](auto*){
+        auto &pool=owner.resources(epoch);
+        pool.hold_completions(false);
+        pool.hold_upload_completions_for_test(false);
+      });
     }
   } cleanup{owner,epoch};
   // Leave two completed, compatible HD target slots cached before the seek.
@@ -180,13 +184,37 @@ void budget_controls() {
               pool.stats().inflight==0,"repeated UHD did not settle into the same allocation");
     });
   }
-  owner.operate(epoch,[&](auto*){owner.resources(epoch).fail_allocation_after(1);});
+  owner.operate(epoch,[&](auto*){
+    auto &pool=owner.resources(epoch);
+    pool.hold_upload_completions_for_test(true);
+    pool.fail_allocation_after(1);
+  });
   const auto allocation=render_editor_preview(owner,1,hd,true);
   require(!allocation.token && std::string_view(allocation.reason)=="download-allocation","resize allocation fault not exercised");
-  require(owner.resource_stats().inflight==0 && owner.resource_stats().bytes<exact,"partial allocation retained a slot");
+  const auto failed=owner.resource_stats();
+  require(failed.inflight==0 && failed.bytes<exact,"partial allocation retained a slot");
+  require(failed.fences==failed.fence_releases+2,"failed frame must leave two submitted uploads pending");
   owner.operate(epoch,[&](auto*){owner.resources(epoch).fail_allocation_after(-1);});
+
+  const auto pending=render_editor_preview(owner,1,uhd,true);
+  require(!pending.token && std::string_view(pending.reason)=="byte-budget","pending uploads must retain their memory charge");
+  const auto held_uploads=owner.resource_stats();
+  constexpr std::uint64_t hd_upload_bytes=2*(1920*1080*4+1920*2*4);
+  require(held_uploads.inflight==0 && held_uploads.allocations==failed.allocations &&
+          held_uploads.fence_releases==failed.fence_releases && held_uploads.bytes>=hd_upload_bytes,
+          "rejection reallocated or released a pending upload");
+  owner.operate(epoch,[&](auto*){
+    auto &pool=owner.resources(epoch);
+    pool.hold_upload_completions_for_test(false);
+    // This offline test waits for submitted uploads before trying exact-budget
+    // recovery. Interactive rendering still observes completion through poll().
+    require(pool.drain(),"settle uploads after the failed frame");
+    require(pool.stats().fences==pool.stats().fence_releases,"orphan upload fences were not retired");
+  });
   const auto recovered=render_editor_preview(owner,1,uhd,true);
   require(bool(recovered.token),recovered.reason);
+  require(owner.resource_stats().bytes==exact && owner.resource_stats().peak_bytes==exact,
+          "UHD recovery retained incompatible uploads or exceeded the budget");
   owner.lose();
   const auto lost=owner.resource_stats();
   require(lost.bytes==0 && lost.inflight==0 && lost.allocations==lost.releases,"lost device retained payload charges");
@@ -297,7 +325,7 @@ int main(int argc,char **argv) {
     Json::Array barriers;
     if(controls)for(const auto *name:{"source-lease","coordinate-lease","payload-lease","gap-payload","cancelled-seek","watchdog-retry"})barriers.emplace_back(name);
 #ifdef FREEJ_EDITOR_GPU
-    if(controls && gpu)for(const auto *name:{"real-held-fences","bounded-source-work","stop-without-fence-wait","fence-admission-release","stale-seek","epoch-A-B-A","stale-reload","failed-submit-retry","device-epoch-retry","uhd-byte-budget"})barriers.emplace_back(name);
+    if(controls && gpu)for(const auto *name:{"real-held-fences","bounded-source-work","stop-without-fence-wait","fence-admission-release","stale-seek","epoch-A-B-A","stale-reload","failed-submit-retry","device-epoch-retry","uhd-byte-budget","uhd-upload-fence-lag"})barriers.emplace_back(name);
 #endif
     Json report=Json::Object{{"gpu",gpu},{"device",device},{"frames",std::move(frames)},{"controls",controls},{"barriers",std::move(barriers)},{"width",p.layout().width},{"height",p.layout().height}};
     std::ofstream(destination/"report.json")<<report.dump()<<'\n';std::cout<<"PASS preview lifetime frames="<<p.output_count()<<" gpu="<<gpu<<" controls="<<controls<<'\n';

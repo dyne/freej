@@ -164,6 +164,9 @@ bool UploadCache::drain() {
 
 void UploadCache::poll() {
   if (!DeviceOwner::is_native_thread()) return;
+#ifdef FREEJ_GPU_TESTING
+  if (hold_completions_) return;
+#endif
   for (const auto &entry : entries_) if (entry->fence && SDL_QueryGPUFence(device_, entry->fence)) {
     SDL_ReleaseGPUFence(device_, entry->fence); entry->fence=nullptr;
     if (budget_) ++budget_->fence_releases;

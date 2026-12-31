@@ -97,11 +97,14 @@ extern "C" bool __real_SDL_QueryGPUFence(SDL_GPUDevice*,SDL_GPUFence*);
 extern "C" bool __real_SDL_WaitForGPUFences(SDL_GPUDevice*,bool,SDL_GPUFence*const*,Uint32);
 extern "C" bool __wrap_SDL_AcquireGPUSwapchainTexture(SDL_GPUCommandBuffer *command,SDL_Window *window,SDL_GPUTexture **texture,Uint32 *width,Uint32 *height) {
   const auto control=review_control();
+  static bool deferred=false;
   if(control=='D') {
     *texture=nullptr;*width=*height=0;
-    static unsigned deferred=0;if(deferred++<4)screen_trace("gpu_deferred");
+    if(!deferred)screen_trace("gpu_deferred");
+    deferred=true;
     return true;
   }
+  deferred=false;
   if(control=='W') {
     if(review_devices.contains(window))SDL_ReleaseWindowFromGPUDevice(review_devices.at(window),window);
     screen_trace("gpu_window_loss");SDL_SetError("injected review window loss");return false;
@@ -301,6 +304,8 @@ extern "C" bool SDL_SetWindowTitle(SDL_Window *window,const char *label) {
   const auto ok=reinterpret_cast<bool (*)(SDL_Window *,const char *)>(
       dlsym(RTLD_NEXT,"SDL_SetWindowTitle"))(window,label);
 #endif
+  if (ok && std::getenv("FREEJ_TEST_REVIEW_EVENT_TRACE") && std::strstr(label,"Confirm approval"))
+    screen_trace("review_approval_title");
   if (ok && std::getenv("FREEJ_TEST_PREVIEW_OVERRUN")) {
     const auto *sequence=std::strstr(label,"Sequence ");
     int hours,minutes,seconds,millis;
