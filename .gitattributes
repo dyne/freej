@@ -10,6 +10,9 @@ VERSION export-subst
 
 lib/ray/** -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
 lib/lunasvg/** -text whitespace=-blank-at-eol,-space-before-tab
+src/gpu/nv12.frag text eol=lf
+src/gpu/nv12.frag.spv -text
+src/gpu/nv12_shader.h text eol=lf
 src/gpu/shaders/*.vert text eol=lf
 src/gpu/shaders/*.frag text eol=lf
 src/gpu/shaders/*.json text eol=lf
