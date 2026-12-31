@@ -8,10 +8,13 @@
 #include <codecvt>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <locale>
 #include <new>
 #include <stdexcept>
 #include <vector>
+#include "windows/show_host.h"
+#include <js/Initialization.h>
 
 namespace {
 unsigned allocations = 0, failures = 0, copies = 0;
@@ -150,7 +153,67 @@ std::shared_ptr<FilterInstance> Plugger::create_generator(const std::string &) {
     throw std::runtime_error("Windows generator/DLL provider unavailable in Linux harness");
 }
 int wmain(int argc, wchar_t **argv);
+int show_ticks_driver(int argc,char **argv);
+
+static void check_request_clients(const char *file) {
+    if (!JS_Init()) throw std::runtime_error("initialize request test runtime");
+    struct Shutdown { ~Shutdown() { JS_ShutDown(); } } shutdown;
+    std::promise<void> first_at_sink, second_at_sink, first_finished;
+    auto first_ready = first_at_sink.get_future();
+    auto second_ready = second_at_sink.get_future();
+    auto first_done = first_finished.get_future();
+    const auto wait = [](auto &gate) {
+        if (gate.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+            throw std::runtime_error("request client did not reach synchronization point");
+        gate.get();
+    };
+    auto render = [&](auto receive) {
+        freej_windows::ShowHost host;
+        freej_windows::ShowExport output;
+        output.width = output.height = 16;
+        output.fps_num = 30000;
+        output.fps_den = 1001;
+        output.frames = 3;
+        std::vector<int> frames;
+        host.execute(file, &output, {}, [&](SDL_Surface &surface, int index) {
+            if (surface.w != 16 || surface.h != 16)
+                throw std::runtime_error("request client canvas changed");
+            frames.push_back(index);
+            return receive(index);
+        });
+        return frames;
+    };
+    auto first = std::async(std::launch::async, [&] {
+        return render([&](int index) {
+            if (index != 0) throw std::runtime_error("cancelled client received a second frame");
+            first_at_sink.set_value();
+            wait(second_ready);
+            return false;
+        });
+    });
+    wait(first_ready);
+    auto second = std::async(std::launch::async, [&] {
+        return render([&](int index) {
+            if (index == 0) {
+                second_at_sink.set_value();
+                wait(first_done);
+            }
+            return true;
+        });
+    });
+    first.wait();
+    first_finished.set_value();
+    if (first.get() != std::vector<int>{0} || second.get() != std::vector<int>{0, 1, 2})
+        throw std::runtime_error("cancellation affected the other request");
+}
+
 int main(int argc, char **argv) {
+    if (argc>1 && std::string_view(argv[1]).starts_with("--show-ticks"))
+        return show_ticks_driver(argc,argv);
+    if (argc == 3 && std::string_view(argv[1]) == "--request-clients") {
+        check_request_clients(argv[2]);
+        return 0;
+    }
     std::atexit(report);
     std::wstring_convert<std::codecvt_utf8<wchar_t>> convert;
     std::vector<std::wstring> values;

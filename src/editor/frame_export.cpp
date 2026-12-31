@@ -5,6 +5,7 @@
 #include "layout.h"
 #include "local_write.h"
 #include "../rgba_pixels.h"
+#include "../show_request.h"
 
 namespace freej_edit {
 
@@ -15,8 +16,8 @@ freej_preview::Frames preview_frames(std::string_view input) {
 
 void check_sheet_path(const std::filesystem::path &output) {
   const auto final=std::filesystem::absolute(output);
-  if (final.extension()!=".png" || !std::filesystem::is_directory(final.parent_path()) ||
-      std::filesystem::exists(std::filesystem::symlink_status(final)))
+  if (final.extension()!=".png" ||
+      freej_show::check_output(final,freej_show::OutputAccess::new_file).error!=freej_show::OutputError::none)
     throw Error("invalid_request","/output","expected a new .png file in an existing directory");
 }
 

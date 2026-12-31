@@ -1,4 +1,5 @@
 #include "show_export.h"
+#include "show_request.h"
 #include "media/h264.h"
 #ifdef _WIN32
 #include "windows/presenter.h"
@@ -84,8 +85,13 @@ ShowWriter::ShowWriter(const ShowExport &options) : state_(std::make_unique<Stat
   auto &out = *state_;
   out.indexed = !options.realtime;
   out.destination = std::filesystem::absolute(options.destination);
-  if (std::filesystem::exists(out.destination))
+  const auto access = check_output(out.destination, OutputAccess::new_file);
+  if (access.error == OutputError::exists)
     throw std::runtime_error("show output already exists");
+  if (access.error == OutputError::lookup)
+    throw std::filesystem::filesystem_error("inspect show output", out.destination, access.cause);
+  if (access.error != OutputError::none)
+    throw std::runtime_error("expected a new show output in an existing directory");
   out.pending = out.destination;
   out.pending += ".freej-part";
   out.temporary = out.pending / (options.preview.empty() ? "show.mkv" : "sheet.png");

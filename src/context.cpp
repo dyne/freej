@@ -19,6 +19,7 @@
 
 #include "script_thread.h"
 #include "engine/frame_diagnostics.h"
+#include "engine/show_tick.h"
 #include <config.h>
 #ifdef WITH_AUDIO
 #include <audio_pipewire.h>
@@ -336,6 +337,7 @@ void Context::cafudda(double secs) {
     script_thread::on_owner([&] { script_thread::on_host([&] { cafudda(secs); }); });
     return;
   }
+  if (show_frame_output && !freej_engine::show_tick_pending(show_frame,show_end_frame)) return;
   auto *primary = !show_frame_output && screens.len() == 1 ? screens.begin() : nullptr;
   auto live = primary ? freej_engine::FrameAccess::live_show(*primary) : nullptr;
   const bool deadline = live && live->deadline && secs == 0;
@@ -348,6 +350,8 @@ void Context::cafudda(double secs) {
     const bool evaluated=js->dispatch_show_frame();
     show_in_callback=false;
     if (!evaluated) throw freej_edit::Error("script_error","/show","show frame callback failed");
+    if (show_frame_output && quit)
+      throw freej_edit::Error("script_error","/show","show ended before the requested frame");
   }
   auto sample_layers=[&](ViewPort &viewport) {
     const auto seconds = double(show_frame) * double(show_fps_den) / double(show_fps_num);
@@ -364,15 +368,17 @@ void Context::cafudda(double secs) {
     }
   };
   if (show_frame_output) {
-    auto *viewport = screens.selected();
-    if (!viewport || screens.len() != 1)
-      throw std::runtime_error("export requires one viewport");
-    sample_layers(*viewport);
-    if (clear_all) viewport->clear();
-    viewport->blit_layers();
-    show_frame_output(*viewport);
-    if (js) js->checkpoint();
-    ++show_frame;
+    freej_engine::advance_show_tick(show_frame,show_end_frame,[&](auto) {
+      auto *viewport = screens.selected();
+      if (!viewport || screens.len() != 1)
+        throw std::runtime_error("export requires one viewport");
+      sample_layers(*viewport);
+      if (clear_all) viewport->clear();
+      viewport->blit_layers();
+      show_frame_output(*viewport);
+      if (js) js->checkpoint();
+      return true;
+    });
     return;
   }
   freej_engine::FrameHost host{

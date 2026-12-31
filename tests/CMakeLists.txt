@@ -1158,6 +1158,19 @@ set_tests_properties(edit-show-delivery PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 
 add_test(NAME edit-live-interrupt COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_live_interrupt.py" "$<TARGET_FILE:freej>")
 set_tests_properties(edit-live-interrupt PROPERTIES TIMEOUT 40)
+add_executable(editor-show-ticks-driver editor/show-ticks.cpp)
+target_include_directories(editor-show-ticks-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+if(FREEJ_STRICT_STATIC)
+    freej_link_static_profile(editor-show-ticks-driver)
+else()
+    target_link_libraries(editor-show-ticks-driver PRIVATE libfreej)
+endif()
+add_test(NAME edit-show-ticks COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_show_ticks.py" "$<TARGET_FILE:editor-show-ticks-driver>")
+set_tests_properties(edit-show-ticks PROPERTIES TIMEOUT 40)
+add_test(NAME edit-show-render-interrupt COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_show_ticks.py" "$<TARGET_FILE:freej>" --render-cli)
+set_tests_properties(edit-show-render-interrupt PROPERTIES TIMEOUT 30)
 add_test(NAME edit-reference-export COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_reference_export.py" "${PROJECT_BINARY_DIR}"
     ${publication_test} "$<TARGET_FILE:editor-cue-driver>" "$<TARGET_FILE:freej-script-test>")
@@ -1437,6 +1450,7 @@ if(FREEJ_WITH_CAIRO)
         # Exercise the real Windows JS host with the native SDK/ABI. This does
         # not validate Win32, native Windows delivery or display performance.
         set(windows_drawing_sources windows/main.cpp windows/playback.cpp windows/artwork.cpp windows/presenter.cpp
+            windows/timeline.cpp editor/timeline_show.cpp editor/json.cpp
             windows/drawing_js.cpp show_export.cpp preview_sheet.cpp vector_painter.cpp
             geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp show_script.cpp layer_js.cpp filter_js.cpp
             script_values.cpp show_contract.cpp image_analysis.cpp image_analysis_js.cpp static_loader.cpp)
@@ -1451,7 +1465,7 @@ if(FREEJ_WITH_CAIRO)
             "${PROJECT_SOURCE_DIR}/src/include")
         target_include_directories(windows-drawing-filters BEFORE PRIVATE "${FREEJ_FREI0R_INCLUDE}")
         target_link_libraries(windows-drawing-filters PRIVATE freej_dependencies freej_mozjs)
-        add_executable(windows-drawing-driver windows/drawing-driver.cpp ${windows_drawing_sources})
+        add_executable(windows-drawing-driver windows/drawing-driver.cpp editor/show-ticks.cpp ${windows_drawing_sources})
         if(FREEJ_WITH_LUNASVG)
             target_sources(windows-drawing-driver PRIVATE "${PROJECT_SOURCE_DIR}/src/lunasvg_layer_js.cpp")
             target_link_libraries(windows-drawing-driver PRIVATE freej_svg_document)
@@ -1487,6 +1501,13 @@ if(FREEJ_WITH_CAIRO)
             "${CMAKE_CURRENT_SOURCE_DIR}/windows/show-outputs.py"
             "$<TARGET_FILE:freej>" "$<TARGET_FILE:windows-drawing-driver>")
         set_tests_properties(show-output-parity PROPERTIES TIMEOUT 90)
+        add_test(NAME show-requests COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/windows/show-requests.py"
+            --native "$<TARGET_FILE:freej>" --windows "$<TARGET_FILE:windows-drawing-driver>" --portable)
+        set_tests_properties(show-requests PROPERTIES TIMEOUT 90)
+        add_test(NAME windows-show-ticks-portable COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_show_ticks.py" "$<TARGET_FILE:windows-drawing-driver>" --portable)
+        set_tests_properties(windows-show-ticks-portable PROPERTIES TIMEOUT 40)
         add_test(NAME show-global-bindings COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/windows/global-bindings.py"
             "$<TARGET_FILE:freej>" "$<TARGET_FILE:windows-drawing-driver>")

@@ -113,6 +113,11 @@ add_test(NAME windows-show COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOUR
     --freej "$<TARGET_FILE:freej>" --ffmpeg "${FREEJ_FIXTURE_FFMPEG}" --platform windows
     --scratch "${CMAKE_CURRENT_BINARY_DIR}/show")
 set_tests_properties(windows-show PROPERTIES TIMEOUT 90 ENVIRONMENT "FREI0R_PATH=")
+find_program(FREEJ_FIXTURE_FFPROBE ffprobe REQUIRED)
+add_test(NAME show-requests COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/show-requests.py"
+    --windows "$<TARGET_FILE:freej>" --ffprobe "${FREEJ_FIXTURE_FFPROBE}")
+set_tests_properties(show-requests PROPERTIES TIMEOUT 90 ENVIRONMENT "FREI0R_PATH=")
 
 find_program(FREEJ_TEST_PWSH pwsh HINTS "$ENV{ProgramFiles}/PowerShell/7" REQUIRED)
 add_test(NAME windows-powershell-help COMMAND "${FREEJ_TEST_PWSH}" -NoProfile -File

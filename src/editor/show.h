@@ -3,6 +3,8 @@
 
 #include "media.h"
 #include "../engine/composition_tick.h"
+#include "../engine/show_tick.h"
+#include "../show_request.h"
 
 struct SDL_AudioStream;
 
@@ -32,12 +34,25 @@ private:
 // replay from frame zero when a seek moves before their current position.
 class TimelineShow {
 public:
-  TimelineShow(const std::filesystem::path &path,int width,int height,Rational cadence,Rational end);
+  TimelineShow(const std::filesystem::path &path,int width,int height,freej_show::Ratio cadence,freej_show::Ratio end);
   ~TimelineShow();
-  freej_engine::FrameLease frame(std::int64_t index,const std::function<void()> &checkpoint);
+  freej_engine::FrameLease frame(std::int64_t index,const std::function<void()> &checkpoint,
+      std::stop_token stop={});
 private:
+  class Host {
+  public:
+    virtual ~Host() = default;
+    virtual freej_engine::FrameLease advance(std::int64_t index,const std::function<void()> &checkpoint,
+        std::stop_token stop) = 0;
+  };
   struct State;
-  std::unique_ptr<State> state_;
+  std::unique_ptr<Host> open(std::stop_token stop);
+  const std::filesystem::path path_;
+  const int width_,height_;
+  const freej_show::Ratio cadence_;
+  const std::int64_t count_;
+  freej_engine::ShowFrameSlot frames_;
+  std::unique_ptr<Host> host_;
 };
 
 Rational show_time_argument(const std::string &text,const char *field);

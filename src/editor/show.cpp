@@ -1,5 +1,6 @@
 #include "show.h"
 #include "../show_export.h"
+#include "../show_request.h"
 #include "sheet.h"
 #include "layout.h"
 #include "local_write.h"
@@ -13,7 +14,6 @@
 #include <sdl_screen.h>
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <exception>
@@ -30,11 +30,8 @@ namespace {
 }
 
 std::int64_t unsigned_argument(std::string_view text,const char *field) {
-  std::int64_t value=0;
-  auto result=std::from_chars(text.data(),text.data()+text.size(),value);
-  if (result.ec!=std::errc{} || result.ptr!=text.data()+text.size() || value<0)
-    invalid(field,"expected a nonnegative integer");
-  return value;
+  try { return freej_show::nonnegative_integer(text); }
+  catch (const std::invalid_argument &error) { invalid(field,error.what()); }
 }
 
 MediaInfo soundtrack_media(const std::filesystem::path &path,int stream) {
@@ -78,7 +75,7 @@ ShowOptions show_options(int argc,char **argv) {
     if (option=="-o") options.output=value;
     else if (option=="--size" && i+1<argc) {
       auto width=unsigned_argument(value,"/size"),height=unsigned_argument(argv[++i],"/size");
-      if (width<1 || height<1 || width>8192 || height>8192 || width*height>16777216)
+      if (!freej_show::valid_canvas(width,height,8192))
         invalid("/size","expected positive dimensions up to 8192 and at most 16777216 pixels");
       options.width=int(width); options.height=int(height);
     } else if (option=="--fps") options.cadence=show_time_argument(value,"/fps");
@@ -96,10 +93,11 @@ ShowOptions show_options(int argc,char **argv) {
     else invalid("/arguments","unsupported show option or preset");
   }
   if (options.list_presets) return options;
-  if (!std::filesystem::is_regular_file(options.script))
+  if (!freej_show::local_script(options.script))
     invalid("/show","expected a trusted local JavaScript file");
   options.script=std::filesystem::canonical(options.script);
-  if (!options.width || options.output.empty() || options.cadence<Rational(1) || Rational(240)<options.cadence)
+  if (!options.width || options.output.empty() ||
+      !freej_show::valid_cadence({options.cadence.num,options.cadence.den}))
     invalid("/arguments","show output requires --size W H, --fps (1..240) and -o FILE");
   if (preview) {
     if (options.frames.empty()) invalid("/frames","show preview requires --frames N,N,... or --screen");
@@ -117,6 +115,15 @@ SdlScreen *add_offscreen_viewport(Context &context,int width,int height) {
   if (!viewport->init(width,height,32) || !context.add_screen(viewport.get()))
     throw Error("unavailable_capability","/canvas","could not initialize the offscreen viewport");
   return viewport.release();
+}
+
+freej_engine::FrameLease capture_show_viewport(ViewPort &view) {
+  auto previous=freej_engine::FrameAccess::viewport(view);
+  freej_engine::FrameAccess::capture(view,true);
+  auto next=freej_engine::FrameAccess::viewport(view);
+  if (!next || next==previous)
+    throw Error("output_error","/show","viewport did not publish a new picture");
+  return next;
 }
 
 bool interrupted() { return freej_engine::InterruptSignal::requested(); }
@@ -220,23 +227,10 @@ Json write_frame(const ShowOptions &options,const freej_engine::Frame &picture) 
 }
 
 Rational show_time_argument(const std::string &text,const char *field) {
-  const auto slash=text.find('/'),dot=text.find('.');
-  if (slash!=std::string::npos) {
-    auto den=unsigned_argument(std::string_view(text).substr(slash+1),field);
-    if (den<1 || den>1000000) invalid(field,"expected a denominator from 1 to 1000000");
-    auto num=unsigned_argument(std::string_view(text).substr(0,slash),field);
-    if (num>1000000000000) invalid(field,"time or cadence is too large");
-    return Rational(num,den);
-  }
-  auto whole=unsigned_argument(std::string_view(text).substr(0,dot),field);
-  if (whole>1000000) invalid(field,"time or cadence is too large");
-  if (dot==std::string::npos) return Rational(whole);
-  const auto fraction=std::string_view(text).substr(dot+1);
-  if (fraction.size()>6) invalid(field,"expected at most six decimal places");
-  const auto tail=unsigned_argument(fraction,field);
-  std::int64_t den=1;
-  for (std::size_t i=0;i<fraction.size();++i) den*=10;
-  return Rational(whole*den+tail,den);
+  try {
+    const auto value=freej_show::parse_time(text);
+    return Rational(value.num,value.den);
+  } catch (const std::invalid_argument &error) { invalid(field,error.what()); }
 }
 
 ShowSoundtrack::ShowSoundtrack(const std::filesystem::path &path,int stream,Rational fade_start,Rational fade_end)
@@ -309,34 +303,48 @@ void ShowSoundtrack::play_frame(std::int64_t frame,std::int64_t fps_num,std::int
     throw Error("playback_error","/soundtrack",SDL_GetError());
 }
 
-struct TimelineShow::State {
+struct TimelineShow::State final : Host {
   Context context;
   SdlScreen *viewport;
-  State(const std::filesystem::path &path,int width,int height,Rational cadence,Rational end)
+  State(const std::filesystem::path &path,int width,int height,freej_show::Ratio cadence,
+        std::int64_t count,std::stop_token stop)
     : viewport(add_offscreen_viewport(context,width,height)) {
     context.poll_events=false;
     context.show_callback_only=true;
     context.show_fps_num=cadence.num;
     context.show_fps_den=cadence.den;
-    context.show_end_frame=ceiling(end*cadence);
+    context.show_end_frame=count;
     context.show_frame_output=[](ViewPort &){};
-    if (!context.js->open(path.c_str()) || !context.js->has_show_callback())
+    std::stop_callback interrupt(stop,[&] { context.js->stop(); });
+    const bool loaded=context.js->open(path.c_str());
+    if (stop.stop_requested())
+      throw freej_engine::CompositionFailure(freej_engine::CompositionError::cancelled,"composition cancelled");
+    if (!loaded || !context.js->has_show_callback())
       throw Error("script_error","/show","timeline shows require an on_show_frame callback; "+path.string());
+  }
+
+  freej_engine::FrameLease advance(std::int64_t index,const std::function<void()> &checkpoint,
+      std::stop_token stop) override {
+    std::stop_callback interrupt(stop,[&] { context.js->stop(); });
+    while (context.show_frame<=index) {
+      if (checkpoint) checkpoint();
+      if (context.quit) throw Error("script_error","/show","show ended before the requested frame");
+      try {
+        context.cafudda(0);
+      } catch (...) {
+        if (checkpoint) checkpoint();
+        if (stop.stop_requested())
+          throw freej_engine::CompositionFailure(freej_engine::CompositionError::cancelled,"composition cancelled");
+        throw;
+      }
+      freej_engine::observation::returned();
+    }
+    return capture_show_viewport(*viewport);
   }
 };
 
-TimelineShow::TimelineShow(const std::filesystem::path &path,int width,int height,Rational cadence,Rational end)
-  : state_(std::make_unique<State>(path,width,height,cadence,end)) {}
-TimelineShow::~TimelineShow()=default;
-
-freej_engine::FrameLease TimelineShow::frame(std::int64_t index,const std::function<void()> &checkpoint) {
-  while (state_->context.show_frame<=index) {
-    if (checkpoint) checkpoint();
-    state_->context.cafudda(0);
-    freej_engine::observation::returned();
-  }
-  freej_engine::FrameAccess::capture(*state_->viewport,true);
-  return freej_engine::FrameAccess::viewport(*state_->viewport);
+std::unique_ptr<TimelineShow::Host> TimelineShow::open(std::stop_token stop) {
+  return std::make_unique<State>(path_,width_,height_,cadence_,count_,stop);
 }
 
 Json show_command(int argc,char **argv) {
@@ -347,6 +355,12 @@ Json show_command(int argc,char **argv) {
   else if (!options.frame) require_delivery(options.preset);
   else if (options.output.extension()!=".png" && options.output.extension()!=".rgba")
     invalid("/output","expected a new .png or .rgba file");
+  if (options.frame && freej_show::check_output(std::filesystem::absolute(options.output),
+      freej_show::OutputAccess::new_file).error!=freej_show::OutputError::none)
+    invalid("/output","expected a new .png or .rgba file in an existing directory");
+  const auto count=freej_show::frame_count({options.duration.num,options.duration.den},
+      {options.cadence.num,options.cadence.den});
+  if (!count) invalid("/duration","show exceeds the supported frame count");
   const auto script_digest=digest_file(options.script);
   freej_engine::InterruptSignal signals(true);
   Project project;
@@ -354,6 +368,7 @@ Json show_command(int argc,char **argv) {
   project.document=Json::Object{{"revision",0}};
   project.width=options.width; project.height=options.height;
   project.cadence=options.cadence; project.finish=options.duration;
+  if (!sheet && !options.frame) check_render_destination(project,options.output);
   Context context;
   auto *canvas=add_offscreen_viewport(context,options.width,options.height);
   freej_show::Monitor monitor(options.monitor,options.width,options.height,
@@ -361,7 +376,7 @@ Json show_command(int argc,char **argv) {
   context.poll_events=false;
   context.show_fps_num=options.cadence.num;
   context.show_fps_den=options.cadence.den;
-  context.show_end_frame=project.output_count();
+  context.show_end_frame=*count;
   freej_engine::FrameLease still;
   std::unique_ptr<ShowDelivery> delivery;
 
@@ -378,9 +393,7 @@ Json show_command(int argc,char **argv) {
       monitor.present(*canvas->sdl_screen,context.show_frame);
     if (sheet && !sheet->wants(context.show_frame)) return;
     if (options.frame && context.show_frame!=*options.frame) return;
-    freej_engine::FrameAccess::capture(view,true);
-    auto frame=freej_engine::FrameAccess::viewport(view);
-    if (!frame) throw Error("output_error","/show","viewport did not publish a picture");
+    auto frame=capture_show_viewport(view);
     if (sheet) {
       sheet->capture(frame->pixels.data(),options.width*4);
       return;
@@ -413,7 +426,7 @@ Json show_command(int argc,char **argv) {
   if (context.show_failure) std::rethrow_exception(context.show_failure);
   if (!loaded && !context.show_finished_run)
     throw Error("script_error","/show","show evaluation failed");
-  while (context.show_frame<context.show_end_frame) {
+  while (freej_engine::show_tick_pending(context.show_frame,context.show_end_frame)) {
     context.cafudda(0); freej_engine::observation::returned();
   }
   if (sheet || options.frame) {

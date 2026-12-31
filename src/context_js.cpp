@@ -1,5 +1,6 @@
 #include <config.h>
 #include "engine/frame_diagnostics.h"
+#include "engine/show_tick.h"
 #include "show_global_bindings.h"
 #ifdef HAVE_WINDOWS
 #include "windows/context_bindings.inc"
@@ -97,7 +98,7 @@ bool run(JSContext *cx, double seconds) {
     JS_ReportErrorUTF8(cx, "in function 'cafudda': 'let FreeJ advance the on_show_frame callback'");
     return false;
   }
-  if (owner->show_frame_output && owner->show_frame>=owner->show_end_frame) {
+  if (owner->show_frame_output && !freej_engine::show_tick_pending(owner->show_frame,owner->show_end_frame)) {
     owner->show_finished_run=true;
     return false;
   }
