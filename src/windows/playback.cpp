@@ -714,7 +714,6 @@ std::shared_ptr<FilterInstance> ShowHost::generator(ShowLayer *layer) {
   return layer->generator;
 }
 void ShowHost::set_fps(double fps) {
-  if (!std::isfinite(fps) || fps < 1 || fps > 240) throw std::runtime_error("show frame rate must be in [1, 240]");
   state_->invoke([&] { state_->fps = fps; });
   if (!state_->output) state_->pacing.rate(fps, pacing_now());
 }

@@ -27,8 +27,11 @@
  */
 
 #include "script_thread.h"
+#include "script_object_lifetime.h"
+#include "show_object_bindings.h"
 #include <string.h>
 #include <algorithm>
+#include <type_traits>
 #include <jsfriendapi.h>
 #include <js/CompilationAndEvaluation.h>
 #include <js/CompileOptions.h>
@@ -36,6 +39,8 @@
 #include <js/Initialization.h>
 #include <js/Interrupt.h>
 #include <js/SourceText.h>
+#include <js/BigInt.h>
+#include <js/WeakMap.h>
 #include <mozilla/ScopeExit.h>
 
 
@@ -48,6 +53,7 @@
 
 #include <callbacks_js.h>
 #include <controller.h>
+#include <filter_instance.h>
 #include <jsparser.h>
 #include <jsparser_data.h> // private data header
 #include <osc_ctrl.h>
@@ -180,6 +186,13 @@ JsExecutionContext::~JsExecutionContext() {
   for (auto &entry : layers_)
     js_set_private(entry.second.wrapper, nullptr);
   layers_.clear();
+  for (std::size_t n = 1; n < object_binding_roots_.size(); ++n) {
+    JS::HandleObject wrapper = *object_binding_roots_[n];
+    auto *instance = static_cast<FilterInstance *>(js_private(wrapper));
+    if (instance && borrowed_object_alive(wrapper, instance) && !instance->list)
+      delete instance;
+    js_set_private(wrapper, nullptr);
+  }
 #ifdef WITH_AUDIO
   if (has_live_source_) --parser->live_beat_realms_;
   beat_sources_.clear();
@@ -263,6 +276,8 @@ bool JsExecutionContext::init_class() {
     layer_properties,
     layer_methods,
     nullptr);
+  if (!freej_show::register_layer_members(cx, layer_object))
+    return false;
   object_proto = layer_object; // following registrations inherit from parent class Layer
 
 #ifdef WITH_PDF
@@ -300,6 +315,8 @@ bool JsExecutionContext::init_class() {
     NULL,
     image_layer_methods,
     object_proto);
+  if (!JS_DefineFunctions(cx, layer_object, freej_show::image_analysis_methods))
+    return false;
 
 
 #ifdef WITH_AUDIO
@@ -363,6 +380,8 @@ bool JsExecutionContext::init_class() {
     filter_properties,
     filter_methods,
     nullptr);
+  if (!JS_DefineFunctions(cx, layer_object, freej_show::filter_parameter_methods()))
+    return false;
 
 // controller classes
   REGISTER_CLASS("Controller",
@@ -585,9 +604,70 @@ bool JsParser::root_filter(JSContext *cx, JS::HandleObject object) {
   try {
     auto *execution=js_execution(cx);
     if (!execution) return false;
-    execution->filter_roots_.push_back(std::make_unique<JS::PersistentRootedObject>(cx,object));
+    execution->object_binding_roots_.push_back(std::make_unique<JS::PersistentRootedObject>(cx, object));
     return true;
   } catch (const std::bad_alloc &) { JS_ReportOutOfMemory(cx);return false; }
+}
+
+// ESR 115 accepts only object keys. Later SpiderMonkey releases also accept symbols.
+template<class Key, class Value>
+static auto weak_map_key(JSContext *cx, JS::HandleObject object,
+                         bool (*)(JSContext *, JS::HandleObject, Key, Value)) {
+  if constexpr (std::is_same_v<Key, JS::HandleObject>)
+    return object;
+  else
+    return JS::RootedValue(cx, JS::ObjectValue(*object));
+}
+
+bool js_track_borrowed_object(JSContext *cx, JS::HandleObject object, const Entry &entry) {
+  auto *execution = js_execution(cx);
+  if (!execution)
+    return false;
+  auto &roots = execution->object_binding_roots_;
+  try {
+    if (roots.empty()) {
+      JS::RootedObject map(cx, JS::NewWeakMapObject(cx));
+      if (!map)
+        return false;
+      roots.push_back(std::make_unique<JS::PersistentRootedObject>(cx, map));
+    }
+    auto key = weak_map_key(cx, object, JS::SetWeakMapEntry);
+    JS::BigInt *identity = JS::NumberToBigInt(cx, freej_show::native_binding_generation(entry));
+    if (!identity)
+      return false;
+    JS::RootedValue generation(cx, JS::BigIntValue(identity));
+    return JS::SetWeakMapEntry(cx, *roots.front(), key, generation);
+  } catch (const std::bad_alloc &) {
+    JS_ReportOutOfMemory(cx);
+    return false;
+  }
+}
+
+bool JsExecutionContext::borrowed_object_alive(JS::HandleObject object, void *native) {
+  if (object_binding_roots_.empty())
+    return true;
+  auto key = weak_map_key(cx, object, JS::GetWeakMapEntry);
+  JS::RootedValue value(cx);
+  if (!JS::GetWeakMapEntry(cx, *object_binding_roots_.front(), key, &value))
+    return false;
+  if (value.isUndefined())
+    return true;
+  const auto *clasp = JS::GetClass(object);
+  const Entry *entry;
+  if (clasp == &filter_class)
+    entry = static_cast<FilterInstance *>(native);
+  else if (clasp == &parameter_class)
+    entry = static_cast<Parameter *>(native);
+  else
+    entry = static_cast<Layer *>(native);
+  std::uint64_t generation;
+  return value.isBigInt() && JS::BigIntFits(value.toBigInt(), &generation) &&
+         freej_show::native_binding_alive(entry, generation);
+}
+
+bool js_borrowed_object_alive(JSContext *cx, JS::HandleObject object, void *native) {
+  auto *execution = js_execution(cx);
+  return !execution || execution->borrowed_object_alive(object, native);
 }
 
 bool JsParser::own_layer(JSContext *cx, JS::HandleObject object, Layer *layer) {
@@ -625,14 +705,14 @@ JSObject *JsParser::layer_object(JSContext *cx, Layer *layer, JSObject *parent) 
   if (existing != script_layers_.end()) {
     try {
       auto owned = existing->second.lock();
-      if (owned && !execution->bind_layer(owned, wrapper))
-        return nullptr;
+      if (owned)
+        return execution->bind_layer(owned, wrapper) ? wrapper.get() : nullptr;
     } catch (const std::bad_alloc &) {
       JS_ReportOutOfMemory(cx);
       return nullptr;
     }
   }
-  return wrapper;
+  return js_track_borrowed_object(cx, wrapper, *layer) ? wrapper.get() : nullptr;
 }
 
 bool js_own_layer(JSContext *cx, JS::HandleObject object, Layer *layer) {

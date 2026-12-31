@@ -1487,6 +1487,14 @@ if(FREEJ_WITH_CAIRO)
             "${CMAKE_CURRENT_SOURCE_DIR}/windows/show-outputs.py"
             "$<TARGET_FILE:freej>" "$<TARGET_FILE:windows-drawing-driver>")
         set_tests_properties(show-output-parity PROPERTIES TIMEOUT 90)
+        add_test(NAME show-global-bindings COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/windows/global-bindings.py"
+            "$<TARGET_FILE:freej>" "$<TARGET_FILE:windows-drawing-driver>")
+        set_tests_properties(show-global-bindings PROPERTIES TIMEOUT 90)
+        add_test(NAME show-object-bindings COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/windows/object-bindings.py"
+            "$<TARGET_FILE:freej>" "$<TARGET_FILE:windows-drawing-driver>")
+        set_tests_properties(show-object-bindings PROPERTIES TIMEOUT 90)
         add_test(NAME windows-drawing-work COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/windows/drawing-work.py" "$<TARGET_FILE:windows-drawing-driver>"
             "${CMAKE_CURRENT_BINARY_DIR}/windows-drawing-work")
@@ -1522,6 +1530,7 @@ set_tests_properties(freej-script-osc PROPERTIES TIMEOUT 25)
 add_test(NAME freej-script-entrypoints COMMAND freej-script-test entrypoints)
 add_test(NAME freej-script-show-unload COMMAND freej-script-test show-unload)
 add_test(NAME freej-script-show-reload COMMAND freej-script-test show-reload)
+add_test(NAME freej-script-object-binding-reload COMMAND freej-script-test object-binding-reload)
 add_test(NAME freej-script-show-recovery COMMAND freej-script-test show-recovery)
 add_test(NAME freej-script-dispatch-removal COMMAND freej-script-test dispatch-removal)
 add_test(NAME freej-script-ownership COMMAND freej-script-test ownership)
@@ -1549,7 +1558,7 @@ set_tests_properties(freej-script-cli PROPERTIES TIMEOUT 35)
 add_test(NAME freej-script-scroller COMMAND freej-script-test scroller
     "${PROJECT_SOURCE_DIR}/scripts/javascript/examples/text_scroller.js")
 set_tests_properties(freej-script-scene freej-script-scroller
-    freej-script-entrypoints freej-script-show-unload freej-script-show-reload
+    freej-script-entrypoints freej-script-show-unload freej-script-show-reload freej-script-object-binding-reload
     freej-script-show-recovery freej-script-dispatch-removal
     freej-script-ownership freej-script-callbacks freej-script-show-collection freej-script-running-stop freej-script-threaded-frames freej-script-scheduling
     freej-script-dispatch-ownership freej-script-osc-ownership PROPERTIES TIMEOUT 20

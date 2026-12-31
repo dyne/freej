@@ -1,4 +1,5 @@
 #include <config.h>
+#include "show_object_bindings.h"
 #ifdef HAVE_WINDOWS
 #include "windows/layer_bindings.inc"
 #else
@@ -36,23 +37,73 @@
 
 DECLARE_CLASS("Layer", layer_class);
 
+namespace freej_show::object_host {
+NativeLayer *layer(JSContext *cx, JS::HandleValue value, Receiver receiver) {
+  auto *native = static_cast<Layer *>(js_get_native(cx, value, &layer_class));
+  if (!native)
+    JS_ReportErrorASCII(cx, "%s requires an instance of Layer",
+                       receiver == Receiver::method ? "Method" : "Property");
+  return native;
+}
+
+bool change_activity(JSContext *cx, NativeLayer &layer, LayerAction action) {
+  layer.active = action == LayerAction::start || action == LayerAction::activate;
+  if (action == LayerAction::start) {
+    auto *owner = js_get_owner(cx);
+    if (owner && !owner->show_frame_output && !layer.is_running() &&
+        (!owner->show_in_callback || !layer.samples_on_show_clock()))
+      layer.start();
+  } else if (action == LayerAction::stop) {
+    layer.stop();
+  }
+  return true;
+}
+
+bool move(JSContext *, NativeLayer &layer, int x, int y) {
+  layer.set_position(x, y);
+  return true;
+}
+
+bool place(JSContext *cx, NativeLayer &layer, const Placement &placement) {
+  std::lock_guard<Layer> lock(layer);
+  if (!layer.blitter) {
+    JS_ReportErrorUTF8(cx, "in function 'layer_place': 'attach the layer to a screen before placing it'");
+    return false;
+  }
+  layer.blitter->set_placement(placement.box, placement.fit, placement.opacity);
+  layer.need_crop = true;
+  return true;
+}
+
+bool blit(JSContext *, NativeLayer &layer, const std::string &operation) {
+  layer.set_blit(operation.c_str());
+  return true;
+}
+
+bool attach_filter(JSContext *, NativeLayer &layer, const FilterReference &filter) {
+  if (filter->inuse()) {
+    error("filter %s is already in use", filter->proto->name);
+    return true;
+  }
+  filter->apply(&layer);
+  return true;
+}
+
+bool dimension(JSContext *, NativeLayer &layer, bool height, int &value) {
+  value = height ? layer.geo.h : layer.geo.w;
+  return true;
+}
+}
+
 JSFunctionSpec layer_methods[] = {
     ENTRY_METHODS(layer_class),
-    JS_FN("activate", (js_method<layer_activate, &layer_class>), 0, 0),
-    JS_FN("deactivate", (js_method<layer_deactivate, &layer_class>), 0, 0),
-    JS_FN("start", (js_method<layer_start, &layer_class>), 0, 0),
-    JS_FN("stop", (js_method<layer_stop, &layer_class>), 0, 0),
-    JS_FN("set_blit", (js_method<layer_set_blit, &layer_class>), 1, 0),
     JS_FN("get_blit", (js_method<layer_get_blit, &layer_class>), 0, 0),
     JS_FN("set_blit_value", (js_method<layer_set_blit_value, &layer_class>), 1, 0),
     JS_FN("get_blit_value", (js_method<layer_get_blit_value, &layer_class>), 0, 0),
     JS_FN("fade_blit_value", (js_method<layer_fade_blit_value, &layer_class>), 2, 0),
-    JS_FN("set_position", (js_method<layer_set_position, &layer_class>), 2, 0),
-    JS_FN("add_filter", (js_method<layer_add_filter, &layer_class>), 1, 0),
     JS_FN("rem_filter", (js_method<layer_rem_filter, &layer_class>), 1, 0),
     JS_FN("rotate", (js_method<layer_rotate, &layer_class>), 1, 0),
     JS_FN("zoom", (js_method<layer_zoom, &layer_class>), 2, 0),
-    JS_FN("place", (js_method<layer_place, &layer_class>), 1, 0),
     JS_FN("fit", (js_method<layer_fit, &layer_class>), 0, 0),
     JS_FS_END
 };
@@ -65,8 +116,6 @@ JSPropertySpec layer_properties[] = {
   JS_PSGS("name", (js_property<&layer_class, layer_get_name>), (js_property<&layer_class, layer_set_name, true>), JSPROP_ENUMERATE | JSPROP_PERMANENT),
   // ro
   JS_PSG("filename", (js_property<&layer_class, layer_get_filename>), JSPROP_ENUMERATE | JSPROP_PERMANENT),
-  JS_PSG("w", (js_property<&layer_class, layer_get_width>), JSPROP_ENUMERATE | JSPROP_PERMANENT),
-  JS_PSG("h", (js_property<&layer_class, layer_get_height>), JSPROP_ENUMERATE | JSPROP_PERMANENT),
   JS_PSG("filters", (js_property<&layer_class, layer_list_filters>), JSPROP_ENUMERATE | JSPROP_PERMANENT),
   JS_PSG("parameters", (js_property<&layer_class, layer_list_parameters>), JSPROP_ENUMERATE | JSPROP_PERMANENT),
   // TODO: blits - list_blits
@@ -175,22 +224,6 @@ JS(layer_list_blits) {
 ////////////////////////////////
 // Generic Layer methods
 
-JS(layer_set_blit) {
-  func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
-
-  JS_CHECK_ARGC(1);
-  std::string blit_name;
-
-  GET_LAYER(Layer);
-
-  if (!js_get_string(cx, argv[0], blit_name))
-    return false;
-
-  lay->set_blit(blit_name.c_str());
-
-  return true;
-}
-
 JS(layer_get_blit) {
     func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
 
@@ -200,31 +233,6 @@ JS(layer_get_blit) {
     JSString *str = JS_NewStringCopyZ(cx, blit_type); 
     if (!str) return false;
     rval.set(JS::StringValue(str));
-
-    return true;
-}
-
-JS(layer_set_position) {
-    func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
-
-    if(argc<2)
-        JS_ERROR("missing argument");
-    GET_LAYER(Layer);
-
-    int32_t x, y;
-    // The historical position API maps string and boolean coordinates to zero.
-    const auto position = [cx](JS::Value value, int32_t &coordinate) {
-        if ((value).isString() || (value).isBoolean()) {
-            error("position arguments must be numeric");
-            coordinate = 0;
-            return true;
-        }
-        return js_get_int(cx, value, coordinate);
-    };
-    if (!position(argv[0], x) || !position(argv[1], y))
-        return false;
-    func("set position x:%i y:%u", x, y);
-    lay->set_position(x, y);
 
     return true;
 }
@@ -285,46 +293,6 @@ JS(layer_get_blit_value) {
 	rval.setNumber(lay->current_blit->value);
     return true;
 }
-JS(layer_activate) {
-    func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
-
-    GET_LAYER(Layer);
-
-    lay->active = true;
-
-    return true;
-}
-JS(layer_deactivate) {
-    func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
-
-    GET_LAYER(Layer);
-
-    lay->active = false;
-
-    return true;
-}
-JS(layer_add_filter) {
-  func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
-  
-  JS_CHECK_ARGC(1);
-  auto *filter_instance = static_cast<FilterInstance *>(js_get_native(cx, argv[0], &filter_class));
-  if (!filter_instance)
-    JS_ERROR("argument is not a Filter");
-#ifdef WITH_FREI0R
-  if (dynamic_cast<Freior *>(filter_instance->proto) && !freej_show::unary_filter(cx,filter_instance)) return false;
-#endif
-  GET_LAYER(Layer);
-
-  if(filter_instance->inuse()) {
-    error("filter %s is already in use", filter_instance->proto->name);
-    return true;
-  }
-  
-  filter_instance->apply(lay);
-  
-  return true;
-}
-
 JS(layer_rem_filter) {
     func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
 
@@ -376,37 +344,6 @@ JS(layer_zoom) {
   return true;
 }
 
-JS(layer_start) {
-  GET_LAYER(Layer);
-  lay->active = true;
-  auto *owner=js_get_owner(cx);
-  if (owner && !owner->show_frame_output && !lay->is_running() &&
-      (!owner->show_in_callback || !lay->samples_on_show_clock())) lay->start();
-
-  return true;
-}
-
-JS(layer_stop) {
-  GET_LAYER(Layer);
-  lay->active = false;
-  lay->stop();
-
-  return true;
-}
-
-// A measured box is in viewport pixels. Round its edges together so adjacent
-// fractional Clay slots share exactly the same boundary.
-JS(layer_place) {
-  freej_show::Placement placement;
-  if (!freej_show::placement(cx,argc,argv,placement)) return false;
-  GET_LAYER(Layer);
-  std::lock_guard<Layer> lock(*lay);
-  if (!lay->blitter) JS_ERROR("attach the layer to a screen before placing it");
-  lay->blitter->set_placement(placement.box,placement.fit,placement.opacity);
-  lay->need_crop=true;
-  return true;
-}
-
 JS(layer_fit) {
   GET_LAYER(Layer);
   lay->fit();
@@ -443,18 +380,6 @@ JSP(layer_get_y) {
     func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
     GET_LAYER(Layer);
     vp.setNumber((int32_t)lay->geo.y);
-    return true;
-}
-JSP(layer_get_width) {
-    func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
-    GET_LAYER(Layer);
-    vp.setNumber((int32_t)lay->geo.w);
-    return true;
-}
-JSP(layer_get_height) {
-    func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
-    GET_LAYER(Layer);
-    vp.setNumber((int32_t)lay->geo.h);
     return true;
 }
 JSP(layer_get_filename) {
@@ -531,7 +456,7 @@ JSP(layer_list_filters) {
   
     objtmp = js_new_wrapper(cx, &filter_class);
     
-    if (!objtmp || !js_set_private(objtmp, filter_instance))
+    if (!objtmp || !js_bind_filter(cx, objtmp, filter_instance))
       return false;
 
     val = JS::ObjectOrNullValue(objtmp);

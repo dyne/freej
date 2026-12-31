@@ -25,6 +25,7 @@
 #include <callbacks_js.h>
 #include <jsparser.h>
 #include <jsparser_data.h>
+#include "show_object_bindings.h"
 #include <js/ErrorReport.h>
 #include <js/String.h>
 #include <js/StableStringChars.h>
@@ -110,11 +111,17 @@ void js_report_exception(JSContext *cx) {
     JS_ClearPendingException(cx);
 }
 
-void *js_get_native(JSContext *, JS::Value value, const JSClass *base) {
+void *js_get_native(JSContext *cx, JS::Value value, const JSClass *base) {
   if (!value.isObject()) return nullptr;
-  JSObject *object = &value.toObject();
+  JS::RootedObject object(cx, &value.toObject());
   const JSClass *actual = JS::GetClass(object);
-  if (actual == base) return js_private(object);
+  const auto live_native = [&]() -> void * {
+    auto *native = js_private(object);
+    return native && js_borrowed_object_alive(cx, object, native) ? native : nullptr;
+  };
+  if (actual == base) {
+    return live_native();
+  }
   // The actual JSClass determines the native type stored in the private slot.
   static const struct {
     const JSClass *wrapper;
@@ -162,6 +169,6 @@ void *js_get_native(JSContext *, JS::Value value, const JSClass *base) {
       [actual, base](const auto &entry) {
         return entry.wrapper == actual && entry.family == base;
       });
-  return match ? js_private(object) : nullptr;
+  return match ? live_native() : nullptr;
 }
 

@@ -13,5 +13,5 @@ struct Placement {
 bool placement(JSContext *, unsigned, const JS::HandleValueArray &, Placement &);
 bool duration(JSContext *, unsigned, const JS::HandleValueArray &, double &);
 bool parameter(JSContext *, FilterInstance &, unsigned, const JS::HandleValueArray &, bool strict=true);
-bool unary_filter(JSContext *, FilterInstance *);
+bool unary_filter(JSContext *, FilterInstance &, bool require_frei0r);
 }

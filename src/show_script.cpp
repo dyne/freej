@@ -2,6 +2,8 @@
 // FreeJ JavaScript bindings, originally by Denis Roio and Silvano Galliani.
 #include <config.h>
 #include "show_script.h"
+#include "show_contract.h"
+#include "show_global_bindings.h"
 #include "image_analysis_js.h"
 #include <callbacks_js.h>
 #include <js/CompilationAndEvaluation.h>
@@ -46,6 +48,94 @@ bool FrameCallback::dispatch(JSContext *cx) {
 }
 
 namespace {
+JS(run) {
+  double seconds;
+  return global_host::can_run(cx) && duration(cx, argc, argv, seconds) &&
+         global_host::run(cx, seconds);
+}
+
+JS(set_fps) {
+  double fps;
+  if (global_host::compatibility() == global_host::Compatibility::duration) {
+    if (argc != 1) {
+      JS_ReportErrorUTF8(cx, "in function 'operator()': 'set_fps requires one frame rate'");
+      return false;
+    }
+    if (!js_get_double(cx, argv[0], fps))
+      return false;
+    if (fps < 1 || fps > 240) {
+      JS_ReportErrorUTF8(cx, "show frame rate must be in [1, 240]");
+      return false;
+    }
+  } else {
+    if (!argc) {
+      JS_ReportErrorUTF8(cx, "set_fps requires a rate");
+      return false;
+    }
+    int32_t rounded;
+    if (!js_get_int(cx, argv[0], rounded))
+      return false;
+    if (rounded <= 0) {
+      JS_ReportErrorUTF8(cx, "set_fps requires a positive rate");
+      return false;
+    }
+    fps = rounded;
+  }
+  return global_host::set_rate(cx, fps);
+}
+
+JS(add_layer) {
+  if (!argc) {
+    JS_ReportErrorASCII(cx, "%s",
+        global_host::compatibility() == global_host::Compatibility::duration
+            ? "add_layer requires a Layer" : "ctx_add_layer requires at least 1 arguments");
+    return false;
+  }
+  bool attached;
+  if (!global_host::attach_layer(cx, argv[0], attached))
+    return false;
+  rval.setBoolean(attached);
+  return true;
+}
+
+JS(quit) {
+  return global_host::quit(cx);
+}
+
+template<bool Clear>
+JS(clear_all) {
+  return global_host::set_clear(cx, Clear);
+}
+
+template<bool Height>
+JS(canvas_dimension) {
+  int value;
+  if (!global_host::dimension(cx, Height, value))
+    return false;
+  rval.setInt32(value);
+  return true;
+}
+
+JS(echo) {
+  std::string text;
+  if (global_host::compatibility() == global_host::Compatibility::duration) {
+    if (!argc)
+      return true;
+    JS::RootedString string(cx, JS::ToString(cx, argv[0]));
+    if (!string || !js_get_string(cx, JS::StringValue(string), text))
+      return false;
+  } else {
+    if (!argc) {
+      JS_ReportErrorASCII(cx, "freej_echo requires at least 1 arguments");
+      return false;
+    }
+    if (!js_get_string(cx, argv[0], text))
+      return false;
+  }
+  global_host::echo(cx, text);
+  return true;
+}
+
 JS(on_show_frame) {
   if (!argc || !argv[0].isObject() || !JS::IsCallable(&argv[0].toObject()))
     JS_ERROR("expected on_show_frame(callback)");
@@ -205,6 +295,27 @@ JS(srand) {
 }
 }
 
+bool add_layer_binding(JSContext *cx, unsigned argc, JS::Value *vp) {
+  return js_method<add_layer>(cx, argc, vp);
+}
+
+static bool register_global_bindings(JSContext *cx, JS::HandleObject global) {
+  static const JSFunctionSpec functions[] = {
+    JS_FN("run", js_method<run>, 1, 0),
+    JS_FN("cafudda", js_method<run>, 1, 0),
+    JS_FN("set_fps", js_method<set_fps>, 1, 0),
+    JS_FN("add_layer", add_layer_binding, 1, 0),
+    JS_FN("quit", js_method<quit>, 0, 0),
+    JS_FN("set_clear_all", js_method<clear_all<true>>, 0, 0),
+    JS_FN("unset_clear_all", js_method<clear_all<false>>, 0, 0),
+    JS_FN("get_width", js_method<canvas_dimension<false>>, 0, 0),
+    JS_FN("get_height", js_method<canvas_dimension<true>>, 0, 0),
+    JS_FN("echo", js_method<echo>, 1, 0),
+    JS_FS_END
+  };
+  return JS_DefineFunctions(cx, global, functions);
+}
+
 bool init_global(JSContext *cx, JS::HandleObject global) {
   static const JSFunctionSpec functions[] = {
     JS_FN("on_show_frame", js_method<on_show_frame>, 1, 0),
@@ -218,6 +329,7 @@ bool init_global(JSContext *cx, JS::HandleObject global) {
     JS_FN("gc", js_method<js_gc>, 0, 0),
     JS_FS_END
   };
-  return JS::InitRealmStandardClasses(cx) && JS_DefineFunctions(cx, global, functions);
+  return JS::InitRealmStandardClasses(cx) && JS_DefineFunctions(cx, global, functions) &&
+         register_global_bindings(cx, global);
 }
 }
