@@ -3,6 +3,7 @@
 #include "shader_registry.h"
 #include "nv12_shader.h"
 #include "../rgba_pixels.h"
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <limits>
@@ -21,7 +22,7 @@ const char *validate(const ImageKey &key, PixelRows rows, ValidRows &valid) {
     return "invalid-image";
   // Both the SDL transfer allocation size and packed byte count must fit Uint32.
   std::uint64_t bytes = 0;
-  if (!freej_ops::image_bytes(width, height, std::numeric_limits<Uint32>::max(), bytes))
+  if (!rgba_resource_bytes(width, height, bytes))
     return "size-overflow";
   switch (key.layout.format) {
     case freej_engine::FrameFormat::rgba32:
@@ -90,6 +91,10 @@ struct UploadCache::Entry {
   bool frozen = false;
   bool retained_svg = false;
   std::weak_ptr<const freej_engine::Frame> svg_publication;
+  bool compatible(const ImageKey &other) const {
+    return key.epoch==other.epoch && key.layout.format==other.layout.format &&
+           key.layout.width==other.layout.width && key.layout.height==other.layout.height;
+  }
   ~Entry() {
     if (command) SDL_CancelGPUCommandBuffer(command);
     if (fence) {
@@ -212,6 +217,20 @@ UploadResult UploadCache::lookup(const FrozenDraw &draw, PixelEncoding encoding)
   }
   return {nullptr,"cache-miss"};
 }
+UploadCache::Entries::iterator UploadCache::reusable_rgba(const ImageKey &key,const std::vector<Entry*> &claimed,bool allow_frozen) {
+  auto streaming=entries_.end(), frozen=entries_.end();
+  for (auto it=entries_.begin();it!=entries_.end();++it) {
+    const auto &entry=*it;
+    if (entry->planes || entry.use_count()!=1 || entry->fence || !entry->compatible(key) ||
+        std::find(claimed.begin(),claimed.end(),entry.get())!=claimed.end()) continue;
+    // Keep an unrelated frozen publication unless there is allocation pressure.
+    if (entry->key.incarnation==key.incarnation) return it;
+    if (!entry->frozen && streaming==entries_.end()) streaming=it;
+    if (entry->frozen && frozen==entries_.end()) frozen=it;
+  }
+  return streaming!=entries_.end() || !allow_frozen ? streaming : frozen;
+}
+
 UploadCache::Estimate UploadCache::estimate(const std::vector<FrozenDraw> &draws) {
   if (!DeviceOwner::is_native_thread()) return {0,"owner-thread"};
   if (draws.size()>256) return {0,"draw-limit"};
@@ -228,25 +247,21 @@ UploadCache::Estimate UploadCache::estimate(const std::vector<FrozenDraw> &draws
     requested.push_back(draw.image);
     bool found=false; for (const auto &entry : entries_) if (entry->key==draw.image) found=true;
     if (found) continue;
-    for (const auto &entry : entries_) {
-      bool used=false; for (auto *p : claimed) if (p==entry.get()) used=true;
-      const auto &planes=draw.frame->planes;
-      const bool compatible=planes ? entry->planes && entry->plane_width==planes->pitch() &&
-        entry->plane_height==planes->height+(planes->height+1)/2 : !entry->planes;
-      if (compatible && !used && entry.use_count()==1 && !entry->fence &&
-          (!entry->frozen || entry->key.incarnation==draw.image.incarnation) &&
-          entry->key.layout.width==draw.image.layout.width && entry->key.layout.height==draw.image.layout.height) {
-        claimed.push_back(entry.get()); found=true; break;
-      }
+    const auto &planes=draw.frame->planes;
+    const auto reusable=planes ? std::find_if(entries_.begin(),entries_.end(),[&](const auto &entry) {
+      return entry.use_count()==1 && !entry->fence && entry->planes && entry->compatible(draw.image) &&
+             entry->plane_width==planes->pitch() && entry->plane_height==planes->height+(planes->height+1)/2 &&
+             std::find(claimed.begin(),claimed.end(),entry.get())==claimed.end();
+    }) : reusable_rgba(draw.image,claimed,false);
+    if (reusable!=entries_.end()) {
+      claimed.push_back(reusable->get());
+      continue;
     }
-    if (!found) {
-      if (entries_.size()+ ++additions>256) return {0,"source-limit"};
-      const auto bytes=draw.frame->planes ?
-        std::uint64_t(draw.image.layout.width)*draw.image.layout.height*4+draw.frame->planes->upload_bytes()*2 :
-        std::uint64_t(draw.image.layout.width)*draw.image.layout.height*8;
-      if (bytes>std::numeric_limits<std::uint64_t>::max()-result.bytes) return {0,"size-overflow"};
-      result.bytes+=bytes;
-    }
+    if (entries_.size()+ ++additions>256) return {0,"source-limit"};
+    std::uint64_t rgba=0;
+    if (!rgba_resource_bytes(draw.image.layout.width,draw.image.layout.height,rgba) ||
+        !add_upload_bytes(result.bytes,rgba,planes ? planes->upload_bytes() : 0))
+      return {0,"size-overflow"};
   }
   return result;
 }
@@ -286,25 +301,15 @@ UploadResult UploadCache::get(const ImageKey &key, PixelRows rows, Retention ret
   // Reserve host bookkeeping before making driver allocations or submitting.
   std::shared_ptr<Entry> entry;
   if (budget_) {
+    std::uint64_t bytes=0;
+    if (!add_upload_bytes(bytes,valid.bytes)) return {nullptr,"size-overflow"};
     poll();
-    auto reusable=entries_.end(), frozen=entries_.end();
-    for (auto it=entries_.begin(); it!=entries_.end(); ++it) {
-      const auto &candidate=*it;
-      if(candidate->planes || candidate.use_count()!=1 || candidate->fence ||
-         candidate->key.layout.width!=key.layout.width || candidate->key.layout.height!=key.layout.height)continue;
-      // Recycle superseded generations before borrowing another source's
-      // image. Moving inputs also recycle each other's idle storage.
-      if(candidate->key.incarnation==key.incarnation){reusable=it;break;}
-      if(!candidate->frozen && reusable==entries_.end())reusable=it;
-      if(candidate->frozen && frozen==entries_.end())frozen=it;
-    }
-    if(reusable==entries_.end() && (!fits(*budget_,std::uint64_t(valid.bytes)*2) || entries_.size()>=256))
-      reusable=frozen;
+    const auto reusable=reusable_rgba(key,{},!fits(*budget_,bytes) || entries_.size()>=256);
     if(reusable!=entries_.end()) {
       entry=std::move(*reusable);
       entries_.erase(reusable);
     }
-    if (!entry && !fits(*budget_,std::uint64_t(valid.bytes)*2)) return {nullptr,"byte-budget"};
+    if (!entry && !fits(*budget_,bytes)) return {nullptr,"byte-budget"};
     if (!entry && entries_.size()>=256) return {nullptr,"source-limit"};
   }
   try {
@@ -364,20 +369,21 @@ UploadResult UploadCache::get_nv12(const FrozenDraw &draw) {
   const auto cached=lookup(draw);
   if(cached || std::string(cached.reason)!="cache-miss")return cached;
   const auto &p=*draw.frame->planes;
-  const auto bytes=std::uint64_t(draw.image.layout.width)*draw.image.layout.height*4;
+  std::uint64_t bytes=0,required=0;
   const auto packed=p.upload_bytes();
-  if(packed>UINT32_MAX || bytes>UINT32_MAX)return {nullptr,"size-overflow"};
+  if(packed>UINT32_MAX || !rgba_resource_bytes(draw.image.layout.width,draw.image.layout.height,bytes) ||
+     !add_upload_bytes(required,bytes,packed))return {nullptr,"size-overflow"};
   std::shared_ptr<Entry> entry;
   if(budget_) {
     poll();
     for(auto it=entries_.begin();it!=entries_.end();++it) {
       if(it->use_count()==1 && !(*it)->fence && (*it)->planes &&
          (*it)->plane_width==p.pitch() && (*it)->plane_height==p.height+(p.height+1)/2 &&
-         (*it)->key.layout.width==draw.image.layout.width && (*it)->key.layout.height==draw.image.layout.height) {
+         (*it)->compatible(draw.image)) {
         entry=std::move(*it);entries_.erase(it);break;
       }
     }
-    if(!entry && !fits(*budget_,bytes+packed*2))return {nullptr,"byte-budget"};
+    if(!entry && !fits(*budget_,required))return {nullptr,"byte-budget"};
   }
   if(!entry && entries_.size()>=256)return {nullptr,"source-limit"};
   if(!nv12_pipeline_)nv12_pipeline_=std::make_shared<Nv12Pipeline>(device_);

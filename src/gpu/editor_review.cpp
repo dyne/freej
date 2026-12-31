@@ -7,7 +7,7 @@
 namespace freej_gpu {
 namespace {
 class Review final : public freej_edit::ReviewGpu {
-  DeviceOwner owner_;
+  DeviceOwner owner_{configured_editor_budget()};
   std::unique_ptr<EditorPreviewSession> session_;
   EditorPreviewOutput frame_;
   SDL_Window *window_;
@@ -17,6 +17,7 @@ class Review final : public freej_edit::ReviewGpu {
   std::vector<unsigned char> cached_;
   std::uint64_t presents_=0,ui_bytes_=0,preparations_=0;
   std::uint64_t ui_peak_bytes_=0;
+  const char *failure_reason_="review-submit";
   void clear_ui(SDL_GPUDevice *d) {
     if(ui_)SDL_ReleaseGPUTexture(d,ui_);
     if(transfer_)SDL_ReleaseGPUTransferBuffer(d,transfer_);
@@ -39,9 +40,9 @@ public:
         (unsigned long long)presents_,(unsigned long long)preparations_,(unsigned long long)ui_bytes_,(unsigned long long)stats.download_bytes);
     std::uint64_t uploaded=0;
     owner_.operate(owner_.generation(),[&](auto*){uploaded=owner_.resources(owner_.generation()).uploads().upload_bytes;});
-    freej_edit::PlayDiagnostics::print("review_gpu draws=%llu pipeline_builds=%llu source_upload_bytes=%llu ui_peak_bytes=%llu canvas_peak_bytes=%llu",
+    freej_edit::PlayDiagnostics::print("review_gpu draws=%llu pipeline_builds=%llu source_upload_bytes=%llu ui_peak_bytes=%llu canvas_peak_bytes=%llu canvas_budget_bytes=%llu",
         (unsigned long long)owner_.editor_draws(),(unsigned long long)owner_.editor_pipeline_builds(),(unsigned long long)uploaded,
-        (unsigned long long)ui_peak_bytes_,(unsigned long long)stats.peak_bytes);
+        (unsigned long long)ui_peak_bytes_,(unsigned long long)stats.peak_bytes,(unsigned long long)stats.limit);
     session_->release(frame_);session_.reset();
     owner_.operate(owner_.generation(),[&](auto *d){
       clear_ui(d);
@@ -53,14 +54,17 @@ public:
   }
   void expect(const freej_engine::CompositionRequest &r) override {session_->expect(r);}
   void poll() override {session_->poll();}
+  const char *failure_reason() const override {return failure_reason_;}
   Present prepare(const freej_engine::CompositionLease &frame) override {
+    failure_reason_="review-submit";
     session_->release(frame_);session_->poll();
     frame_=session_->submit(frame);++preparations_;
     if(frame_.token)return Present::submitted;
-    const std::string reason=session_->reason();
-    // A cached idle slot can keep an otherwise eligible resized canvas over
-    // budget indefinitely. Materialize its prepared sources on CPU instead.
-    return reason=="queue-full"?Present::deferred:Present::failed;
+    const std::string_view reason=session_->reason();
+    if (reason=="byte-budget" || reason=="source-limit") failure_reason_=session_->reason();
+    // Retry this prepared picture after its predecessor's fence. Persistent
+    // failures still take the existing immutable CPU fallback.
+    return reason=="queue-full" || reason=="byte-budget-pending" ? Present::deferred : Present::failed;
   }
   Present present(SDL_Surface *surface,const SDL_FRect &image) override {
     if(!session_->current(frame_) || !surface || surface->w>8192 || surface->h>8192)return Present::failed;

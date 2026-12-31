@@ -1068,7 +1068,9 @@ beside `live.yaml`.
 
 The report lists `composition` and `video_encoder`.
 `composition_gpu_frames` counts pictures read back for delivery and
-`composition_gpu_draws` counts submitted layer draws. An empty timeline
+`composition_gpu_draws` counts submitted layer draws. Vulkan delivery also
+reports `composition_gpu_peak_bytes` and `composition_gpu_budget_bytes`
+for the compositor's payload allocations. An empty timeline
 interval can produce a GPU picture with zero layer draws. To inspect draws
 by frame, add `--frame-stats=NEW_FILE` before `--gpu` and look for the
 `cpu_submit` spans with a source frame number. This records submitted work
@@ -1080,6 +1082,28 @@ identifies the fallback.
 An explicit Vulkan request fails when the backend is compiled out or when
 an eligible timeline cannot open the backend. A runtime failure or
 interruption leaves any previous destination in place.
+
+FreeJ gives each Vulkan editor compositor a 64 MiB limit by default. To
+render a 3840 × 2160 canvas with a single native-resolution source and
+readback, allow 192 MiB on a device with enough memory:
+
+```bash
+FREEJ_EDITOR_GPU_BUDGET_MIB=192 freej --gpu=vulkan edit render cut.yaml -o cut.mkv --json
+```
+
+Set `FREEJ_EDITOR_GPU_BUDGET_MIB` before launch. It accepts a whole number
+from 1 to 1024 MiB. An unset or invalid value selects 64 MiB. The limit
+counts source textures, coordinate maps, upload buffers, output textures,
+composition scratch, readback buffers and any of these allocations still
+held by earlier frames. Driver overhead and review-window UI allocations
+have separate costs. SDL does not report free memory for the selected GPU,
+so a setting controls FreeJ's allocations and cannot guarantee that the
+driver will have room. If the timeline's frame working set exceeds the
+limit, the editor uses CPU composition.
+Interactive review can wait for an earlier submission to retire before it
+prepares another GPU frame. Review diagnostics include the canvas peak,
+budget and reason for a CPU fallback. A Vulkan export that cannot finish
+after admission fails with an output error and preserves the destination.
 
 The default is `--gpu off`; `auto` keeps unqualified hardware on CPU because
 the shipped qualification table is empty. Force `--gpu off` on the next launch

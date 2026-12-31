@@ -79,6 +79,130 @@ void cpu_controls(const Project &p) {
   }
 }
 #ifdef FREEJ_EDITOR_GPU
+SequencePreview budget_picture(unsigned width,unsigned height,std::uint64_t incarnation) {
+  const auto frame=[](unsigned w,unsigned h,std::uint64_t id,std::uint32_t pixel) {
+    auto storage=std::make_shared<Frame>();
+    storage->layout={w,h,std::size_t(w)*4,FrameFormat::rgba32};
+    storage->generation=1;
+    storage->source_incarnation=id;
+    storage->pixels.assign(std::size_t(w)*h,pixel);
+    return storage;
+  };
+  SequencePreview preview;
+  preview.width=width;
+  preview.height=height;
+  SequencePreviewDraw draw;
+  draw.draw.alpha=Rational(1);
+  draw.source=frame(width,height,incarnation,0xff123456);
+  draw.coordinates=frame(std::max(width,height),2,incarnation+1,0xff0000ff);
+  preview.draws.push_back(std::move(draw));
+  return preview;
+}
+
+void budget_controls() {
+  using namespace freej_gpu;
+  constexpr std::uint64_t rgba=3840*2160*4, coordinates=3840*2*4;
+  constexpr auto exact=5*rgba+2*coordinates;
+  const auto uhd=budget_picture(3840,2160,1);
+  {
+    DeviceOwner owner(exact-1);
+    owner.start(Mode::vulkan);
+    require(owner.state()==DeviceState::ready,"one-byte-short budget fixture device");
+    const auto refused=render_editor_preview(owner,1,uhd,true);
+    require(!refused.token && std::string_view(refused.reason)=="byte-budget","one byte short allocated UHD");
+    require(owner.resource_stats().allocations==0 && owner.resource_stats().bytes==0,"budget rejection touched driver allocations");
+  }
+  DeviceOwner owner(exact);
+  const auto probe=owner.start(Mode::vulkan);
+  require(owner.state()==DeviceState::ready,"exact budget fixture device");
+  const auto epoch=probe.generation;
+  const auto hd=budget_picture(1920,1080,3);
+  struct ReleaseHold {
+    DeviceOwner &owner;
+    std::uint64_t epoch;
+    ~ReleaseHold() {
+      owner.operate(epoch,[&](auto*){owner.resources(epoch).hold_completions(false);});
+    }
+  } cleanup{owner,epoch};
+  // Leave two completed, compatible HD target slots cached before the seek.
+  const auto warm=render_editor_preview(owner,1,hd,true);
+  const auto warm_second=render_editor_preview(owner,1,hd,true);
+  require(warm.token && warm_second.token,"warm two target slots");
+  owner.operate(epoch,[&](auto*){
+    auto &pool=owner.resources(epoch);
+    require(pool.drain() && pool.release(warm.token) && pool.release(warm_second.token),"retire warm target slots");
+  });
+  owner.operate(epoch,[&](auto*){owner.resources(epoch).hold_completions(true);});
+  const auto older=render_editor_preview(owner,1,hd,true);
+  require(bool(older.token),older.reason);
+  owner.operate(epoch,[&](auto*){
+    auto &pool=owner.resources(epoch);
+    require(pool.release(older.token) && pool.drain(),"release and signal HD budget fixture");
+    pool.poll();
+  });
+  const auto held=owner.resource_stats();
+  require(held.inflight==1 && held.held_signals>0,"old generation fixture was not held");
+  const auto overlap=render_editor_preview(owner,1,uhd,true);
+  require(!overlap.token && std::string_view(overlap.reason)=="byte-budget-pending","overlap omitted retained HD resources");
+  const auto pressured=owner.resource_stats();
+  require(pressured.allocations==held.allocations && pressured.bytes<held.bytes && pressured.inflight==1,
+          "resize must evict idle resources without allocating or overwriting held resources");
+  const auto deferred=render_editor_preview(owner,1,hd,true);
+  require(!deferred.token && std::string_view(deferred.reason)=="byte-budget-pending",
+          "pressure did not reduce admission to one slot");
+  owner.operate(epoch,[&](auto*){
+    auto &pool=owner.resources(epoch);
+    pool.hold_completions(false);
+    pool.poll();
+  });
+  const auto frame=render_editor_preview(owner,1,uhd,true);
+  require(bool(frame.token),frame.reason);
+  owner.operate(epoch,[&](auto*){
+    auto &pool=owner.resources(epoch);
+    require(pool.stats().bytes==exact && pool.stats().peak_bytes==exact,"admission and allocated UHD bytes diverged");
+    require(pool.drain(),"UHD readback fence");
+    std::vector<unsigned char> output;
+    require(pool.read(frame.token,output) && output.size()==rgba,"native UHD readback extent");
+    constexpr std::array<unsigned char,4> sample{0x12,0x34,0x56,0xff};
+    require(std::equal(sample.begin(),sample.end(),output.begin()) &&
+            std::equal(sample.begin(),sample.end(),output.end()-4),"UHD draw samples");
+    require(pool.release(frame.token),"release UHD frame");
+    require(pool.stats().inflight==0,"budget fixture left a frame in flight");
+  });
+  const auto settled=owner.resource_stats();
+  for (int n=0;n<3;++n) {
+    const auto reused=render_editor_preview(owner,1,uhd,true);
+    require(bool(reused.token),reused.reason);
+    owner.operate(epoch,[&](auto*){
+      auto &pool=owner.resources(epoch);
+      require(pool.drain() && pool.release(reused.token),"repeated UHD retirement");
+      require(pool.stats().allocations==settled.allocations && pool.stats().bytes==exact &&
+              pool.stats().inflight==0,"repeated UHD did not settle into the same allocation");
+    });
+  }
+  owner.operate(epoch,[&](auto*){owner.resources(epoch).fail_allocation_after(1);});
+  const auto allocation=render_editor_preview(owner,1,hd,true);
+  require(!allocation.token && std::string_view(allocation.reason)=="download-allocation","resize allocation fault not exercised");
+  require(owner.resource_stats().inflight==0 && owner.resource_stats().bytes<exact,"partial allocation retained a slot");
+  owner.operate(epoch,[&](auto*){owner.resources(epoch).fail_allocation_after(-1);});
+  const auto recovered=render_editor_preview(owner,1,uhd,true);
+  require(bool(recovered.token),recovered.reason);
+  owner.lose();
+  const auto lost=owner.resource_stats();
+  require(lost.bytes==0 && lost.inflight==0 && lost.allocations==lost.releases,"lost device retained payload charges");
+  const auto resumed=owner.start(Mode::vulkan);
+  require(owner.state()==DeviceState::ready && resumed.generation!=epoch,"budget fixture did not replace lost device");
+  const auto restarted=render_editor_preview(owner,1,uhd,true);
+  require(bool(restarted.token),restarted.reason);
+  owner.operate(resumed.generation,[&](auto*){
+    auto &pool=owner.resources(resumed.generation);
+    std::vector<unsigned char> bytes;
+    require(!pool.read(recovered.token,bytes) && !pool.release(recovered.token),"new device reused a stale token");
+    require(pool.drain() && pool.release(restarted.token),"restarted UHD fence");
+  });
+  require(owner.retire() && owner.resource_stats().bytes==0,"retired pool retained bytes");
+}
+
 void gpu_controls(const Project &p,freej_gpu::DeviceOwner &owner) {
   using namespace freej_gpu;
   auto r=p.request(0,11),b=p.request(1,11),c=p.request(2,11);
@@ -167,13 +291,13 @@ int main(int argc,char **argv) {
     if(controls) {
       cpu_controls(p);
 #ifdef FREEJ_EDITOR_GPU
-      if(gpu)gpu_controls(p,owner);
+      if(gpu){gpu_controls(p,owner);budget_controls();}
 #endif
     }
     Json::Array barriers;
     if(controls)for(const auto *name:{"source-lease","coordinate-lease","payload-lease","gap-payload","cancelled-seek","watchdog-retry"})barriers.emplace_back(name);
 #ifdef FREEJ_EDITOR_GPU
-    if(controls && gpu)for(const auto *name:{"real-held-fences","bounded-source-work","stop-without-fence-wait","fence-admission-release","stale-seek","epoch-A-B-A","stale-reload","failed-submit-retry","device-epoch-retry"})barriers.emplace_back(name);
+    if(controls && gpu)for(const auto *name:{"real-held-fences","bounded-source-work","stop-without-fence-wait","fence-admission-release","stale-seek","epoch-A-B-A","stale-reload","failed-submit-retry","device-epoch-retry","uhd-byte-budget"})barriers.emplace_back(name);
 #endif
     Json report=Json::Object{{"gpu",gpu},{"device",device},{"frames",std::move(frames)},{"controls",controls},{"barriers",std::move(barriers)},{"width",p.layout().width},{"height",p.layout().height}};
     std::ofstream(destination/"report.json")<<report.dump()<<'\n';std::cout<<"PASS preview lifetime frames="<<p.output_count()<<" gpu="<<gpu<<" controls="<<controls<<'\n';

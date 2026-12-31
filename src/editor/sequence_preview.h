@@ -1,6 +1,7 @@
 #pragma once
 #include "sequence_placement.h"
 #include "render.h"
+#include "../gpu/resource_budget.h"
 #include <cstring>
 
 namespace freej_edit {
@@ -9,7 +10,8 @@ inline void require_sequence_scripts(const Project &p) {
     throw Error("authorization_required","/show","use --allow-scripts to evaluate JavaScript in this project");
 }
 
-inline const char *sequence_preview_reason(const Project &p,const SequenceLayout &layout,bool delivery_color=false) {
+inline const char *sequence_preview_reason(const Project &p,const SequenceLayout &layout,bool delivery_color=false,
+    bool download=false,std::uint64_t budget=freej_gpu::configured_editor_budget()) {
   if(!p.sequence)return "editor-not-sequence";
   if(delivery_color)return "editor-color-policy";
   if(layout.width<=0 || layout.height<=0 || layout.width>8192 || layout.height>8192)return "editor-output-extent";
@@ -17,7 +19,12 @@ inline const char *sequence_preview_reason(const Project &p,const SequenceLayout
   if(layout.scene || !p.geometry_cues.empty())return "editor-artwork";
   if(!p.mixers.empty())return "editor-mixer";
   if(!p.effects.empty() || !p.before_titles.empty() || !p.after_titles.empty() || !p.track_effects.empty() || p.picture_fade_out.num)return "editor-effects";
-  struct Event {Rational at;std::int64_t bytes;int count;};std::vector<Event> events;
+  using namespace freej_gpu;
+  std::uint64_t canvas=0,coordinates=0,bytes=0;
+  if (!rgba_resource_bytes(layout.width,layout.height,canvas) ||
+      !rgba_resource_bytes(std::max(layout.width,layout.height),2,coordinates) ||
+      !add_frame_bytes(bytes,canvas,true,true,download)) return "editor-size-overflow";
+  struct Event {Rational at;std::uint64_t bytes;int count;};std::vector<Event> events;
   for(const auto &c:p.clips)if(c.kind=="video") {
     if(!c.effects.empty())return "editor-clip-effects";
     if(layout.placement(c).lanczos.value_or(c.lanczos))return "editor-lanczos";
@@ -26,16 +33,24 @@ inline const char *sequence_preview_reason(const Project &p,const SequenceLayout
     if(!s.has("width") || !s.has("height"))return "editor-source-extent";
     const auto *w=std::get_if<std::int64_t>(&s.at("width").value),*h=std::get_if<std::int64_t>(&s.at("height").value);
     if(!w || !h || *w<1 || *h<1 || *w>8192 || *h>8192)return "editor-source-extent";
-    const auto bytes=(*w)*(*h)*8+std::int64_t(std::max(layout.width,layout.height))*16;
-    events.push_back({c.at,bytes,1});events.push_back({c.at+(c.end-c.begin),-bytes,-1});
+    std::uint64_t image=0,upload=0;
+    if (!rgba_resource_bytes(*w,*h,image) || !add_upload_bytes(upload,image) || !add_upload_bytes(upload,coordinates))
+      return "editor-size-overflow";
+    events.push_back({c.at,upload,1});events.push_back({c.at+(c.end-c.begin),upload,-1});
   }
   std::sort(events.begin(),events.end(),[](const auto &a,const auto &b){return a.at==b.at?a.count<b.count:a.at<b.at;});
-  std::int64_t bytes=std::int64_t(layout.width)*layout.height*8;int count=0;
-  if(bytes>64*1024*1024)return "editor-byte-budget";
+  // This is the working set of one frame. ResourcePool adds the actual
+  // charges for older generations, retained slots and pending transfers.
+  int count=0;
+  if(bytes>budget)return "editor-byte-budget";
   for(const auto &event:events) {
-    bytes+=event.bytes;count+=event.count;
+    if(event.count<0) {
+      if(event.bytes>bytes)return "editor-size-overflow";
+      bytes-=event.bytes;
+    } else if(!add_resource_bytes(bytes,event.bytes))return "editor-size-overflow";
+    count+=event.count;
     if(count>128)return "editor-source-limit";
-    if(bytes>64*1024*1024)return "editor-byte-budget";
+    if(bytes>budget)return "editor-byte-budget";
   }
   return "none";
 }

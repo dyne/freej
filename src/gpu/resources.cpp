@@ -1,6 +1,7 @@
 #include "resources.h"
 #include "device_owner.h"
 #include "shader_registry.h"
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -25,7 +26,11 @@ struct ResourcePool::Slot {
   std::vector<UploadResult> sources;
   std::shared_ptr<const void> admission;
 };
-struct ResourcePool::Output { std::vector<Slot> slots;bool detached=false;explicit Output(unsigned count=2):slots(count){} };
+struct ResourcePool::Output {
+  std::vector<Slot> slots;
+  bool detached=false, single_slot=false;
+  explicit Output(unsigned count=2):slots(count){}
+};
 struct ResourcePool::Presentation {
   SDL_GPUDevice *device;
   SDL_GPUTextureFormat format;
@@ -197,7 +202,8 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
   if(pressure_){--pressure_;return {{},pressure_budget_?"byte-budget":"queue-full"};}
 #endif
   if (sources.size()>256) return {{},"draw-limit"};
-  if (!output || !width || !height || std::uint64_t(width)*height>std::numeric_limits<Uint32>::max()/4) return {{},"invalid-target"};
+  std::uint64_t bytes=0;
+  if (!output || !rgba_resource_bytes(width,height,bytes)) return {{},"invalid-target"};
   if (serial_==std::numeric_limits<std::uint64_t>::max()) return {{},"serial-exhausted"};
   poll();
   auto it=outputs_.find(output);
@@ -211,8 +217,18 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
     for (auto &candidate:it->second->slots) reset(candidate);
     outputs_.erase(it);
   } }};
+  auto &entry=*it->second;
+  const bool editor=kind==Target::editor;
+  if (editor && entry.single_slot && std::any_of(entry.slots.begin(),entry.slots.end(),
+      [](const auto &candidate){return candidate.state!=Slot::idle;}))
+    return {{},"byte-budget-pending"};
   Slot *slot=nullptr;
-  for (auto &candidate:it->second->slots) if (candidate.state==Slot::idle) { slot=&candidate;break; }
+  for (auto &candidate:entry.slots) if (candidate.state==Slot::idle) {
+    if (!slot) slot=&candidate;
+    if (editor && candidate.target && candidate.width==width && candidate.height==height &&
+        (download || !candidate.download)) {slot=&candidate;break;}
+    if (!editor) break;
+  }
   if (!slot) return {{},"queue-full"};
   if (slot->width!=width || slot->height!=height || (!download && slot->download)) reset(*slot);
   std::vector<UploadResult> images;
@@ -225,16 +241,37 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
   auto estimate=uploads_.estimate(sources);
   if (std::string(estimate.reason)=="source-limit") { uploads_.evict_idle(sources);estimate=uploads_.estimate(sources); }
   if (std::string(estimate.reason)!="none") return {{},estimate.reason};
-  const auto bytes=std::uint64_t(width)*height*4;
   const bool history=kind==Target::history;
   if(history && bytes>stats_.limit/2)return {{},"byte-budget"};
   const auto reserve=history_reserve(output,history && !download && !scratch && !slot->scratch?bytes:0);
-  const auto output_bytes=(slot->target ? 0:bytes)+(download && !slot->download ? bytes:0)+(scratch && !slot->scratch ? bytes:0)+reserve;
-  if (estimate.bytes>std::numeric_limits<std::uint64_t>::max()-output_bytes) return {{},"size-overflow"};
-  if (!fits(stats_,estimate.bytes+output_bytes)) {
+  auto output_bytes=reserve;
+  if (!add_frame_bytes(output_bytes,bytes,!slot->target,scratch && !slot->scratch,download && !slot->download))
+    return {{},"size-overflow"};
+  auto required=output_bytes;
+  if (!add_resource_bytes(required,estimate.bytes)) return {{},"size-overflow"};
+  if (editor && !fits(stats_,required)) {
+    // Drop idle canvases before evicting source storage that this frame may
+    // reuse. Busy slots still own their targets, source leases and fences.
+    for (auto &[id,other]:outputs_) for (auto &candidate:other->slots) {
+      if (&candidate!=slot && candidate.state==Slot::idle && candidate.target && !fits(stats_,required))
+        reset(candidate);
+    }
+  }
+  if (!fits(stats_,required)) {
     uploads_.evict_idle(sources);
     estimate=uploads_.estimate(sources);
-    if (!fits(stats_,estimate.bytes+output_bytes)) return {{},"byte-budget"};
+    if (std::string_view(estimate.reason)!="none") return {{},estimate.reason};
+    required=output_bytes;
+    if (!add_resource_bytes(required,estimate.bytes)) return {{},"size-overflow"};
+    if (!fits(stats_,required)) {
+      if (editor && std::any_of(entry.slots.begin(),entry.slots.end(),[](const auto &candidate) {
+            return candidate.state==Slot::submitted && candidate.released && !candidate.completed;
+          })) {
+        entry.single_slot=true;
+        return {{},"byte-budget-pending"};
+      }
+      return {{},"byte-budget"};
+    }
   }
   // Admission above includes every source upload/texture and target/download.
   // Cached hits are pinned before misses can recycle any idle source entry.
@@ -439,7 +476,9 @@ bool ResourcePool::prepare_graph_uploads(std::uint64_t output,const std::vector<
     bool duplicate=false;
     for(unsigned j=0;j<i;++j)if(sources[j].frame && sources[j].image==sources[i].image) {duplicate=true;break;}
     if(!duplicate) {
-      bytes+=std::uint64_t(sources[i].image.layout.width)*sources[i].image.layout.height*8;
+      std::uint64_t rgba=0;
+      if (!rgba_resource_bytes(sources[i].image.layout.width,sources[i].image.layout.height,rgba) ||
+          !add_upload_bytes(bytes,rgba)) return false;
       ++additions;
     }
   }

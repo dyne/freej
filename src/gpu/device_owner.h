@@ -36,7 +36,7 @@ class EditorRenderer;
 // Callers must release engine/JS/list/surface locks before synchronous dispatch.
 class DeviceOwner final {
 public:
-    DeviceOwner();
+    explicit DeviceOwner(std::uint64_t default_byte_limit=0);
     ~DeviceOwner();
     DeviceOwner(const DeviceOwner&)=delete;
     DeviceOwner& operator=(const DeviceOwner&)=delete;
@@ -94,6 +94,7 @@ private:
     SDL_PropertiesID props_=0;
     SDL_SharedObject *loader_=nullptr;
     SDL_GPUDevice *device_=nullptr;
+    std::uint64_t default_byte_limit_;
     std::shared_ptr<ResourceStats> resource_stats_;
     std::unique_ptr<ResourcePool> resources_;
     std::shared_ptr<TransitionRenderer> transition_renderer_;

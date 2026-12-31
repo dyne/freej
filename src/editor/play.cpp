@@ -226,7 +226,7 @@ struct Devices {
     if (named) set_note_window_minimum(false);
     if(options.mode && options.mode!=GpuMode::off) {
       const auto *reason=sequence_preview_reason(p,layout);
-      auto choice=choose_editor_gpu(*options.mode,bool(options.factory),std::strcmp(reason,"none") ? "editor-ineligible" : nullptr);
+      auto choice=choose_editor_gpu(*options.mode,bool(options.factory),std::strcmp(reason,"none") ? reason : nullptr);
       gpu=select_review_gpu(window.get(),options,choice);
       if(choice.reason) PlayDiagnostics::print("review_gpu fallback=%s",choice.reason);
     }
@@ -945,7 +945,10 @@ private:
       // A committed reload has its own revision and must keep that identity.
       if(accepted_ && accepted_->request.revision==current_->request.revision && accepted_->request.epoch==current_->request.epoch)current_=accepted_;
     }
-    if(devices_.gpu && current_->prepared_views.empty())devices_.use_cpu("editor-ineligible");
+    if(devices_.gpu && current_->prepared_views.empty()) {
+      const auto *reason=sequence_preview_reason(*p_,p_->layouts[layout_]);
+      devices_.use_cpu(std::strcmp(reason,"none") ? reason : "editor-ineligible");
+    }
     const auto t=current_->request.begin;
     const auto &layout=p_->layouts[layout_];
     const auto &project=std::get<std::string>(p_->document.at("id").value);
@@ -969,7 +972,10 @@ private:
         try {devices_.gpu_state=devices_.gpu->prepare(current_);}
         catch(const std::exception &) {devices_.gpu_state=ReviewGpu::Present::failed;}
         if(devices_.gpu_state!=ReviewGpu::Present::submitted) {
-          if(devices_.gpu_state==ReviewGpu::Present::failed)devices_.presentation_failed=true;
+          if(devices_.gpu_state==ReviewGpu::Present::failed) {
+            devices_.presentation_failed=true;
+            devices_.gpu_failure_reason=devices_.gpu->failure_reason();
+          }
           if(devices_.gpu_state==ReviewGpu::Present::failed)display();
           return;
         }

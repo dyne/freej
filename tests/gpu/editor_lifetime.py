@@ -61,7 +61,9 @@ for name,doc,mode in (("normal",base,"controls"),("hidden",copy.deepcopy(base),"
     assert ar["frames"]==br["frames"]
     assert [f["end_sample"]-f["first_sample"]for f in br["frames"]]==expected_spans
     assert (a/"audio.f32").read_bytes()==(b/"audio.f32").read_bytes()==expected_pcm
-    if mode=="controls":assert len(ar["barriers"])==6 and len(br["barriers"])==(15 if gpu else 6)
+    if mode=="controls":
+        assert len(ar["barriers"])==6 and len(br["barriers"])==(16 if gpu else 6)
+        assert ("uhd-byte-budget" in br["barriers"])==bool(gpu)
     hashes=[]
     for frame in range(6):
         left=(a/f"frame-{frame}.rgba").read_bytes();right=(b/f"frame-{frame}.rgba").read_bytes();assert left==right,(name,frame)

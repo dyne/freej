@@ -1,4 +1,5 @@
 #include "editor/play_gpu.h"
+#include "editor/sequence_preview.h"
 #include <atomic>
 #include <barrier>
 #include <iostream>
@@ -29,6 +30,48 @@ std::unique_ptr<ExportGpu> solid_export() {
 }
 void require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 
+void budget_policy() {
+  using namespace freej_gpu;
+  for (const auto *invalid : {"", "0", "1025", "192x", "-1", "18446744073709551616"})
+    require(editor_resource_budget(invalid)==64*mib,"unknown device must retain the conservative default");
+  require(editor_resource_budget("1")==mib && editor_resource_budget("192")==192*mib &&
+          editor_resource_budget("1024")==1024*mib,"valid explicit editor budget");
+
+  std::uint64_t bytes=0;
+  require(!rgba_resource_bytes(UINT64_MAX,2,bytes) && !rgba_resource_bytes(1,UINT64_MAX,bytes) &&
+          !rgba_resource_bytes(0,2160,bytes),"RGBA extent validation");
+  bytes=UINT64_MAX-15;
+  require(!add_upload_bytes(bytes,8) && !add_frame_bytes(bytes,8,true,true,false) &&
+          bytes==UINT64_MAX-15,"accounting overflow must preserve the previous charge");
+  bytes=0;
+  require(add_upload_bytes(bytes,64,24) && bytes==112,"NV12 plane, transfer and RGBA sizes");
+
+  Project project;
+  project.sequence=true;
+  SequenceLayout layout;
+  layout.width=3840;
+  layout.height=2160;
+  SequenceClip clip;
+  clip.id="uhd";clip.kind="video";clip.stream=0;clip.end=Rational(1);
+  clip.source.streams={Json::Object{{"width",3840},{"height",2160}}};
+  project.clips.push_back(clip);
+  const auto reason=[&](auto limit,bool download=true) {
+    return std::string_view(sequence_preview_reason(project,layout,false,download,limit));
+  };
+  constexpr std::uint64_t rgba=3840*2160*4, coordinates=3840*2*4;
+  constexpr auto exact=5*rgba+2*coordinates;
+  require(reason(default_resource_budget)=="editor-byte-budget","default admitted a UHD frame");
+  require(reason(exact)=="none" && reason(exact-1)=="editor-byte-budget","UHD export working-set boundary");
+  require(reason(exact-rgba,false)=="none" && reason(exact-rgba)=="editor-byte-budget","readback accounted separately");
+  clip.id="hd";
+  clip.at=Rational(1);
+  clip.source.streams={Json::Object{{"width",1920},{"height",1080}}};
+  project.clips.push_back(clip);
+  require(reason(exact)=="none","sequential UHD and HD charged as overlapping");
+  project.clips.back().at=Rational(1,2);
+  require(reason(exact)=="editor-byte-budget","overlapping UHD and HD omitted a source");
+}
+
 void concurrent_exports(const std::filesystem::path &project,const std::filesystem::path &root) {
   auto a=load_project(project),b=load_project(project);
   std::barrier both(2);
@@ -49,6 +92,7 @@ void concurrent_exports(const std::filesystem::path &project,const std::filesyst
 }
 }
 int main(int argc,char **argv){
+  budget_policy();
   for (const char *reason : {static_cast<const char *>(nullptr),"editor-effects"}) {
     for (auto mode : {GpuMode::automatic,GpuMode::off,GpuMode::presentation_only}) {
       require(!select_review_gpu(nullptr,{mode,usable},choose_editor_gpu(mode,true,reason)),

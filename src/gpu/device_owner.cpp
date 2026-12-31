@@ -40,7 +40,8 @@ bool DeviceOwner::dispatch(const std::function<void()>& work) {
     if (failure) std::rethrow_exception(failure);
     return dispatched && ran; // Also rejects callbacks cancelled by SDL shutdown.
 }
-DeviceOwner::DeviceOwner() {
+DeviceOwner::DeviceOwner(std::uint64_t default_byte_limit)
+    :default_byte_limit_(default_byte_limit ? default_byte_limit : default_resource_budget) {
     if (!is_native_thread()) throw std::logic_error("GPU owner construction requires the native SDL thread");
 }
 DeviceOwner::~DeviceOwner() {
@@ -94,14 +95,14 @@ ResourcePool &DeviceOwner::resources(std::uint64_t generation,std::uint64_t byte
         throw std::logic_error("GPU resources require a current admitted operation");
     if (!resources_) {
         resource_stats_=std::make_shared<ResourceStats>();
-        if (byte_limit) resource_stats_->limit=byte_limit;
+        resource_stats_->limit=byte_limit ? byte_limit : default_byte_limit_;
         resources_=std::make_unique<ResourcePool>(device_,generation,*resource_stats_,[this] { fail(); },[this] { return active_ && state()==DeviceState::ready; });
     } else if (byte_limit && byte_limit!=resource_stats_->limit) throw std::logic_error("live GPU budget cannot change");
     return *resources_;
 }
 ResourceStats DeviceOwner::resource_stats() const {
     if (!is_native_thread()) throw std::logic_error("GPU accounting requires native observation");
-    return resource_stats_ ? *resource_stats_:ResourceStats{};
+    return resource_stats_ ? *resource_stats_:ResourceStats{default_byte_limit_};
 }
 std::uint64_t DeviceOwner::transition_pipeline_builds() const {
     if(!is_native_thread())throw std::logic_error("native transition accounting required");

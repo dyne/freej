@@ -133,13 +133,7 @@ struct PixelStorage {
   PixelEncoding encoding;
 };
 
-inline constexpr bool image_bytes(std::uint64_t width, std::uint64_t height,
-                                  std::uint64_t limit, std::uint64_t &bytes) {
-  if (!width || !height || width > limit / 4 || height > limit / (width * 4))
-    return false;
-  bytes = width * height * 4;
-  return true;
-}
+using freej_pixels::image_bytes;
 
 inline constexpr bool packed_extent(unsigned width, unsigned height) {
   std::uint64_t bytes = 0;

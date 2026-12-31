@@ -8,7 +8,7 @@ namespace {
 // File delivery needs a completed picture in system memory for FFmpeg.
 // Reuse the review shader and the exact same resolved source snapshots.
 class EditorExport final : public freej_edit::ExportGpu {
-  DeviceOwner owner_;
+  DeviceOwner owner_{configured_editor_budget()};
   std::unique_ptr<EditorPreviewSession> session_;
   std::vector<unsigned char> rgba_;
 public:
@@ -21,6 +21,10 @@ public:
   }
 
   std::uint64_t submitted_draws() const override { return owner_.editor_draws(); }
+  std::optional<Memory> memory() const override {
+    const auto stats=owner_.resource_stats();
+    return Memory{stats.peak_bytes,stats.limit};
+  }
 
   const unsigned char *compose(const freej_engine::CompositionLease &tick,std::size_t bytes) override {
     session_->expect(tick->request);

@@ -211,48 +211,76 @@ with x11(root,env,screen='8600x1440x24') as name:
             if fault=='Z':assert 'fallback='not in log
             ui_results.append(dict(case=case,event=event,revision=137,frame=target,decoded=target+1,position=position))
         (root/'ui-fallback.json').write_text(json.dumps(ui_results,indent=2))
-        # Two charged reusable slots must not turn a valid 4K reload into an
-        # endless byte-budget retry. Compare the actual full CPU upload, not
-        # only a scaled window that could conceal an obsolete canvas size.
+        # A tighter cap uses the same full CPU canvas. The default admits
+        # this UHD canvas once the held HD slots can retire and be evicted.
         budget=[];reference=None
-        for mode in ('off','vulkan'):
-            case='budget-'+mode;project=root/(case+'-project.json');doc=copy.deepcopy(base)
+        for mode,limit in (('off',63),('vulkan',63),('vulkan',None)):
+            default_vulkan=mode=='vulkan' and limit is None
+            case='budget-vulkan-default' if default_vulkan else 'budget-'+mode
+            project=root/(case+'-project.json');doc=copy.deepcopy(base)
             doc['layouts'][0]['canvas']=dict(width=720,height=480)
             doc['clips'][0]['transform']['controls']=dict(x=dict(value=23,interpolation='hold',keys=[]))
             project.write_text(json.dumps(doc));control=root/(case+'.control');control.write_text('0')
             trace=root/(case+'.trace');pixels=root/(case+'.argb')
             e=playback_environment(name,root/(case+'.pcm'))
-            e.update(env,DISPLAY=name,LD_PRELOAD=str(barrier),FREEJ_TEST_REVIEW_CONTROL=str(control),FREEJ_TEST_SCREEN_TRACE=str(trace),
+            e.update(env,DISPLAY=name,LD_PRELOAD=str(barrier),FREEJ_TEST_REVIEW_EVENT_TRACE='1',
+                FREEJ_TEST_REVIEW_CONTROL=str(control),FREEJ_TEST_SCREEN_TRACE=str(trace),
                 FREEJ_TEST_SCREEN_TEXTURE=str(pixels),FREEJ_TEST_SCREEN_WIDTH='3840',FREEJ_TEST_SCREEN_HEIGHT='2160')
+            if limit is None:e.pop('FREEJ_EDITOR_GPU_BUDGET_MIB',None)
+            else:e['FREEJ_EDITOR_GPU_BUDGET_MIB']=str(limit)
             executable=driver if mode=='vulkan'else cli
             with owned([str(executable),'edit','play',str(project),'--gpu',mode,'--pause-at','00:00:00','--timings'],root,e,case)as p:
                 win=await_title(display,p,'Paused');resize(display,win,711,415,p)
                 key(display,win,0xff53);await_title(display,p,frame_title(1),'Paused')
-                if mode=='vulkan':control.write_text('H')
-                for n in (2,3):key(display,win,0xff53);await_title(display,p,frame_title(n),'Paused')
-                if mode=='vulkan':until(lambda:any(x['event']=='gpu_fence_held'for x in rows(trace)),p)
-                control.write_text('0');doc['revision']=141;doc['layouts'][0]['canvas']=dict(width=3840,height=2160)
-                doc['clips'][0]['transform']['controls']['x']['value']=69
-                project.write_text(json.dumps(doc));key(display,win,ord('r'))
+                def presentations():return sum(entry['event']=='gpu_presentation' for entry in rows(trace))
+                initial_presents=presentations()
+                try:
+                    if mode=='vulkan':control.write_text('H')
+                    for n in (2,3):key(display,win,0xff53);await_title(display,p,frame_title(n),'Paused')
+                    if mode=='vulkan':until(lambda:any(x['event']=='gpu_fence_held'for x in rows(trace)),p)
+                    if default_vulkan:until(lambda:presentations()>=initial_presents+2,p)
+                    doc['revision']=141;doc['layouts'][0]['canvas']=dict(width=3840,height=2160)
+                    doc['clips'][0]['transform']['controls']['x']['value']=69
+                    project.write_text(json.dumps(doc))
+                    if default_vulkan:
+                        before_reload=presentations()
+                        acknowledged(display,win,p,trace,ord('r'),ord('r'))
+                        # The next event is observed only after reload returns.
+                        acknowledged(display,win,p,trace,ord('x'),ord('x'))
+                        assert presentations()==before_reload
+                        assert 'Reloaded revision 141' not in display.window_title(win)
+                finally:
+                    control.write_text('0')
+                if not default_vulkan:key(display,win,ord('r'))
                 win=await_title(display,p,'Reloaded revision 141',frame_title(3),'Paused')
+                if default_vulkan:until(lambda:presentations()>before_reload,p)
                 capture_window(display,win,root/(case+'-recovered.png'))
                 key(display,win,ord('n'));await_title(display,p,'Add note');key(display,win,ord('b'));key(display,win,0xff0d);await_title(display,p,'Saved note-1')
                 key(display,win,ord('q'));assert p.wait(timeout=5)==0
             pos=json.loads(project.with_name(project.name+'.notes.json').read_text())['notes'][0]['position']
             assert pos['revision']['number']==141 and pos['sequence_time']==q(3,25) and pos['layout']=='Review',pos
-            raw=pixels.read_bytes();assert len(raw)==3840*2160*4
-            if reference is None:reference=raw
-            else:assert raw==reference,'budget fallback differs from independent full-size CPU canvas'
-            packed=pixels.with_suffix('.argb.gz');packed.write_bytes(gzip.compress(raw,mtime=0));assert gzip.decompress(packed.read_bytes())==raw;pixels.unlink()
             log=(root/(case+'.log')).read_text();decoded=re.search(r'picture_frames=(\d+)',log)
             # picture_frames counts decoder outputs, including the preceding
             # random-access picture used by the fresh reader at reload frame3.
             assert decoded and decoded[1]=='6',log[-2000:]
-            if mode=='vulkan':
-                preparations=re.search(r'review_gpu presents=\d+ preparations=(\d+)',log)
-                assert preparations and preparations[1]=='5' and 'fallback=review-submit'in log and 'review_present full_composite_uploads=1'in log,log[-2000:]
-            budget.append(dict(mode=mode,width=3840,height=2160,revision=141,frame=3,requests=5,decoded=6,bytes=len(raw),
-                sha256=hashlib.sha256(raw).hexdigest(),compressed=str(packed),compressedSha256=hashlib.sha256(packed.read_bytes()).hexdigest()))
+            record=dict(mode=mode,width=3840,height=2160,revision=141,frame=3,decoded=6)
+            if default_vulkan:
+                match=re.search(r'canvas_peak_bytes=(\d+) canvas_budget_bytes=(\d+)',log)
+                assert match and 2*3840*2160*4<=int(match[1])<=int(match[2])==64*1024*1024,log[-2000:]
+                assert 'fallback=' not in log and 'review_present full_composite_uploads=0' in log,log[-2000:]
+                assert not pixels.exists()
+                record.update(held=True,peak_bytes=int(match[1]),budget_bytes=int(match[2]),
+                              presents_before_reload=before_reload,presents_after_reload=presentations())
+            else:
+                raw=pixels.read_bytes();assert len(raw)==3840*2160*4
+                if reference is None:reference=raw
+                else:assert raw==reference,'budget fallback differs from independent full-size CPU canvas'
+                packed=pixels.with_suffix('.argb.gz');packed.write_bytes(gzip.compress(raw,mtime=0));assert gzip.decompress(packed.read_bytes())==raw;pixels.unlink()
+                if mode=='vulkan':
+                    assert 'fallback=editor-byte-budget' in log and 'review_present full_composite_uploads=1' in log,log[-2000:]
+                record.update(budget_bytes=limit*1024*1024,bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest(),
+                              compressed=str(packed),compressedSha256=hashlib.sha256(packed.read_bytes()).hexdigest())
+            budget.append(record)
         (root/'budget.json').write_text(json.dumps(budget,indent=2))
         # The wrapped executable has the production main, graph and controller.
         # Faults affect real SDL commands; no application-only switches exist.
