@@ -1,6 +1,6 @@
 #include "windows_io.h"
 #include "render.h"
-#include "../media/h264.h"
+#include "../media/h264_writer.h"
 #include "../engine/frame_diagnostics.h"
 #include "../engine/interrupt_watcher.h"
 #include "../show_request.h"
@@ -10,6 +10,7 @@
 #include "sequence_preview.h"
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
@@ -108,7 +109,7 @@ struct Output {
 };
 template<typename T,void (*Release)(T **)>
 struct Releaser { void operator()(T *value) const { Release(&value); } };
-using Codec=std::unique_ptr<AVCodecContext,Releaser<AVCodecContext,avcodec_free_context>>;
+using Codec=freej_media::CodecContext;
 using Frame=std::unique_ptr<AVFrame,Releaser<AVFrame,av_frame_free>>;
 using Packet=std::unique_ptr<AVPacket,Releaser<AVPacket,av_packet_free>>;
 using Scaler=std::unique_ptr<SwsContext,decltype(&sws_freeContext)>;
@@ -441,6 +442,18 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
       throw Error("unavailable_capability","/audio","reference extraction requires 1..8 channels and a nonempty sample interval");
   }
   cancellation(cancelled);
+  std::unique_ptr<freej_media::H264Writer> h264_writer;
+  if (h264) {
+    const auto *format=av_guess_format(format_name,nullptr,nullptr);
+    try {
+      h264_writer=std::make_unique<freej_media::H264Writer>(freej_media::H264Settings{
+          settings.width,settings.height,{int(p.cadence.num),int(p.cadence.den)},clock,
+          bool(format->flags&AVFMT_GLOBALHEADER)});
+    } catch (const std::exception &error) {
+      throw Error("unavailable_capability","/preset",error.what());
+    }
+  }
+  cancellation(cancelled);
   auto gpu=gpu_choice.use_vulkan ? gpu_options.factory() : nullptr;
   PendingFile pending(final);
   Output mux;
@@ -457,19 +470,15 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     checked(av_dict_set(&mux.context->metadata,"FREEJ_DELIVERY_VIEW",p.picture_view().dump().c_str(),0),"tag delivery view");
   }
   Encoder video;
-  if (h264) {
-    try {
-      video.context.reset(freej_media::open_h264(settings.width,settings.height,
-          {int(p.cadence.num),int(p.cadence.den)},clock,mux.context->oformat->flags&AVFMT_GLOBALHEADER));
-    } catch (const std::exception &error) {
-      throw Error("unavailable_capability","/preset",error.what());
-    }
-  } else video.context.reset(avcodec_alloc_context3(video_codec));
-  if (!video.context || !video.packet) throw std::bad_alloc();
-  video.stream=avformat_new_stream(mux.context,nullptr);
-  if (!video.stream) throw std::bad_alloc();
-  auto *vc=video.context.get();
-  if (!h264) {
+  if (h264_writer) {
+    try { h264_writer->bind(*mux.context); }
+    catch (const std::exception &error) { throw Error("output_error","/output",error.what()); }
+  } else {
+    video.context.reset(avcodec_alloc_context3(video_codec));
+    if (!video.context || !video.packet) throw std::bad_alloc();
+    video.stream=avformat_new_stream(mux.context,nullptr);
+    if (!video.stream) throw std::bad_alloc();
+    auto *vc=video.context.get();
     vc->width=settings.width; vc->height=settings.height; vc->pix_fmt=webm ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_BGR0;
     vc->time_base=clock; vc->framerate={int(p.cadence.num),int(p.cadence.den)};
     vc->sample_aspect_ratio={int(settings.sample_aspect.num),int(settings.sample_aspect.den)};
@@ -492,10 +501,10 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     }
     if (mux.context->oformat->flags&AVFMT_GLOBALHEADER) vc->flags|=AV_CODEC_FLAG_GLOBAL_HEADER;
     checked(avcodec_open2(vc,video_codec,nullptr),"open delivery video encoder");
+    video.stream->time_base=vc->time_base; video.stream->avg_frame_rate=vc->framerate;
+    if (webm) video.stream->sample_aspect_ratio=vc->sample_aspect_ratio;
+    checked(avcodec_parameters_from_context(video.stream->codecpar,vc),"copy video encoder parameters");
   }
-  video.stream->time_base=vc->time_base; video.stream->avg_frame_rate=vc->framerate;
-  if (webm) video.stream->sample_aspect_ratio=vc->sample_aspect_ratio;
-  checked(avcodec_parameters_from_context(video.stream->codecpar,vc),"copy video encoder parameters");
   Encoder sound;
   if (has_audio) {
     sound.context.reset(avcodec_alloc_context3(audio_codec));
@@ -525,16 +534,20 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   }
   checked(avio_open(&mux.context->pb,pending.temp.string().c_str(),AVIO_FLAG_WRITE),"open reference temporary output");
   checked(avformat_write_header(mux.context,nullptr),"write reference header");
-  Frame frame(av_frame_alloc());
-  if (!frame) throw std::bad_alloc();
-  frame->format=vc->pix_fmt; frame->width=vc->width; frame->height=vc->height;
-  frame->color_range=vc->color_range; frame->colorspace=vc->colorspace;
-  frame->color_primaries=vc->color_primaries; frame->color_trc=vc->color_trc;
-  frame->sample_aspect_ratio=vc->sample_aspect_ratio; frame->chroma_location=vc->chroma_sample_location;
-  checked(av_frame_get_buffer(frame.get(),32),"allocate reference picture");
+  Frame frame;
+  auto *vc=video.context.get();
+  if (vc) {
+    frame.reset(av_frame_alloc());
+    if (!frame) throw std::bad_alloc();
+    frame->format=vc->pix_fmt; frame->width=vc->width; frame->height=vc->height;
+    frame->color_range=vc->color_range; frame->colorspace=vc->colorspace;
+    frame->color_primaries=vc->color_primaries; frame->color_trc=vc->color_trc;
+    frame->sample_aspect_ratio=vc->sample_aspect_ratio; frame->chroma_location=vc->chroma_sample_location;
+    checked(av_frame_get_buffer(frame.get(),32),"allocate reference picture");
+  }
   Frame rgb;
   Scaler scaler(nullptr,sws_freeContext);
-  if (yuv) {
+  if (webm) {
     rgb.reset(av_frame_alloc());
     if (!rgb) throw std::bad_alloc();
     rgb->format=AV_PIX_FMT_BGR0; rgb->width=vc->width; rgb->height=vc->height;
@@ -619,9 +632,45 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     const auto &tick=completed.request;
 
     cancellation(cancelled);
-    checked(av_frame_make_writable(frame.get()),"prepare reference picture");
-    auto *pixels=yuv ? rgb.get() : frame.get();
+    const auto pts=(tick.begin-initial.begin)*Rational(clock.den);
+    const auto duration=(tick.end-tick.begin)*Rational(clock.den);
+    if (pts.den!=1 || duration.den!=1)
+      throw Error("unavailable_capability","/cadence","encoder clock cannot represent this output interval");
     const auto rgb_bytes = std::uint64_t(settings.width)*settings.height*4;
+    if (h264_writer) {
+      namespace observation = freej_engine::observation;
+      try {
+        {
+          using namespace freej_media;
+          observation::Phase packing(observation::Stage::pack, {std::uint64_t(n), rgb_bytes});
+          H264Picture picture{H264PixelFormat::rgba,H264Color::bt709_full_rgb,
+                              settings.width,settings.height,{}};
+          if (gpu) {
+            picture.planes[0]={{gpu->compose(saved_edit,rgb_bytes),std::size_t(rgb_bytes)},settings.width*4};
+            ++gpu_frames;
+          } else {
+            // Composed pixels are 0xAARRGGBB words. Alpha is ignored by H.264.
+            const auto &view=*completed.views.front();
+            if (view.layout.width!=unsigned(settings.width) || view.layout.height!=unsigned(settings.height) ||
+                view.layout.stride_bytes>std::numeric_limits<int>::max())
+              throw std::runtime_error("invalid H.264 composition raster");
+            picture.format=std::endian::native==std::endian::little ? H264PixelFormat::bgr0 : H264PixelFormat::argb;
+            picture.planes[0]={{reinterpret_cast<const std::uint8_t *>(view.pixels.data()),
+                                view.pixels.size()*sizeof(view.pixels.front())},int(view.layout.stride_bytes)};
+          }
+          h264_writer->prepare(picture);
+        }
+        cancellation(cancelled);
+        observation::Phase writing(observation::Stage::writer, {std::uint64_t(n), rgb_bytes/8*3});
+        h264_writer->write(pts.num,duration.num);
+      } catch (const Error &) { throw; }
+      catch (const std::exception &error) { throw Error("output_error","/output",error.what()); }
+      emit_audio(completed);
+      continue;
+    }
+
+    checked(av_frame_make_writable(frame.get()),"prepare reference picture");
+    auto *pixels=webm ? rgb.get() : frame.get();
     {
       freej_engine::observation::Phase packing(freej_engine::observation::Stage::pack,
         {std::uint64_t(n), rgb_bytes});
@@ -642,10 +691,8 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
         }
       }
     }
-    if (yuv && sws_scale(scaler.get(),rgb->data,rgb->linesize,0,rgb->height,frame->data,frame->linesize)!=vc->height)
+    if (webm && sws_scale(scaler.get(),rgb->data,rgb->linesize,0,rgb->height,frame->data,frame->linesize)!=vc->height)
       throw Error("output_error","/video/color","RGB conversion did not produce the complete delivery picture");
-    auto pts=(tick.begin-initial.begin)*Rational(clock.den),duration=(tick.end-tick.begin)*Rational(clock.den);
-    if (pts.den!=1 || duration.den!=1) throw Error("unavailable_capability","/cadence","encoder clock cannot represent this output interval");
     frame->pts=pts.num; frame->duration=duration.num;
     {
       namespace observation = freej_engine::observation;
@@ -659,7 +706,10 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     }
     emit_audio(completed);
   }
-  video.write(mux.context,nullptr);
+  if (h264_writer) {
+    try { h264_writer->finish(); }
+    catch (const std::exception &error) { throw Error("output_error","/output",error.what()); }
+  } else video.write(mux.context,nullptr);
   if (sound.context) {
     if (next_sample!=last.end_sample) throw Error("output_error","/audio","composition omitted final PCM samples");
     if (!pending_audio.empty()) write_pcm(pending_audio.data(),int(pending_audio.size()/channels));
@@ -700,7 +750,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     fields["composition_gpu_budget_bytes"]=std::int64_t(memory->budget_bytes);
   }
   if (gpu_choice.reason) fields["composition_reason"]=gpu_choice.reason;
-  fields["video_encoder"]=vc->codec->name;
+  fields["video_encoder"]=h264_writer ? h264_writer->name() : vc->codec->name;
   if (p.sequence) std::get<Json::Object>(result.value)["sources"]=sequence_report(p).at("resolved").at("sources");
   if (bind_identity || show_tick) {
     fields["preset"]=delivery_name(preset);

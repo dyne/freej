@@ -1,6 +1,6 @@
 #include "show_export.h"
 #include "show_request.h"
-#include "media/h264.h"
+#include "media/h264_writer.h"
 #ifdef _WIN32
 #include "windows/presenter.h"
 #endif
@@ -17,7 +17,6 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/error.h>
-#include <libswscale/swscale.h>
 }
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -44,8 +43,8 @@ struct ShowWriter::State {
   AVFormatContext *mux = nullptr;
   AVCodecContext *codec = nullptr;
   AVFrame *frame = nullptr;
-  std::unique_ptr<SwsContext, decltype(&sws_freeContext)> scaler{nullptr, sws_freeContext};
-  std::vector<std::uint8_t> bgra;
+  std::unique_ptr<freej_media::H264Writer> h264;
+  std::vector<std::uint8_t> rgba;
   AVPacket *packet = nullptr;
   AVStream *stream = nullptr;
   bool indexed = true;
@@ -92,6 +91,15 @@ ShowWriter::ShowWriter(const ShowExport &options) : state_(std::make_unique<Stat
     throw std::filesystem::filesystem_error("inspect show output", out.destination, access.cause);
   if (access.error != OutputError::none)
     throw std::runtime_error("expected a new show output in an existing directory");
+  if (options.preview.empty()) {
+    require(avformat_alloc_output_context2(&out.mux, nullptr, "matroska", nullptr), "allocate show container");
+    if (options.h264) {
+      out.h264 = std::make_unique<freej_media::H264Writer>(freej_media::H264Settings{
+          options.width, options.height, {options.fps_num, options.fps_den},
+          {options.fps_den, options.fps_num}, bool(out.mux->oformat->flags & AVFMT_GLOBALHEADER)});
+      out.h264->bind(*out.mux);
+    }
+  }
   out.pending = out.destination;
   out.pending += ".freej-part";
   out.temporary = out.pending / (options.preview.empty() ? "show.mkv" : "sheet.png");
@@ -103,25 +111,14 @@ ShowWriter::ShowWriter(const ShowExport &options) : state_(std::make_unique<Stat
     out.sheet = std::make_unique<freej_preview::Sheet>(options.preview, options.width, options.height);
     return;
   }
-  const auto *encoder = avcodec_find_encoder(AV_CODEC_ID_FFV1);
-  if (!options.h264 && !encoder) throw std::runtime_error("the bundled FFmpeg has no FFV1 encoder");
-  require(avformat_alloc_output_context2(&out.mux, nullptr, "matroska", nullptr), "allocate show container");
-  if (options.h264) {
-    out.codec = freej_media::open_h264(options.width, options.height, {options.fps_num, options.fps_den},
-        {options.fps_den, options.fps_num}, out.mux->oformat->flags & AVFMT_GLOBALHEADER);
-    out.bgra.resize(std::size_t(options.width) * options.height * 4);
-    out.scaler.reset(sws_getContext(options.width, options.height, AV_PIX_FMT_BGRA,
-        options.width, options.height, out.codec->pix_fmt, SWS_BICUBIC, nullptr, nullptr, nullptr));
-    if (!out.scaler) throw std::runtime_error("cannot convert BGRA to NV12");
-    const auto *matrix = sws_getCoefficients(SWS_CS_ITU709);
-    require(sws_setColorspaceDetails(out.scaler.get(), matrix, 1, matrix, 0, 0, 1<<16, 1<<16), "set BT.709");
-  } else out.codec = avcodec_alloc_context3(encoder);
-  out.frame = av_frame_alloc();
-  out.packet = av_packet_alloc();
-  out.stream = avformat_new_stream(out.mux, nullptr);
-  if (!out.codec || !out.frame || !out.packet || !out.stream) throw std::bad_alloc();
-
-  if (!options.h264) {
+  if (!out.h264) {
+    const auto *encoder = avcodec_find_encoder(AV_CODEC_ID_FFV1);
+    if (!encoder) throw std::runtime_error("the bundled FFmpeg has no FFV1 encoder");
+    out.codec = avcodec_alloc_context3(encoder);
+    out.frame = av_frame_alloc();
+    out.packet = av_packet_alloc();
+    out.stream = avformat_new_stream(out.mux, nullptr);
+    if (!out.codec || !out.frame || !out.packet || !out.stream) throw std::bad_alloc();
     out.codec->width = options.width;
     out.codec->height = options.height;
     out.codec->pix_fmt = AV_PIX_FMT_BGRA;
@@ -130,14 +127,14 @@ ShowWriter::ShowWriter(const ShowExport &options) : state_(std::make_unique<Stat
     out.codec->thread_count = 1;
     if (out.mux->oformat->flags & AVFMT_GLOBALHEADER) out.codec->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     require(avcodec_open2(out.codec, encoder, nullptr), "open FFV1 show encoder");
+    out.stream->time_base = out.codec->time_base;
+    out.stream->avg_frame_rate = out.codec->framerate;
+    require(avcodec_parameters_from_context(out.stream->codecpar, out.codec), "configure show video stream");
+    out.frame->width = options.width;
+    out.frame->height = options.height;
+    out.frame->format = out.codec->pix_fmt;
+    require(av_frame_get_buffer(out.frame, 32), "allocate show frame");
   }
-  out.stream->time_base = out.codec->time_base;
-  out.stream->avg_frame_rate = out.codec->framerate;
-  require(avcodec_parameters_from_context(out.stream->codecpar, out.codec), "configure show video stream");
-  out.frame->width = options.width;
-  out.frame->height = options.height;
-  out.frame->format = out.codec->pix_fmt;
-  require(av_frame_get_buffer(out.frame, 32), "allocate show frame");
   const auto path = out.temporary.u8string();
   require(avio_open(&out.mux->pb, reinterpret_cast<const char *>(path.c_str()), AVIO_FLAG_WRITE),
           "open temporary show output");
@@ -152,23 +149,44 @@ void ShowWriter::write(SDL_Surface &canvas, int index) {
     if (out.sheet->wants(index)) out.sheet->capture(canvas.pixels, canvas.pitch);
     return;
   }
-  if (canvas.w != out.frame->width || canvas.h != out.frame->height)
-    throw std::runtime_error("recording canvas dimensions changed");
-  require(av_frame_make_writable(out.frame), "make show frame writable");
   namespace observation = freej_engine::observation;
   const auto bytes = std::uint64_t(canvas.w) * canvas.h * 4;
   std::optional<std::uint64_t> source_frame;
   if (out.indexed) source_frame = std::uint64_t(index);
+  if (out.h264) {
+    {
+      using namespace freej_media;
+      observation::Phase packing(observation::Stage::pack, {source_frame, bytes});
+      if (canvas.w <= 0 || canvas.w > INT_MAX / 4 || canvas.h <= 0 || canvas.pitch <= 0 || !canvas.pixels)
+        throw std::runtime_error("invalid recording canvas");
+      H264Picture picture{H264PixelFormat::rgba, H264Color::bt709_full_rgb, canvas.w, canvas.h, {}};
+      const auto *input = static_cast<const std::uint8_t *>(canvas.pixels);
+      if (canvas.format == SDL_PIXELFORMAT_BGRA32) picture.format = H264PixelFormat::bgr0;
+      else if (canvas.format == SDL_PIXELFORMAT_ARGB32) picture.format = H264PixelFormat::argb;
+      if (canvas.format == SDL_PIXELFORMAT_RGBA32 || canvas.format == SDL_PIXELFORMAT_BGRA32 ||
+          canvas.format == SDL_PIXELFORMAT_ARGB32) {
+        picture.planes[0] = {{input, std::size_t(canvas.pitch) * canvas.h}, canvas.pitch};
+      } else {
+        out.rgba.resize(bytes + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (!SDL_ConvertPixels(canvas.w, canvas.h, canvas.format, input, canvas.pitch,
+                               SDL_PIXELFORMAT_RGBA32, out.rgba.data(), canvas.w * 4))
+          throw std::runtime_error(std::string("convert show frame: ") + SDL_GetError());
+        picture.planes[0] = {out.rgba, canvas.w * 4};
+      }
+      out.h264->prepare(picture);
+    }
+    observation::Phase writing(observation::Stage::writer, {source_frame, bytes});
+    out.h264->write(index, out.h264->nominal_duration());
+    return;
+  }
+  if (canvas.w != out.frame->width || canvas.h != out.frame->height)
+    throw std::runtime_error("recording canvas dimensions changed");
+  require(av_frame_make_writable(out.frame), "make show frame writable");
   {
     observation::Phase packing(observation::Stage::pack, {source_frame, {}});
-    auto *data = out.scaler ? out.bgra.data() : out.frame->data[0];
-    const int pitch = out.scaler ? canvas.w * 4 : out.frame->linesize[0];
     if (!SDL_ConvertPixels(canvas.w, canvas.h, canvas.format, canvas.pixels, canvas.pitch,
-                           SDL_PIXELFORMAT_BGRA32, data, pitch))
+                           SDL_PIXELFORMAT_BGRA32, out.frame->data[0], out.frame->linesize[0]))
       throw std::runtime_error(std::string("convert show frame: ") + SDL_GetError());
-    if (out.scaler && sws_scale(out.scaler.get(), &data, &pitch, 0, canvas.h,
-                                out.frame->data, out.frame->linesize) != canvas.h)
-      throw std::runtime_error("incomplete H.264 frame conversion");
     packing.payload(bytes);
   }
   out.frame->pts = index;
@@ -185,7 +203,8 @@ void ShowWriter::finish() {
     if (!IMG_SavePNG(surface.get(), reinterpret_cast<const char *>(path.c_str())))
       throw std::runtime_error(std::string("save preview sheet: ") + SDL_GetError());
   } else {
-    out.encode(nullptr);
+    if (out.h264) out.h264->finish();
+    else out.encode(nullptr);
     require(av_write_trailer(out.mux), "finish show container");
     require(avio_closep(&out.mux->pb), "close show output");
   }

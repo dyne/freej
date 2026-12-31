@@ -643,7 +643,7 @@ Audio, captions, layouts and review
       return project;
     };
     const auto preset=delivery_preset(preset_option);
-    if (!preset_option.empty()) require_delivery(preset);
+    if (!preset_option.empty()) require_delivery(preset,command!="render");
     if (command=="layout") {
       auto frame=shape_layout(read_project_document(argv[2]),std::filesystem::path(argv[2]).parent_path());
       if (!output.empty()) save_layout(frame,output);
