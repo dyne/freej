@@ -555,8 +555,7 @@ public:
       mixer_handles_ready_(p.mixers.size()),delivery_color_(delivery_color),transparent_(transparent) {
     preview_reason_=sequence_preview_reason(p,layout,delivery_color);
     preview_stores_.resize(p.clips.size());preview_indices_.resize(p.clips.size(),-1);
-    if (!p.allow_scripts && std::any_of(p.clips.begin(),p.clips.end(),[](const auto &clip){return clip.is_show();}))
-      throw Error("authorization_required","/show","use --allow-scripts to evaluate JavaScript in this project");
+    require_sequence_scripts(p);
     if (include_audio && p.audio_channels) mix_.emplace(p);
     initialize_mixers();
   }

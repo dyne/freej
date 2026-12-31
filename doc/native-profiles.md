@@ -13,7 +13,8 @@ There is no startup performance benchmark or customer telemetry.
 | SDL GPU compositor | `--gpu vulkan` on a compatible Linux native SDL output | Explicit opt-in; a missing loader/driver fails before playback. Unsupported operations can remain CPU work. |
 | Automatic compositor | `--gpu auto` | Requires reviewed hardware benefit, matching attached device and eligible frozen features; no class currently qualifies. |
 | Native Picture color/source/blur | `FREEJ_GPU_EFFECTS=ON` and explicit Vulkan | Separate build opt-in; plugins still execute on CPU. CPU implementations remain available. |
-| Reference export, strict static, WASM | CPU defaults | Renderer selection does not accelerate exact exports or establish WebGPU support. |
+| Saved timeline export | CPU default or `freej --gpu=vulkan edit render` | Vulkan-enabled builds can composite eligible timelines before reading pictures back for encoding. |
+| Strict static and WASM | CPU only | These profiles exclude the native GPU backend. |
 | Video decode/encode and Blender | Independent capability controls | Vulkan composition does not imply VA-API, NVENC, Vulkan Video or a Blender GPU backend. See the media and Blender sections below. |
 
 `freej --gpu off --gpu-info` reports selection without opening a show.

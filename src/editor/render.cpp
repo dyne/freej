@@ -1,16 +1,13 @@
 #include "windows_io.h"
 #include "render.h"
 #include "../media/h264.h"
-#ifdef FREEJ_GPU_REVIEW
-#include "../gpu/editor_export.h"
-#include "../windows/presenter.h"
-#endif
 #include "../engine/frame_diagnostics.h"
 #include "../engine/interrupt_watcher.h"
 #include "../show_request.h"
 #include "cue_bindings.h"
 #include "play_progress.h"
 #include "../engine/composition_tick.h"
+#include "sequence_preview.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -374,7 +371,7 @@ std::size_t delivery_pixel(const DeliveryVideo &video,int x,int y) {
 static Json encode_range(const Project &p,const std::filesystem::path &output,std::int64_t first,std::int64_t end,
                          const std::function<bool()> &cancelled,DeliveryPreset preset,bool bind_identity,
                          const DeliveryTick &show_tick={},const std::function<void()> &check_show_inputs={},
-                         std::stop_token interruption={}) {
+                         std::stop_token interruption={},const ExportGpuOptions &gpu_options={}) {
   if (first<0 || end<=first || p.output_count()<end)
     throw Error("invalid_request","/frames","render interval is outside the project");
   const auto initial=p.request(first),last=p.request(end-1);
@@ -384,6 +381,26 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   const bool flac=preset==DeliveryPreset::ffv1_flac;
   const bool quality=preset==DeliveryPreset::webm_quality;
   const auto settings=validate_delivery(p,preset);
+  if (p.sequence) require_sequence_scripts(p);
+  const char *ineligible=nullptr;
+  const bool wants_vulkan=gpu_options.mode==GpuMode::vulkan || gpu_options.mode==GpuMode::automatic;
+  if (!show_tick && gpu_options.factory && wants_vulkan) {
+    if (webm) ineligible="editor-color-policy";
+    else if (!p.sequence) ineligible="editor-not-sequence";
+    else {
+      const auto *reason=sequence_preview_reason(p,p.layout());
+      if (std::strcmp(reason,"none")!=0) ineligible=reason;
+    }
+  }
+  // The standalone show delivers an already completed CPU viewport.
+  const auto gpu_choice=show_tick && wants_vulkan ? GpuChoice{false,false,"editor-show"} :
+      choose_editor_gpu(gpu_options.mode,bool(gpu_options.factory),ineligible);
+  if (gpu_choice.unavailable)
+    throw Error("unavailable_capability","/gpu","editor GPU vulkan compiled out");
+  const int smallest_dimension=std::min(settings.width,settings.height);
+  // FFmpeg 6.x writes incorrect RGB samples for one-pixel FFV1 v3 dimensions.
+  if (!yuv && smallest_dimension==1 && AV_VERSION_MAJOR(avcodec_version())==60)
+    throw Error("unavailable_capability","/canvas","FFV1 reference export needs both dimensions to be at least two with FFmpeg 6");
   const auto *video_codec=avcodec_find_encoder_by_name(webm ? "libvpx-vp9" : "ffv1");
   const auto *audio_codec=avcodec_find_encoder_by_name(delivery_audio_encoder(preset));
   const char *format_name=webm ? "webm" : "matroska";
@@ -424,6 +441,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
       throw Error("unavailable_capability","/audio","reference extraction requires 1..8 channels and a nonempty sample interval");
   }
   cancellation(cancelled);
+  auto gpu=gpu_choice.use_vulkan ? gpu_options.factory() : nullptr;
   PendingFile pending(final);
   Output mux;
   checked(avformat_alloc_output_context2(&mux.context,nullptr,format_name,pending.temp.string().c_str()),"allocate delivery muxer");
@@ -467,7 +485,11 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
       checked(av_opt_set_int(vc->priv_data,"lag-in-frames",0,0),"disable VP9 lookahead");
       checked(av_opt_set_int(vc->priv_data,"auto-alt-ref",0,0),"disable VP9 alternate references");
       checked(av_opt_set_int(vc->priv_data,"cpu-used",4,0),"set VP9 speed");
-    } else vc->level=3;
+    } else {
+      vc->level=3;
+      // Default FFV1 v3 slice geometry can lose pixels on a very small canvas.
+      if (smallest_dimension<4) vc->slices=1;
+    }
     if (mux.context->oformat->flags&AVFMT_GLOBALHEADER) vc->flags|=AV_CODEC_FLAG_GLOBAL_HEADER;
     checked(avcodec_open2(vc,video_codec,nullptr),"open delivery video encoder");
   }
@@ -573,20 +595,16 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   scheduling.request_at=[&](std::int64_t n,const auto &r) { return p.request(n,r.epoch); };
   cancellation(cancelled);
   std::unique_ptr<freej_engine::CompositionClock> composition;
-#ifdef FREEJ_GPU_REVIEW
-  std::unique_ptr<freej_gpu::EditorExport> gpu;
-  if (!show_tick && p.sequence && !webm && freej_windows::selected_display()=="vulkan" &&
-      std::strcmp(sequence_preview_reason(p,p.layout()),"none")==0) {
-    gpu=std::make_unique<freej_gpu::EditorExport>();
+  if (gpu) {
     composition=sequence_preview_clock(p,p.layout(),scheduling,false,true);
   }
-#endif
   if (!show_tick && !composition) {
     if (p.audio_stream>=0) audio=read_audio(p.source.path,p.audio_stream,p.begin,p.finish);
     composition=std::make_unique<freej_engine::CompositionClock>(
         std::vector{source_with_audio(p,std::make_shared<const AudioData>(std::move(audio)),webm)},
         std::vector<freej_engine::CompositionView>{{unsigned(p.width),unsigned(p.height),{0}}},scheduling);
   }
+  std::int64_t gpu_frames=0;
   for (std::int64_t n=first;n<end;++n) {
     cancellation(cancelled);
     freej_engine::CompositionLease saved_edit;
@@ -607,21 +625,21 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     {
       freej_engine::observation::Phase packing(freej_engine::observation::Stage::pack,
         {std::uint64_t(n), rgb_bytes});
-#ifdef FREEJ_GPU_REVIEW
       if (gpu) {
         const auto *rgba=gpu->compose(saved_edit,rgb_bytes);
+        ++gpu_frames;
         for (int y=0;y<settings.height;++y) {
           auto *out=pixels->data[0]+y*pixels->linesize[0];
           for (int x=0;x<settings.width;++x,rgba+=4,out+=4) {
             out[0]=rgba[2]; out[1]=rgba[1]; out[2]=rgba[0]; out[3]=0;
           }
         }
-      } else
-#endif
-      for (int y=0;y<settings.height;++y) for (int x=0;x<settings.width;++x) {
-        auto *out=pixels->data[0]+y*pixels->linesize[0]+x*4;
-        auto in=completed.views.front()->pixels[delivery_pixel(settings,x,y)];
-        out[0]=in&255; out[1]=(in>>8)&255; out[2]=(in>>16)&255; out[3]=0;
+      } else {
+        for (int y=0;y<settings.height;++y) for (int x=0;x<settings.width;++x) {
+          auto *out=pixels->data[0]+y*pixels->linesize[0]+x*4;
+          auto in=completed.views.front()->pixels[delivery_pixel(settings,x,y)];
+          out[0]=in&255; out[1]=(in>>8)&255; out[2]=(in>>16)&255; out[3]=0;
+        }
       }
     }
     if (yuv && sws_scale(scaler.get(),rgb->data,rgb->linesize,0,rgb->height,frame->data,frame->linesize)!=vc->height)
@@ -673,13 +691,14 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
       {"first_frame",first},{"end_frame",end},{"first_sample",initial.first_sample},{"end_sample",last.end_sample},
       {"duration",(last.end-initial.begin).json()},{"timestamp_quantum",Rational(1,1000).json()},
       {"source_sha256",p.source.path.empty() ? Json() : Json(p.source.digest)},{"view",p.picture_view()}};
-#ifdef FREEJ_GPU_REVIEW
-  std::get<Json::Object>(result.value)["composition"]=gpu ? "vulkan" : "cpu";
-#endif
-  if (h264) std::get<Json::Object>(result.value)["video_encoder"]=vc->codec->name;
+  auto &fields=std::get<Json::Object>(result.value);
+  fields["composition"]=gpu_frames ? "vulkan" : "cpu";
+  fields["composition_gpu_frames"]=gpu_frames;
+  fields["composition_gpu_draws"]=gpu ? std::int64_t(gpu->submitted_draws()) : 0;
+  if (gpu_choice.reason) fields["composition_reason"]=gpu_choice.reason;
+  fields["video_encoder"]=vc->codec->name;
   if (p.sequence) std::get<Json::Object>(result.value)["sources"]=sequence_report(p).at("resolved").at("sources");
   if (bind_identity || show_tick) {
-    auto &fields=std::get<Json::Object>(result.value);
     fields["preset"]=delivery_name(preset);
     if (bind_identity) fields["identity"]=std::move(identity);
   }
@@ -694,32 +713,34 @@ void check_render_destination(const Project &project,const std::filesystem::path
 
 Json render_show_delivery(const Project &project,const std::filesystem::path &output,DeliveryPreset preset,
                           const DeliveryTick &tick,const std::function<void()> &check_inputs,
-                          const std::function<bool()> &cancelled) {
-  return encode_range(project,output,0,project.output_count(),cancelled,preset,false,tick,check_inputs);
+                          const std::function<bool()> &cancelled,GpuMode gpu_mode) {
+  return encode_range(project,output,0,project.output_count(),cancelled,preset,false,tick,check_inputs,{},{gpu_mode});
 }
 
-Json render(const Project &p,const std::filesystem::path &output,const std::function<bool()> &cancelled,DeliveryPreset preset) {
-  return encode_range(p,output,0,p.output_count(),cancelled,preset,true);
+Json render(const Project &p,const std::filesystem::path &output,const std::function<bool()> &cancelled,
+            DeliveryPreset preset,const ExportGpuOptions &gpu) {
+  return encode_range(p,output,0,p.output_count(),cancelled,preset,true,{},{},{},gpu);
 }
 Json render_range(const Project &p,const std::filesystem::path &output,std::int64_t first,std::int64_t end,
-                  const std::function<bool()> &cancelled,std::stop_token interruption) {
-  return encode_range(p,output,first,end,cancelled,DeliveryPreset::reference,false,{},{},interruption);
+                  const std::function<bool()> &cancelled,std::stop_token interruption,const ExportGpuOptions &gpu) {
+  return encode_range(p,output,first,end,cancelled,DeliveryPreset::reference,false,{},{},interruption,gpu);
 }
 Json render_command(const Project &project,const std::filesystem::path &output) {
   return render_command(project,output,DeliveryPreset::reference);
 }
-Json render_command(const Project &project,const std::filesystem::path &output,DeliveryPreset preset) {
+Json render_command(const Project &project,const std::filesystem::path &output,DeliveryPreset preset,
+                    const ExportGpuOptions &gpu) {
   Signals signals;
   freej_engine::InterruptWatcher watch(project.allow_scripts,render_interrupted);
-  return encode_range(project,output,0,project.output_count(),render_interrupted,preset,true,{},{},watch.token());
+  return encode_range(project,output,0,project.output_count(),render_interrupted,preset,true,{},{},watch.token(),gpu);
 }
 Json preview_command(const Project &project,const std::filesystem::path &output,const std::string &cut,std::int64_t context) {
   return preview_edge_command(project,output,cut,context,"start");
 }
 Json preview_edge_command(const Project &project,const std::filesystem::path &output,const std::string &cut,
-                          std::int64_t context,const std::string &edge) {
+                          std::int64_t context,const std::string &edge,const ExportGpuOptions &gpu) {
   Signals signals;
   freej_engine::InterruptWatcher watch(project.allow_scripts,render_interrupted);
-  return preview_edge(project,output,cut,context,render_interrupted,edge,watch.token());
+  return preview_edge(project,output,cut,context,render_interrupted,edge,watch.token(),gpu);
 }
 }

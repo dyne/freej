@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "presenter.h"
+#ifdef FREEJ_GPU_REVIEW
+#include "../gpu/editor_export.h"
+#include "../gpu/editor_review.h"
+#endif
 #include "../engine/frame_diagnostics.h"
 #include <layout_fit.h>
 #include <cstdlib>
@@ -83,6 +87,25 @@ std::string selected_display() {
   if (mode!="auto" && mode!="off" && mode!="vulkan" && mode!="direct3d12" && mode!="direct3d11")
     throw std::invalid_argument("FREEJ_GPU requires auto, off, vulkan, direct3d12 or direct3d11");
   return mode;
+}
+
+freej_edit::EditorGpuOptions editor_gpu_options(const std::string &display,bool report_display) {
+  using namespace freej_edit;
+  EditorGpuOptions options;
+  options.file.mode=parse_editor_gpu(display).value_or(GpuMode::presentation_only);
+  options.review.presentation=[display](SDL_Window *window) {
+    if (auto *renderer=create_display(window,display)) return renderer;
+    return SDL_CreateRenderer(window,"software");
+  };
+  options.review.report_display=report_display;
+#ifdef FREEJ_GPU_REVIEW
+  options.file.factory=freej_gpu::create_editor_export;
+  if (options.file.mode==GpuMode::vulkan) {
+    options.review.mode=GpuMode::vulkan;
+    options.review.factory=freej_gpu::create_editor_review;
+  }
+#endif
+  return options;
 }
 
 void Presenter::open(SDL_Window *window) {

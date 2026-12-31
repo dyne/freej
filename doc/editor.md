@@ -278,6 +278,10 @@ for a responsive portrait show. Choose the delivery preset for the file you need
 | `webm-quality` | `.webm`, VP9 and Opus | Higher-quality web delivery with VP9 CRF 14. |
 | `webm-sdr` | `.webm`, VP9 and Opus | Smaller web delivery with VP9 CRF 20. |
 
+On builds that use FFmpeg 6, FFV1 exports require a canvas at least two
+pixels wide and two pixels high. FreeJ refuses smaller canvases to avoid
+writing incorrect colors.
+
 Windows standalone shows support `reference` and `h264` with silent video.
 For H.264 [encoder selection](windows.md#encode-h264), check the installed
 FFmpeg build and video driver. FLAC preserves the 24-bit samples exactly after rounding the
@@ -1039,12 +1043,43 @@ are separate from the source-built SpiderMonkey musl build/smoke gate.
 
 ### Renderer selection and exact output
 
-Saved preview/render commands keep the CPU reference path. `--gpu vulkan`
-selects native live display composition; it does not change the project's
-export preset, decoder or encoder. Interactive preview can use an eligible
-GPU path with the same project clock and canonical canvas. CPU observation,
-screenshots and export consumers can require materialization, which is an
-explicit download boundary. Display-only frames should not download.
+Saved edits use CPU composition by default. On a Vulkan-enabled build, ask
+FreeJ to composite an eligible saved timeline on the GPU:
+
+```bash
+freej --gpu=vulkan edit render cut.yaml -o cut.mkv --json
+```
+
+The reference preset writes lossless FFV1. The compositor uses the project
+clock and canonical canvas, then reads each picture back into system memory
+for the encoder. The GPU option leaves the preset, decoder, encoder
+selection and audio timing up to their usual rules.
+
+To try a saved sequence with a live JavaScript clip, run this from the
+FreeJ source tree:
+
+```bash
+freej --gpu=vulkan edit render doc/windows-sdk/live.yaml --allow-scripts -o live.mkv --json
+```
+
+The script draws on the CPU and Vulkan composites its frames. Use
+`--allow-scripts` only with trusted projects. Keep the example's `show.js`
+beside `live.yaml`.
+
+The report lists `composition` and `video_encoder`.
+`composition_gpu_frames` counts pictures read back for delivery and
+`composition_gpu_draws` counts submitted layer draws. An empty timeline
+interval can produce a GPU picture with zero layer draws. To inspect draws
+by frame, add `--frame-stats=NEW_FILE` before `--gpu` and look for the
+`cpu_submit` spans with a source frame number. This records submitted work
+and does not measure elapsed device time.
+
+WebM, version-1 extraction, standalone show exports, titles, effects and
+Lanczos scaling use CPU composition. The report's `composition_reason`
+identifies the fallback.
+An explicit Vulkan request fails when the backend is compiled out or when
+an eligible timeline cannot open the backend. A runtime failure or
+interruption leaves any previous destination in place.
 
 The default is `--gpu off`; `auto` keeps unqualified hardware on CPU because
 the shipped qualification table is empty. Force `--gpu off` on the next launch
@@ -1063,11 +1098,10 @@ freej edit play project.json --gpu auto
 freej edit preview project.json --screen --gpu vulkan
 ```
 
-Editor `auto` stays on CPU before creating an adapter, including for otherwise
-eligible projects and usable hardware; no editor class is qualified. Explicit
-Vulkan remains the diagnostic opt-in for eligible review. A headless preview
-without `--screen` and exact export remain CPU. The top-level live-show option
-is a different route; do not put it before `edit` to select an editor renderer.
+Editor `auto` stays on CPU before creating an adapter because the editor has
+no qualified hardware class. Interactive preview uses an eligible GPU path
+when explicitly requested. Display-only frames stay on the GPU until a
+consumer such as a screenshot needs CPU pixels.
 
 Interactive movie playback uses `freej --scheduler live clip.mov` or
 `freej --scheduler timeline clip.mov`. Existing invocations and native `Context`

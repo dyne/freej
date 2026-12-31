@@ -237,7 +237,8 @@ static int windows_main(int argc, wchar_t **argv) {
       bool scripts;
       ~Shutdown() { if (scripts) JS_ShutDown(); }
     } shutdown{scripts};
-    return freej_edit::cli(argc-1,args.data(),[](const std::string &path) { return freej_windows::show(path); });
+    return freej_edit::cli(argc-1,args.data(),[](const std::string &path) { return freej_windows::show(path); },
+                          freej_windows::editor_gpu_options(gpu.mode,true));
 #endif
   }
   if (argc < 2 || argc > 4) {
@@ -261,7 +262,11 @@ static int windows_main(int argc, wchar_t **argv) {
 
 int wmain(int argc, wchar_t **argv) {
   return freej_engine::observation::cli(argc, argv, [&] { return windows_main(argc, argv); },
+#ifdef FREEJ_GPU_REVIEW
+    "unverified"
+#else
     "cpu-fallback-windows-profile"
+#endif
 #ifdef FREEJ_PLAYBACK_TESTING
     , freej_engine::observation::testing_clock
 #endif

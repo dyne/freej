@@ -361,7 +361,7 @@ const char *validation_hint(const Error &error) {
 }
 }
 
-int cli(int argc,char **argv,int (*rehearse)(const std::string &)) {
+int cli(int argc,char **argv,int (*rehearse)(const std::string &),const EditorGpuOptions &gpu) {
   const auto command_entry=std::chrono::steady_clock::now();
   const std::string_view verb=argc>=2 ? argv[1] : "";
   const int options_begin=verb=="schema" || verb=="capabilities" || argc==3 ? 2 : 3;
@@ -439,6 +439,7 @@ R"help(  freej edit render --show SHOW.js --size W H --fps FPS --duration SECOND
 )help"
 #endif
 R"help(  freej edit render PROJECT -o FILE [--layout NAME] [--preset reference|ffv1-flac|h264|webm-quality|webm-sdr] [--json]
+      Use freej --gpu=vulkan edit render to composite eligible saved edits on the GPU.
   freej edit verify PROJECT OUTPUT [--layout NAME] [--target technical|web] [--allow-scripts] [--json]
 
 Audio, captions, layouts and review
@@ -482,7 +483,7 @@ Audio, captions, layouts and review
     }
     if (std::string(argv[1])=="create") return create_command(argc,argv);
     if (std::string(argv[1])=="append") return append_command(argc,argv);
-    if (std::string(argv[1])=="play") return play_command(argc,argv,false,command_entry);
+    if (std::string(argv[1])=="play") return play_command(argc,argv,false,command_entry,gpu.review);
     if (std::string(argv[1])=="preview") {
       int screen_option=-1;
       // Input and option values may themselves be named --screen. Respect
@@ -517,7 +518,7 @@ Audio, captions, layouts and review
         for (int i=3;i<argc;++i) if (i!=screen_option) arguments.emplace_back(argv[i]);
         std::vector<char *> pointers;
         for (auto &arg:arguments) pointers.push_back(arg.data());
-        return play_command(int(pointers.size()),pointers.data(),true,command_entry);
+        return play_command(int(pointers.size()),pointers.data(),true,command_entry,gpu.review);
       }
     }
     if (verb=="render" || verb=="validate") {
@@ -536,7 +537,7 @@ Audio, captions, layouts and review
 #ifdef _WIN32
       throw Error("unavailable_capability","/show","use freej -j or edit render --show on Windows");
 #else
-      const auto result=show_command(argc,argv);
+      const auto result=show_command(argc,argv,gpu.file.mode);
       std::cout<<editor_report_text(result,json_requested);
       return 0;
 #endif
@@ -730,10 +731,10 @@ Audio, captions, layouts and review
         else candidate=load_sequence(patch_project(argv[2],proposal,true).at("project"),std::filesystem::canonical(argv[2]));
         candidate.select_layout(layout_id);
         candidate.allow_scripts=allow_scripts;
-        result=preview_edge_command(candidate,output,around,context,around_end ? "end":"start");
+        result=preview_edge_command(candidate,output,around,context,around_end ? "end":"start",gpu.file);
         std::get<Json::Object>(result.value)["view"]=candidate.picture_view();
         if(!proposal.empty()) std::get<Json::Object>(result.value)["proposal"]=Json::Object{{"path",proposal},{"applied",false}};
-      } else result=render_command(picture_project(),output,preset);
+      } else result=render_command(picture_project(),output,preset,gpu.file);
       std::get<Json::Object>(result.value)["command"]=command;
     }
     else throw Error("unavailable_capability","/command","unsupported edit command: "+command);
@@ -754,5 +755,5 @@ Audio, captions, layouts and review
   }
 }
 
-int cli(int argc,char **argv) { return cli(argc,argv,nullptr); }
+int cli(int argc,char **argv) { return cli(argc,argv,nullptr,{}); }
 }

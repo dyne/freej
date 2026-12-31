@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../editor/gpu_options.h"
 #include "../show_export.h"
 #include <SDL3/SDL.h>
 #include <string>
@@ -10,6 +11,7 @@ extern std::string display_driver;
 std::string selected_display();
 int probe_display(const std::string &mode);
 SDL_Renderer *create_display(SDL_Window *window, const std::string &mode);
+freej_edit::EditorGpuOptions editor_gpu_options(const std::string &display,bool report_display);
 
 class Presenter {
   std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> renderer{nullptr,SDL_DestroyRenderer};

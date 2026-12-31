@@ -4,6 +4,7 @@
 #include "../editor/play.h"
 #include "../editor/render.h"
 #include "show_host.h"
+#include "presenter.h"
 #include "../show_request.h"
 #include <js/Initialization.h>
 #include <atomic>
@@ -116,7 +117,8 @@ int freej_play_project_ex(const char *path, unsigned flags) {
   return guarded([&] {
     if (flags & ~FREEJ_ALLOW_SCRIPTS) throw std::invalid_argument("invalid playback flags");
     if (flags & FREEJ_ALLOW_SCRIPTS) initialize();
-    freej_edit::play_project(project_path(path), flags & FREEJ_ALLOW_SCRIPTS);
+    const auto gpu=freej_windows::editor_gpu_options(freej_windows::selected_display(),false);
+    freej_edit::play_project(project_path(path),flags & FREEJ_ALLOW_SCRIPTS,gpu.review);
     return FREEJ_OK;
   });
 }
@@ -136,6 +138,7 @@ int freej_render_project_ex(const char *path, const char *mkv, unsigned flags) {
     if (scripts) initialize();
     project.allow_scripts = scripts;
     project.select_layout(std::nullopt);
+    const auto gpu=freej_windows::editor_gpu_options(freej_windows::selected_display(),false);
     // CLI renders may replace an existing movie. Publish under the SDK's
     // no-overwrite contract even if another writer races this render.
     struct Temporary {
@@ -144,7 +147,7 @@ int freej_render_project_ex(const char *path, const char *mkv, unsigned flags) {
     } temp{freej_edit::win::reserve(output, false, L".mkv")};
     if (temp.file.empty()) throw std::runtime_error("cannot create temporary movie");
     freej_edit::render(project, temp.file, {}, flags & FREEJ_H264 ?
-        freej_edit::DeliveryPreset::h264 : freej_edit::DeliveryPreset::reference);
+        freej_edit::DeliveryPreset::h264 : freej_edit::DeliveryPreset::reference,gpu.file);
     if (freej_edit::win::publish(temp.file, output) < 0)
       throw std::runtime_error("cannot publish new project movie");
     temp.file.clear();

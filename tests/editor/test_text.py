@@ -22,6 +22,7 @@ def main():
     profile = sys.argv[5]
     expected_raster = {
         'legacy': '352a5b99ecc57702c73278ad65adb36a3c2d660e10eb52674f7132b4b94876cb',
+        'freetype-2.13.2': '0640f88cfa823d6fc4784dd85a2e87f31816b76fb0220546f8552fb958444d30',
         'musl': '0640f88cfa823d6fc4784dd85a2e87f31816b76fb0220546f8552fb958444d30',
     }[profile]
     ffmpeg = shutil.which('ffmpeg')

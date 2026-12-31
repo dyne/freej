@@ -59,6 +59,7 @@ public:
     SpatialStats spatial_stats() const;
     FusionStats fusion_stats() const;
     std::uint64_t editor_pipeline_builds() const {return editor_pipeline_builds_;}
+    std::uint64_t editor_draws() const {return editor_draws_;}
     DeviceState state() const noexcept {
         const auto value=state_.load();
         return value==DeviceState::ready && stopping() ? DeviceState::retiring : value;
@@ -105,6 +106,7 @@ private:
     FusionStats fusion_stats_;
     std::shared_ptr<EditorRenderer> editor_renderer_;
     std::uint64_t editor_pipeline_builds_=0;
+    std::uint64_t editor_draws_=0;
     SDL_Window *window_=nullptr;
     std::set<SDL_Window*> borrowed_windows_;
     bool owns_window_=false;

@@ -137,8 +137,8 @@ void check_interrupt() {
 class ShowDelivery {
 public:
   ShowDelivery(const ShowOptions &options,const Project &project,ShowSoundtrack *soundtrack,
-               const std::function<void()> &check_inputs)
-    : worker_([this,&options,&project,soundtrack,check_inputs] {
+               const std::function<void()> &check_inputs,GpuMode gpu_mode)
+    : worker_([this,&options,&project,soundtrack,check_inputs,gpu_mode] {
       try {
         result_=render_show_delivery(project,options.output,options.preset,
             [&](const auto &request) {
@@ -160,7 +160,7 @@ public:
               if (cancelled_) throw Error("interrupted","/show","show evaluation interrupted");
               lock.unlock();
               check_inputs();
-            },interrupted);
+            },interrupted,gpu_mode);
       } catch (...) {
         std::lock_guard lock(mutex_);
         failure_=std::current_exception();
@@ -347,7 +347,7 @@ std::unique_ptr<TimelineShow::Host> TimelineShow::open(std::stop_token stop) {
   return std::make_unique<State>(path_,width_,height_,cadence_,count_,stop);
 }
 
-Json show_command(int argc,char **argv) {
+Json show_command(int argc,char **argv,GpuMode gpu_mode) {
   const auto options=show_options(argc,argv);
   if (options.list_presets) return delivery_preset_list();
   std::optional<freej_preview::Sheet> sheet;
@@ -411,7 +411,7 @@ Json show_command(int argc,char **argv) {
         project.source=soundtrack->media();
         project.audio_channels=soundtrack->channels();
       }
-      delivery=std::make_unique<ShowDelivery>(options,project,soundtrack,check_inputs);
+      delivery=std::make_unique<ShowDelivery>(options,project,soundtrack,check_inputs,gpu_mode);
     }
     delivery->put(std::move(frame));
   };

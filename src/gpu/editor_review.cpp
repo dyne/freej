@@ -16,7 +16,7 @@ class Review final : public freej_edit::ReviewGpu {
   unsigned width_=0,height_=0;
   std::vector<unsigned char> cached_;
   std::uint64_t presents_=0,ui_bytes_=0,preparations_=0;
-  std::uint64_t ui_peak_bytes_=0,draws_=0;
+  std::uint64_t ui_peak_bytes_=0;
   void clear_ui(SDL_GPUDevice *d) {
     if(ui_)SDL_ReleaseGPUTexture(d,ui_);
     if(transfer_)SDL_ReleaseGPUTransferBuffer(d,transfer_);
@@ -40,7 +40,7 @@ public:
     std::uint64_t uploaded=0;
     owner_.operate(owner_.generation(),[&](auto*){uploaded=owner_.resources(owner_.generation()).uploads().upload_bytes;});
     freej_edit::PlayDiagnostics::print("review_gpu draws=%llu pipeline_builds=%llu source_upload_bytes=%llu ui_peak_bytes=%llu canvas_peak_bytes=%llu",
-        (unsigned long long)draws_,(unsigned long long)owner_.editor_pipeline_builds(),(unsigned long long)uploaded,
+        (unsigned long long)owner_.editor_draws(),(unsigned long long)owner_.editor_pipeline_builds(),(unsigned long long)uploaded,
         (unsigned long long)ui_peak_bytes_,(unsigned long long)stats.peak_bytes);
     session_->release(frame_);session_.reset();
     owner_.operate(owner_.generation(),[&](auto *d){
@@ -56,8 +56,6 @@ public:
   Present prepare(const freej_engine::CompositionLease &frame) override {
     session_->release(frame_);session_->poll();
     frame_=session_->submit(frame);++preparations_;
-    if(frame_.token && !frame->prepared_views.empty())
-      draws_+=std::static_pointer_cast<const freej_edit::SequencePreview>(frame->prepared_views[0]->payload)->draws.size();
     if(frame_.token)return Present::submitted;
     const std::string reason=session_->reason();
     // A cached idle slot can keep an otherwise eligible resized canvas over
@@ -116,11 +114,8 @@ public:
     return result;
   }
 };
-std::unique_ptr<freej_edit::ReviewGpu> create(SDL_Window *window,const std::string &mode) {
-  // Keep the backend entry safe independently of the editor's factory gate.
-  if(mode=="auto") {freej_edit::PlayDiagnostics::print("review_gpu fallback=qualification-unknown");return {};}
-  return std::make_unique<Review>(window,parse_mode(mode.c_str()));
 }
+std::unique_ptr<freej_edit::ReviewGpu> create_editor_review(SDL_Window *window) {
+  return std::make_unique<Review>(window,Mode::vulkan);
 }
-void install_editor_review(){freej_edit::review_gpu_factory=create;}
 }

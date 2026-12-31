@@ -1,6 +1,7 @@
 #ifndef FREEJ_EDITOR_RENDER_H
 #define FREEJ_EDITOR_RENDER_H
 #include "delivery.h"
+#include "gpu_options.h"
 #include <functional>
 namespace freej_edit {
 using EffectInstances=std::vector<std::unique_ptr<FilterInstance>>;
@@ -33,23 +34,25 @@ using DeliveryTick = std::function<freej_engine::CompletedComposition(const free
 void check_render_destination(const Project &project,const std::filesystem::path &output);
 Json render_show_delivery(const Project &project,const std::filesystem::path &output,DeliveryPreset preset,
                           const DeliveryTick &tick,const std::function<void()> &check_inputs,
-                          const std::function<bool()> &cancelled);
+                          const std::function<bool()> &cancelled,GpuMode gpu_mode);
 
 Json render(const Project &project,const std::filesystem::path &output,
-            const std::function<bool()> &cancelled={},DeliveryPreset preset=DeliveryPreset::reference);
+            const std::function<bool()> &cancelled={},DeliveryPreset preset=DeliveryPreset::reference,
+            const ExportGpuOptions &gpu={});
 Json render_command(const Project &project,const std::filesystem::path &output);
-Json render_command(const Project &project,const std::filesystem::path &output,DeliveryPreset preset);
+Json render_command(const Project &project,const std::filesystem::path &output,DeliveryPreset preset,
+                    const ExportGpuOptions &gpu={});
 Json render_range(const Project &project,const std::filesystem::path &output,
                   std::int64_t first,std::int64_t end,const std::function<bool()> &cancelled={},
-                  std::stop_token interruption={});
+                  std::stop_token interruption={},const ExportGpuOptions &gpu={});
 Json preview(const Project &project,const std::filesystem::path &output,const std::string &cut,
              std::int64_t context,const std::function<bool()> &cancelled={});
 Json preview_command(const Project &project,const std::filesystem::path &output,const std::string &cut,std::int64_t context);
 Json preview_edge(const Project &project,const std::filesystem::path &output,const std::string &cut,
                   std::int64_t context,const std::function<bool()> &cancelled,const std::string &edge,
-                  std::stop_token interruption={});
+                  std::stop_token interruption={},const ExportGpuOptions &gpu={});
 Json preview_edge_command(const Project &project,const std::filesystem::path &output,const std::string &cut,
-                          std::int64_t context,const std::string &edge);
+                          std::int64_t context,const std::string &edge,const ExportGpuOptions &gpu={});
 Json patch_project(const std::filesystem::path &project,const std::filesystem::path &patch,bool dry_run);
 Json apply_project_patch(const std::filesystem::path &project,const Json &patch,bool dry_run);
 }

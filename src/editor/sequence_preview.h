@@ -4,6 +4,11 @@
 #include <cstring>
 
 namespace freej_edit {
+inline void require_sequence_scripts(const Project &p) {
+  if (!p.allow_scripts && std::any_of(p.clips.begin(),p.clips.end(),[](const auto &clip) { return clip.is_show(); }))
+    throw Error("authorization_required","/show","use --allow-scripts to evaluate JavaScript in this project");
+}
+
 inline const char *sequence_preview_reason(const Project &p,const SequenceLayout &layout,bool delivery_color=false) {
   if(!p.sequence)return "editor-not-sequence";
   if(delivery_color)return "editor-color-policy";

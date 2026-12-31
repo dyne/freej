@@ -77,7 +77,7 @@ quit();
 
 def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
 
-def verify(prefix, enabled, evidence, capability, static=False, package=False):
+def verify(prefix, enabled, evidence, capability, static=False, package=False, libdir=Path('lib')):
     evidence.mkdir(parents=True)
     docs = prefix/'share/doc/freej'
     example = (prefix/'examples/javascript' if package else docs/'scripts/javascript/examples')/'blender-playback'
@@ -85,7 +85,7 @@ def verify(prefix, enabled, evidence, capability, static=False, package=False):
     assert all((example/n).is_file() and not (example/n).is_symlink() for n in names)
     assert sha(example/'scene.glb')=='4db197bcdfc31a278d972207955a356ec4d990d5ab2280eb16880673dff0af0e'
     if not package:
-        metadata=(prefix/'lib/pkgconfig/freej.pc').read_text()
+        metadata=(prefix/libdir/'pkgconfig/freej.pc').read_text()
         static = 'profile=static' in metadata.splitlines()
         capabilities=next(line.split('=',1)[1].split() for line in metadata.splitlines() if line.startswith('capabilities='))
         assert ('blender' in capabilities)==enabled,'installed capability metadata disagrees'
@@ -100,7 +100,7 @@ def verify(prefix, enabled, evidence, capability, static=False, package=False):
     allowed = [prefix, evidence, Path('/dev'), Path('/proc')]
     if not static:
         env.update(LIBGL_ALWAYS_SOFTWARE='1', EGL_PLATFORM='surfaceless', MESA_SHADER_CACHE_DISABLE='true')
-        env['LD_LIBRARY_PATH']=str(prefix/'lib')+(':'+os.environ['LD_LIBRARY_PATH'] if os.environ.get('LD_LIBRARY_PATH') else '')
+        env['LD_LIBRARY_PATH']=str(prefix/libdir)+(':'+os.environ['LD_LIBRARY_PATH'] if os.environ.get('LD_LIBRARY_PATH') else '')
         allowed.extend(Path(p) for p in env['LD_LIBRARY_PATH'].split(':'))
         allowed.extend(Path(p) for p in ['/usr','/lib','/lib64','/etc'])
     invocations=[]
@@ -146,6 +146,7 @@ def main():
     parser.add_argument('--expect',choices=['on','off'],required=True);parser.add_argument('--evidence',type=Path)
     parser.add_argument('--allow-unavailable-isolation',action='store_true')
     parser.add_argument('--static-package',action='store_true')
+    parser.add_argument('--libdir',type=Path,default=Path('lib'))
     args=parser.parse_args();capability=isolation.probe_landlock()
     if capability['status']!='available':
         outcome=dict(status='skipped' if args.allow_unavailable_isolation else 'failed',subcheckExecuted=False,
@@ -160,7 +161,7 @@ def main():
             assert args.build,'--build or --prefix is required'
             installed=subprocess.run(['cmake','--install',str(args.build.resolve()),'--prefix',str(prefix)],capture_output=True,timeout=120)
             assert installed.returncode==0,installed.stderr[-2048:]
-        verify(prefix,args.expect=='on',args.evidence.resolve() if args.evidence else temporary/'evidence',capability, static=args.static_package, package=args.static_package)
+        verify(prefix,args.expect=='on',args.evidence.resolve() if args.evidence else temporary/'evidence',capability, static=args.static_package, package=args.static_package, libdir=args.libdir)
     return 0
 
 if __name__=='__main__':raise SystemExit(main())

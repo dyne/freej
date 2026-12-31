@@ -30,13 +30,14 @@ public:
     }catch(...){clear();throw;}
   }
   ~EditorRenderer(){clear();}
-  void encode(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *scratch,
+  std::uint64_t encode(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *scratch,
       const freej_edit::SequencePreview &preview,const std::vector<SDL_GPUTexture*> &sources) {
     if(sources.size()!=preview.draws.size()*2)throw std::runtime_error("editor bindings");
     auto *previous=preview.draws.size()%2?scratch:target;
     SDL_GPUColorTargetInfo color{};color.texture=previous;color.load_op=SDL_GPU_LOADOP_CLEAR;color.store_op=SDL_GPU_STOREOP_STORE;
     color.clear_color={0,0,0,preview.transparent?0.f:1.f};
     auto *pass=SDL_BeginGPURenderPass(command,&color,1,nullptr);check(pass);SDL_EndGPURenderPass(pass);
+    std::uint64_t draws=0;
     for(std::size_t i=0;i<preview.draws.size();++i) {
       const auto &draw=preview.draws[i].draw;auto *next=previous==target?scratch:target;
       color.texture=next;color.load_op=SDL_GPU_LOADOP_DONT_CARE;
@@ -48,7 +49,9 @@ public:
       SDL_PushGPUVertexUniformData(command,0,transform,sizeof(transform));SDL_PushGPUFragmentUniformData(command,0,operation,sizeof(operation));
       const SDL_GPUTextureSamplerBinding bindings[]={{sources[i*2],sampler_},{previous,sampler_},{sources[i*2+1],sampler_}};
       SDL_BindGPUFragmentSamplers(pass,0,bindings,3);SDL_DrawGPUPrimitives(pass,6,1,0,0);SDL_EndGPURenderPass(pass);previous=next;
+      ++draws;
     }
+    return draws;
   }
 };
 FrameAdmission render_editor_preview(DeviceOwner &owner,std::uint64_t output,const freej_edit::SequencePreview &preview,bool download,std::shared_ptr<const void> admission) {
@@ -70,7 +73,12 @@ FrameAdmission render_editor_preview(DeviceOwner &owner,std::uint64_t output,con
     if(admission && !pool.retain_admission(result.token,std::move(admission))) {pool.cancel(result.token);result={{},"editor-admission"};return;}
     try {
       if(!owner.editor_renderer_){owner.editor_renderer_=std::make_shared<EditorRenderer>(device);++owner.editor_pipeline_builds_;}
-      if(!pool.submit_composite(result.token,[&](auto *command,auto *target,auto *scratch,const auto &textures){owner.editor_renderer_->encode(command,target,scratch,preview,textures);})) {
+      std::uint64_t draws=0;
+      if(pool.submit_composite(result.token,[&](auto *command,auto *target,auto *scratch,const auto &textures) {
+           draws=owner.editor_renderer_->encode(command,target,scratch,preview,textures);
+      })) {
+        owner.editor_draws_+=draws;
+      } else {
         pool.cancel(result.token);result={{},"editor-submit"};
       }
     }catch(...){pool.cancel(result.token);throw;}

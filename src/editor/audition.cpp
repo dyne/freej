@@ -308,7 +308,8 @@ Json preview(const Project &p,const std::filesystem::path &output,const std::str
   return preview_edge(p,output,cut,context,stop,"start");
 }
 Json preview_edge(const Project &p,const std::filesystem::path &output,const std::string &cut,std::int64_t context,
-                  const std::function<bool()> &stop,const std::string &edge,std::stop_token interruption) {
+                  const std::function<bool()> &stop,const std::string &edge,std::stop_token interruption,
+                  const ExportGpuOptions &gpu) {
   if(!p.sequence) throw Error("unavailable_capability","/around","cut previews require a version-2 sequence");
   if(edge!="start" && edge!="end") invalid("/around","expected start or end boundary");
   if(context<1 || context>250) invalid("/context_frames","expected 1..250 frames");
@@ -341,7 +342,7 @@ Json preview_edge(const Project &p,const std::filesystem::path &output,const std
   final=std::filesystem::canonical(final.parent_path())/final.filename();
   if(std::filesystem::exists(std::filesystem::symlink_status(final))) invalid("/output","preview directory already exists; choose a new A/B destination");
   cancelled(stop); Directory staging(final);
-  auto media=render_range(p,staging.path/"preview.mkv",first,end,stop,interruption);
+  auto media=render_range(p,staging.path/"preview.mkv",first,end,stop,interruption,gpu);
   std::get<Json::Object>(media.value)["output"]=(final/"preview.mkv").string();
   freej_engine::CompositionOptions options;options.interrupted=stop;
   options.interruption=interruption;
