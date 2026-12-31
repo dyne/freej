@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "../show_export.h"
+#include <SDL3/SDL.h>
+#include <string>
+
+namespace freej_windows {
+// The CLI selects its driver before starting any playback threads.
+extern std::string display_driver;
+std::string selected_display();
+int probe_display(const std::string &mode);
+SDL_Renderer *create_display(SDL_Window *window, const std::string &mode);
+
+class Presenter {
+  std::unique_ptr<SDL_Renderer,decltype(&SDL_DestroyRenderer)> renderer{nullptr,SDL_DestroyRenderer};
+  std::unique_ptr<SDL_Texture,decltype(&SDL_DestroyTexture)> texture{nullptr,SDL_DestroyTexture};
+  SDL_PixelFormat format=SDL_PIXELFORMAT_UNKNOWN;
+public:
+  void open(SDL_Window *window);
+  freej_show::Presentation present(SDL_Window &window, SDL_Surface &canvas,
+                                   std::optional<std::uint64_t> source_frame = {});
+};
+}

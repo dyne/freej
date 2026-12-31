@@ -8,11 +8,12 @@
 | Linux SDL GPU/Vulkan | Explicit `--gpu vulkan`; installed pixel/draw/present checks | Software Vulkan is functional evidence; physical performance is unknown. |
 | Browser WebGL 2 | Explicit `renderer: 'webgl2'` in the packaged worker. SwiftShader checks cover actual draws, completion fences and exact logical pixels. | Browser `auto` selects CPU. A failed forced probe reports an error. Choose `renderer: 'cpu'` to skip the WebGL probe. |
 | Browser delivery | Use a canvas for preview, an ordered writer for recording, or both. The web package example `examples/delivery.html` exposes these choices separately from rendering. | Writer-only delivery uses CPU pixels. Simultaneous WebGL preview and recording may read logical pixels for the writer. GPU display counters supply no codec or scanout evidence. |
-| Automatic GPU use | Native `--gpu auto` and browser `renderer: 'auto'` both select CPU in this release. | Zero of 54 headless browser cohorts qualified, and native Vulkan lacks physical qualification. Static and Windows-lite builds use native CPU rendering. |
+| Windows display | [Windows playback](windows.md#use-vulkan-or-direct3d) tries Vulkan, Direct3D 12 and Direct3D 11 by default. | SDL verifies a test draw before using a driver. The CPU mixes and exports frames. |
+| Automatic GPU use | Linux `--gpu auto` and browser `renderer: 'auto'` both select CPU in this release. | Zero of 54 headless browser cohorts qualified, and native Vulkan lacks physical qualification. Static builds use the CPU. |
 | Native Picture effects | `FREEJ_GPU_EFFECTS=ON`, eligible explicit Vulkan graph | CPU versions remain available; arbitrary frei0r callbacks still run on CPU. |
 | Video acceleration | Separate decode/recording capability paths | A compositor draw proves no codec or zero-copy capability. |
 | Blender | Separate renderer and baked playback/export controls | Ray CPU and software EGL checks establish no physical GPU benefit. |
-| Metal/Direct3D/WebGPU | Portable assets/policy fixtures, where tested | No native platform/driver support inferred from Linux or WASI checks. |
+| Metal/Direct3D/WebGPU shader pipelines | Portable assets/policy fixtures, where tested | No native platform/driver support inferred from Linux or WASI checks. |
 
 A failed automatic GPU operation recovers the current frame from frozen inputs
 and retires that route for the session. The automatic recovery path was exercised

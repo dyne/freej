@@ -72,6 +72,7 @@ class Plugger {
     std::string id, path, kind, error;
   };
   std::vector<DllInfo> dll_inventory();
+  std::string packaged_dll_path(const std::string &id) const;
   static const char *frei0r_kind(int kind);
 #endif
   // Configure-time producer facts, available without a stage/plugin directory.

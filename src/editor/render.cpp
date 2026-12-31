@@ -1,3 +1,4 @@
+#include "windows_io.h"
 #include "render.h"
 #include "../engine/frame_diagnostics.h"
 #include "cue_bindings.h"
@@ -37,6 +38,20 @@ void checked(int status,const char *operation) {
 void cancellation(const std::function<bool()> &cancelled) {
   if (cancelled && cancelled()) throw Error("interrupted","/output","render interrupted; previous destination preserved");
 }
+#ifdef _WIN32
+struct PendingFile {
+  std::filesystem::path final,temp;
+  explicit PendingFile(std::filesystem::path dest): final(std::move(dest)),temp(win::reserve(final)) {
+    if (temp.empty()) io_error("create sibling temporary file");
+  }
+  ~PendingFile() { if (!temp.empty()) DeleteFileW(temp.c_str()); }
+  void publish(const std::function<bool()> &cancelled) {
+    cancellation(cancelled);
+    if (win::publish(temp,final,true)<0) io_error("publish completed output");
+    temp.clear();
+  }
+};
+#else
 struct PublicationSignals {
   sigset_t previous{}, signals{};
   PublicationSignals() {
@@ -77,6 +92,7 @@ struct PendingFile {
     temp.clear();
   }
 };
+#endif
 struct Output {
   AVFormatContext *context=nullptr;
   ~Output() {
@@ -286,6 +302,16 @@ static_assert(std::atomic<std::sig_atomic_t>::is_always_lock_free);
 std::atomic<std::sig_atomic_t> interrupted{0};
 void interrupt(int) { interrupted.store(1,std::memory_order_relaxed); }
 struct Signals {
+#ifdef _WIN32
+  using Handler=void(*)(int);
+  Handler old_int,old_term;
+  Signals() {
+    interrupted.store(0,std::memory_order_relaxed);
+    old_int=std::signal(SIGINT,interrupt);
+    old_term=std::signal(SIGTERM,interrupt);
+  }
+  ~Signals() { std::signal(SIGINT,old_int); std::signal(SIGTERM,old_term); }
+#else
   struct sigaction old_int{},old_term{};
   Signals() {
     interrupted.store(0,std::memory_order_relaxed);
@@ -294,6 +320,7 @@ struct Signals {
     if (sigaction(SIGTERM,&action,&old_term)<0) { sigaction(SIGINT,&old_int,nullptr); io_error("install termination handler"); }
   }
   ~Signals() { sigaction(SIGINT,&old_int,nullptr); sigaction(SIGTERM,&old_term,nullptr); }
+#endif
 };
 }
 
@@ -384,7 +411,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   cancellation(cancelled);
   PendingFile pending(final);
   Output mux;
-  checked(avformat_alloc_output_context2(&mux.context,nullptr,format_name,pending.temp.c_str()),"allocate delivery muxer");
+  checked(avformat_alloc_output_context2(&mux.context,nullptr,format_name,pending.temp.string().c_str()),"allocate delivery muxer");
   if (!mux.context) throw std::bad_alloc();
   mux.context->flags|=AVFMT_FLAG_BITEXACT;
   Json identity;
@@ -450,7 +477,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     sound.stream->time_base=ac->time_base;
     checked(avcodec_parameters_from_context(sound.stream->codecpar,ac),"copy PCM parameters");
   }
-  checked(avio_open(&mux.context->pb,pending.temp.c_str(),AVIO_FLAG_WRITE),"open reference temporary output");
+  checked(avio_open(&mux.context->pb,pending.temp.string().c_str(),AVIO_FLAG_WRITE),"open reference temporary output");
   checked(avformat_write_header(mux.context,nullptr),"write reference header");
   Frame frame(av_frame_alloc());
   if (!frame) throw std::bad_alloc();

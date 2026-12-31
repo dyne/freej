@@ -1,3 +1,4 @@
+#include "windows_io.h"
 #include "create.h"
 #include "project.h"
 #include "project_yaml.h"
@@ -78,16 +79,21 @@ void select(Input &input,const std::string &selection_option="") {
 }
 struct Pending {
   std::string path;
-  ~Pending() { if (!path.empty()) ::unlink(path.c_str()); }
+  ~Pending() { std::error_code ec; if (!path.empty()) std::filesystem::remove(path,ec); }
 };
 Json publish(const std::filesystem::path &target,const Json &document) {
   // The pending file lives beside the destination, so relative asset paths
   // have exactly the same meaning during validation and after publication.
   const auto suffix=is_yaml_project(target) ? target.extension().string() : std::string{};
+#ifdef _WIN32
+  Pending pending{win::reserve(target,false,suffix).string()};
+  if (pending.path.empty()) throw Error("output_error","/project","cannot reserve new project");
+#else
   Pending pending{(target.parent_path()/(".freej-create-XXXXXX"+suffix)).string()};
   int fd=::mkstemps(pending.path.data(),static_cast<int>(suffix.size()));
   if (fd<0) throw Error("output_error","/project",std::strerror(errno));
   if (::close(fd)<0) throw Error("output_error","/project",std::strerror(errno));
+#endif
   {
     std::ofstream output(pending.path,std::ios::binary);
     output<<project_document_text(target,document); output.close();
@@ -97,7 +103,11 @@ Json publish(const std::filesystem::path &target,const Json &document) {
   auto report=project.report();
   // A hard link is an atomic, no-replace publication on the same filesystem.
   // This also refuses symlinks, directories and simultaneous/retried creates.
+#ifdef _WIN32
+  if (win::publish(pending.path,target)<0)
+#else
   if (::link(pending.path.c_str(),target.c_str())<0)
+#endif
     throw Error("output_error","/project","could not publish new sequence: "+std::string(std::strerror(errno)));
   std::get<Json::Object>(report.value)["path"]=target.string();
   return report;

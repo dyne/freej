@@ -37,6 +37,7 @@ jobs:
     outputs:
       archive: ${{ steps.package.outputs.archive }}
       sha256: ${{ steps.package.outputs.sha256 }}
+      sdk_sha256: ${{ steps.package.outputs.sdk_sha256 }}
       installer_sha256: ${{ steps.installer.outputs.sha256 }}
       fixture_sha256: ${{ steps.package.outputs.fixture_sha256 }}
       artifact_id: ${{ steps.archive-upload.outputs.artifact-id }}
@@ -59,6 +60,9 @@ jobs:
             mingw-w64-ucrt-x86_64-ccache
             mingw-w64-ucrt-x86_64-sdl3
             mingw-w64-ucrt-x86_64-sdl3-image
+            mingw-w64-ucrt-x86_64-sdl3-ttf
+            mingw-w64-ucrt-x86_64-fftw
+            mingw-w64-ucrt-x86_64-libsamplerate
             mingw-w64-ucrt-x86_64-cairo
             mingw-w64-ucrt-x86_64-ffmpeg
             mingw-w64-ucrt-x86_64-make
@@ -70,7 +74,7 @@ jobs:
           echo "FREEJ_UCRT64=$(cygpath -am /ucrt64)" >> "$GITHUB_ENV"
           packages=$(pacman -Q | sha256sum)
           echo "FREEJ_UCRT_PACKAGES_SHA=${packages%% *}" >> "$GITHUB_ENV"
-          pkg-config --modversion sdl3 sdl3-image libavformat libavcodec libavutil libswscale libswresample
+          pkg-config --modversion sdl3 sdl3-image sdl3-ttf fftw3 samplerate libavfilter libavformat libavcodec libavutil libswscale libswresample
           g++ --version
           ffmpeg -version
       - name: Install CPython for the SpiderMonkey build host
@@ -106,9 +110,8 @@ jobs:
           ENGINE_RECIPE: >-
             ${{ hashFiles('.github/workflows/windows-build.yml', '.gitattributes',
             'tests/mozjs-probe/engine.lock', 'tests/mozjs-probe/lean.options',
-            'tests/mozjs-probe/no-wasm.patch', 'tests/musl-inputs.lock', 'tests/windows/*.patch',
+            'tests/mozjs-probe/no-wasm.patch', 'tests/windows/spidermonkey-ucrt64.patch',
             'tests/windows/build-engine-stages.ps1', 'tests/windows/engine-stage-cache.py',
-            'tests/windows/Apply-Frei0rPatch.ps1', 'tests/windows/Write-Frei0rMetadata.ps1',
             'tests/windows/stage-notices.py') }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -125,16 +128,7 @@ jobs:
           lookup-only: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           path: |
             ${{ runner.temp }}/fj/mozjs
-            ${{ runner.temp }}/fj/frei0r
             ${{ runner.temp }}/fj/engine-stage-manifest.json
-      - name: Build FreeJ with the pinned engines and run all root probes
-        shell: pwsh
-        env:
-          FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
-          ENGINE_KEY: ${{ steps.engine-key.outputs.key }}
-          USE_ENGINE_CACHE: ${{ steps.engine-cache.outputs.cache-hit == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
-        run: |
-          ./tests/windows/build-engine-stages.ps1 -Work "$env:RUNNER_TEMP/fj" -Ucrt64 $env:FREEJ_UCRT64 -LlvmBin $env:FREEJ_LLVM_BIN -HostPython $env:FREEJ_HOST_PYTHON -StageCacheKey $env:ENGINE_KEY -UseStagedEngines:($env:USE_ENGINE_CACHE -eq 'true')
       - name: Download the latest frei0r Windows release
         id: frei0r-release
         uses: robinraju/release-downloader@28fc21f50d76778e7023361aa1f863e717d3d56f # v1.13
@@ -143,8 +137,8 @@ jobs:
           latest: true
           fileName: 'frei0r-*_win64.zip'
           out-file-path: 'frei0r-release'
-      - name: Verify stage hashes and inventory, then package the tested binary
-        id: package
+      - name: Verify the frei0r release before compiling or loading plugins
+        id: verify-frei0r
         shell: pwsh
         env:
           FREEJ_WINDOWS_FREI0R_RELEASE: ${{ fromJSON(steps.frei0r-release.outputs.downloaded_files || '[]')[0] }}
@@ -165,13 +159,30 @@ jobs:
           if ((Split-Path -Leaf $env:FREEJ_WINDOWS_FREI0R_RELEASE) -cne $asset -or "sha256:$actual" -ne $digest) {
             throw 'The downloaded frei0r ZIP does not match the latest release asset digest.'
           }
+          "FREEJ_WINDOWS_FREI0R_RELEASE=$((Resolve-Path -LiteralPath $env:FREEJ_WINDOWS_FREI0R_RELEASE).Path)" >> $env:GITHUB_ENV
+      - name: Build FreeJ with SpiderMonkey and the verified frei0r DLLs and run all root probes
+        shell: pwsh
+        env:
+          FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
+          ENGINE_KEY: ${{ steps.engine-key.outputs.key }}
+          USE_ENGINE_CACHE: ${{ steps.engine-cache.outputs.cache-hit == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+        run: |
+          ./tests/windows/build-engine-stages.ps1 -Work "$env:RUNNER_TEMP/fj" -Ucrt64 $env:FREEJ_UCRT64 -LlvmBin $env:FREEJ_LLVM_BIN -HostPython $env:FREEJ_HOST_PYTHON -StageCacheKey $env:ENGINE_KEY -UseStagedEngines:($env:USE_ENGINE_CACHE -eq 'true')
+      - name: Verify stage hashes and inventory, then package the tested binary
+        id: package
+        shell: pwsh
+        env:
+          FREEJ_HOST_PYTHON: ${{ steps.host-python.outputs.python-path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:PATH = "$env:FREEJ_UCRT64/bin;$env:PATH"
           & $env:FREEJ_HOST_PYTHON tests/windows/stage-portable-ci.py `
             --build "$env:RUNNER_TEMP/fj/probe" --suite "$env:RUNNER_TEMP/fj/probe/windows-engine.xml" `
             --output ci-evidence/windows-package --fixtures ci-evidence/windows-fixtures `
             --ffmpeg "$env:FREEJ_UCRT64/bin/ffmpeg.exe"
       - name: Compile Inno Setup from the tested portable stage
         id: installer
-        if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           ARCHIVE: ${{ steps.package.outputs.archive }}
@@ -200,7 +211,6 @@ jobs:
           key: ${{ steps.engine-key.outputs.key }}
           path: |
             ${{ runner.temp }}/fj/mozjs
-            ${{ runner.temp }}/fj/frei0r
             ${{ runner.temp }}/fj/engine-stage-manifest.json
       - name: Upload the versioned Windows package
         id: archive-upload
@@ -272,8 +282,7 @@ jobs:
             ${{ runner.temp }}/fj/probe/tests/windows/show/
             ${{ runner.temp }}/fj/probe/Testing/Temporary/LastTest.log
             ${{ runner.temp }}/fj/mozjs/share/mozjs-*/provenance.json
-            ${{ runner.temp }}/fj/frei0r/*.json
-            ${{ runner.temp }}/fj/frei0r/source/frei0r-init.patch
+            ${{ runner.temp }}/fj/probe/frei0r-api/*.json
           if-no-files-found: ignore
 
   windows-archive-runtime:
@@ -325,8 +334,14 @@ jobs:
             --expected-sha256 $env:ARCHIVE_SHA256 --artifact-id $env:ARCHIVE_ID `
             --artifact-digest $env:ARCHIVE_DIGEST --artifact-url $env:ARCHIVE_URL
           "Fresh-runner ZIP ($env:ARCHIVE_SHA256) smoke passed for artifact $env:ARCHIVE_ID." >> $env:GITHUB_STEP_SUMMARY
-      - name: Verify Setup digest, installation, playback and uninstall
-        if: github.event_name != 'pull_request'
+      - name: Compile and run a C app against the redistributable DLL ZIP
+        shell: pwsh
+        env:
+          SDK_SHA256: ${{ needs.windows-probes.outputs.sdk_sha256 }}
+        run: |
+          python tests/windows/sdk-smoke.py --package ci-input/windows-package `
+            --scratch "$env:RUNNER_TEMP/sdk-smoke" --sha256 $env:SDK_SHA256
+      - name: Verify Setup digest, installation, timeline rendering, playback and uninstall
         shell: pwsh
         env:
           ARCHIVE_NAME: ${{ needs.windows-probes.outputs.archive }}
@@ -347,7 +362,7 @@ jobs:
             [IO.File]::WriteAllText("$env:GITHUB_WORKSPACE/ci-input/windows-package/windows-setup.sha256",
               "$env:INSTALLER_SHA256  $setupName`n")
           }
-      - name: Upload the verified Windows installer for release
+      - name: Upload the verified Windows installer and DLL SDK for release
         if: inputs.version != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -355,6 +370,8 @@ jobs:
           path: |
             ci-input/windows-package/freej-${{ inputs.version }}-windows-x86_64-setup.exe
             ci-input/windows-package/windows-setup.sha256
+            ci-input/windows-package/freej-${{ inputs.version }}-windows-x86_64-sdk.zip
+            ci-input/windows-package/freej-${{ inputs.version }}-windows-x86_64-sdk.zip.sha256
           if-no-files-found: error
           overwrite: true
           compression-level: 0
@@ -377,9 +394,7 @@ jobs:
               $captures += @('--capture', "$label=$($receipt.FullName)")
             }
           }
-          if ($env:GITHUB_EVENT_NAME -ne 'pull_request') {
-            $captures += @('--capture', "installer=$env:RUNNER_TEMP/installer-smoke/logs")
-          }
+          $captures += @('--capture', "installer=$env:RUNNER_TEMP/installer-smoke/logs")
           python tests/windows/stage-show-evidence.py --output ci-evidence/windows-runtime @captures
       - name: Retain installed output captures and diagnostics
         if: ${{ !cancelled() }}

@@ -149,7 +149,7 @@ physical scanout remain unknown.
 | Composition and effects | Resident integer operations preserve byte semantics. Count submitted composition, transition, source, spatial and color work independently. Native Picture and WebGL retain eligible inputs and fuse eligible color runs. Arbitrary frei0r callbacks and CPU barriers retain script order. |
 | SVG and vectors | Reuse a retained SVG raster and its upload across placement changes. SVG edits and general Cairo rasterization remain CPU work. HD excludes these and arbitrary frei0r. |
 | Movies and recording | Owned NV12 staging, canvas observation and upload reuse have their own counters. Canvas draws grant no decoder, foreign-image import or encoder capability. Writer-only CPU export and GPU display are separate claims. |
-| Size and platform | Admission uses the existing payload budgets. Static and Windows-lite builds use native CPU rendering. Metal and Direct3D shader files remain validation assets. Browser WebGPU and native hardware acceleration on untested adapters remain outside the verified matrix. |
+| Size and platform | Admission uses the existing payload budgets. Static and Windows builds use CPU composition. Windows can present frames with Vulkan or Direct3D. Metal and Direct3D shader files remain validation assets. Browser WebGPU and native hardware acceleration on untested adapters remain outside the verified matrix. |
 
 ### Local handoff to physical benchmarking
 
@@ -325,10 +325,11 @@ native Vulkan result. Native Vulkan's software checks establish exact output
 and recovery. Physical native performance remains unverified.
 
 An explicit WebGL 2 or Vulkan request remains available on supported builds.
-The shipped `auto` paths use CPU after capability discovery.
+The Linux and browser `auto` paths use CPU after capability discovery.
 Browser `renderer: 'cpu'` and native `--gpu off` skip GPU discovery and use
-the same CPU renderers. Ordinary startup, reference exports and native static
-or Windows-lite builds use CPU. The selector uses local evidence and bounded
+the same CPU renderers. Reference exports and static builds use CPU.
+On Windows, [display selection](windows.md#use-vulkan-or-direct3d) is separate
+from composition. The selector uses local evidence and bounded
 reason codes. It does not collect fingerprints or run a benchmark at startup.
 
 A reviewed native row must match the backend, device model and driver version,

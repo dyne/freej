@@ -1,9 +1,11 @@
+#include "windows_io.h"
 #include "analysis.h"
+#include "local_write.h"
 #include "beat_control.h"
 #include <config.h>
 #ifdef WITH_AUDIO
 #include "file_beats.h"
-#include <audio_collector.h>
+#include <audio_fft.h>
 #include <beat_processor.h>
 #include <samplerate.h>
 #endif
@@ -88,6 +90,10 @@ void write_cache(const Project &p,const std::filesystem::path &directory,const s
   for(auto &c:p.clips) if(absolute==c.source.path) bad("/cache","cache cannot replace source");
   for(auto &layout:p.layouts) for(auto &t:layout.titles)
     if(absolute==std::filesystem::weakly_canonical(t.font)) bad("/cache","cache cannot replace font");
+#ifdef _WIN32
+  try { publish_local_file(file,value.dump(),"/cache","analysis cache",false); }
+  catch(const Error &) { if (!std::filesystem::is_regular_file(file)) throw; }
+#else
   // O_EXCL and link publish complete bytes without replacing existing paths or following symlinks.
   auto pattern=(directory/(".analysis-XXXXXX")).string();std::vector<char> name(pattern.begin(),pattern.end());name.push_back(0);
   int fd=mkstemp(name.data());if(fd<0) throw Error("output_error","/cache","cannot create cache temporary file");
@@ -96,6 +102,7 @@ void write_cache(const Project &p,const std::filesystem::path &directory,const s
   while(offset<bytes.size()) {auto n=::write(fd,bytes.data()+offset,bytes.size()-offset);if(n<=0) throw Error("output_error","/cache","cannot write complete cache");offset+=n;}
   if(::fsync(fd)<0) throw Error("output_error","/cache","cannot flush cache");
   if(::link(temp.name.c_str(),file.c_str())<0 && errno!=EEXIST) throw Error("output_error","/cache","cannot publish cache");
+#endif
 }
 }
 

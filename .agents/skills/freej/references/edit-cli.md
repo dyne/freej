@@ -32,7 +32,8 @@ stills if available, or capture the player window.
 
 On [Windows](../guide/windows.md#render-a-javascript-show), use
 `& $freej edit preview --show '.\show.js' --size 640 360 --fps 30 --frames '0,15,29' -o preview.png`.
-The Windows host supports direct shows. Use the full editor for saved edits.
+For a saved timeline, run `& $freej edit play cut.yaml`. Render a JavaScript
+show to a movie before adding it as a Windows timeline clip.
 
 ## Render a JavaScript show
 

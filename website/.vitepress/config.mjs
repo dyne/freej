@@ -15,6 +15,7 @@ const guide = [
   { text: 'FreeJ edit tutorial', link: '/guide/edit' },
   { text: 'Mix a live show', link: '/guide/live' },
   { text: 'Run a browser scene', link: '/guide/browser' },
+  { text: 'Embed the Windows DLL', link: '/guide/windows' },
   { text: 'Moving to v2', link: '/guide/migration' },
   { text: 'History and credits', link: '/guide/history' }
 ]
@@ -28,7 +29,7 @@ export default defineConfig({
   themeConfig: {
     logo: '/dyne-mark.svg',
     nav: [
-      { text: 'Guide', link: '/guide/start', activeMatch: '/guide/(start|live|browser|edit|migration)' },
+      { text: 'Guide', link: '/guide/start', activeMatch: '/guide/(start|live|browser|windows|edit|migration)' },
       { text: 'History', link: '/guide/history' }
     ],
     sidebar: { '/guide/': [{ text: 'FreeJ video mixer', items: guide }] },

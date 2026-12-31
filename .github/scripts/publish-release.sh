@@ -25,7 +25,8 @@ fi
 
 linux_asset=freej-linux-amd64-static.tar.gz
 windows_setup="freej-$version-windows-x86_64-setup.exe"
-assets=("$linux_asset" "$windows_setup")
+windows_sdk="freej-$version-windows-x86_64-sdk.zip"
+assets=("$linux_asset" "$windows_setup" "$windows_sdk")
 for arch in amd64 arm64; do
     asset="freej-ubuntu-24.04-$arch-dynamic.deb"
     [[ $(dpkg-deb -f "$packages/$asset" Package) == freej ]]
@@ -41,6 +42,8 @@ static_version=$(tar -xOzf "$packages/$linux_asset" freej/VERSION)
     test -s "$windows_setup"
     # Match the exact Setup that passed the Windows consumer job.
     sha256sum -- "$windows_setup" | cmp - windows-setup.sha256
+    test -s "$windows_sdk"
+    sha256sum -- "$windows_sdk" | cmp - "$windows_sdk.sha256"
     sha256sum -- "${assets[@]}" > SHA256SUMS
 )
 
@@ -58,6 +61,8 @@ notes=$(mktemp)
     gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
         -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
         -f previous_tag_name="$previous" --jq .body
+    printf '\n[Embed FreeJ in a Windows app](%s/%s/blob/%s/doc/windows-sdk/README.md) with the x64 SDK ZIP. FreeJ is licensed under GPL-3.0-or-later.\n' \
+        "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
     printf '\n<details><summary>Commits since %s</summary>\n\n' "$previous"
     git log --no-merges --reverse --format='- %s (%h)' "$previous..$GITHUB_SHA"
     printf '\n</details>\n'

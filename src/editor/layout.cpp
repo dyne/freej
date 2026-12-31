@@ -1,4 +1,6 @@
+#include "windows_io.h"
 #include "layout.h"
+#include "local_write.h"
 #include <layout_fit.h>
 #include "title_design.h"
 #include "../../lib/clay/clay.h"
@@ -114,7 +116,7 @@ struct Scene {
   TTF_Font *font(int size) {
     if (!fonts.contains(size)) {
       if (font_path.empty()) fail("font","text requires a scene font path");
-      auto *f=TTF_OpenFont(input("font",dir/font_path,"font").c_str(),float(size));
+      auto *f=TTF_OpenFont(input("font",dir/font_path,"font").string().c_str(),float(size));
       if (!f) fail("font",SDL_GetError());
       fonts.emplace(size,decltype(fonts)::mapped_type(f,TTF_CloseFont));
     }
@@ -166,9 +168,9 @@ struct Scene {
         if (review_inputs) {
           const auto opened=input("image:"+file,original,id+"/image");
           const auto ext=original.extension().string();
-          auto *stream=SDL_IOFromFile(opened.c_str(),"rb");
+          auto *stream=SDL_IOFromFile(opened.string().c_str(),"rb");
           if (stream) image=IMG_LoadTyped_IO(stream,true,ext.empty() ? nullptr : ext.c_str()+1);
-        } else image=IMG_Load(original.c_str());
+        } else image=IMG_Load(original.string().c_str());
         if (!image) fail(id+"/image","could not load "+file+": "+SDL_GetError());
         images.emplace(file,surface(image));
       }
@@ -280,6 +282,9 @@ void save_layout(const LayoutFrame &frame, const std::string &path) {
   auto size=SDL_GetIOSize(io.get());
   auto data=SDL_GetPointerProperty(SDL_GetIOProperties(io.get()),SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER,nullptr);
   if (!data || size<=0) fail("output","empty PNG stream");
+#ifdef _WIN32
+  publish_local_file(path,{static_cast<const char *>(data),size_t(size)},"/output","PNG",false);
+#else
   std::string tmp=path+".XXXXXX";
   int fd=mkstemp(tmp.data());
   if (fd<0) fail("output","cannot create PNG beside destination");
@@ -289,5 +294,6 @@ void save_layout(const LayoutFrame &frame, const std::string &path) {
   bool complete=fwrite(data,1,size_t(size),file)==size_t(size);
   if (fclose(file)!=0 || !complete) fail("output","could not write complete PNG");
   if (link(tmp.c_str(),path.c_str())!=0) fail("output","cannot publish PNG to a new path");
+#endif
 }
 }

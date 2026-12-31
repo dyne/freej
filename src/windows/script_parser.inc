@@ -81,11 +81,11 @@ std::shared_ptr<FilterInstance> filter_object(JSContext *cx,JS::Value value) {
   }
   JS_ReportErrorASCII(cx,"expected a live Filter"); return {};
 }
-int evaluate_show(ShowHost &host,const std::string &file) {
+void evaluate_show(ShowHost &host,const std::string &file) {
   std::unique_ptr<JSContext,decltype(&JS_DestroyContext)> owned(JS_NewContext(32*1024*1024),JS_DestroyContext);
   JSContext *cx=owned.get();
-  if (!cx) { std::cerr << "freej: cannot create pinned JS runtime\n"; return 1; }
-  int result=1;
+  if (!cx) throw std::runtime_error("cannot create pinned JS runtime");
+  bool success = false;
   {
     Execution execution{host}; active_execution=&execution;
     host.interrupt_target(cx);
@@ -102,7 +102,7 @@ int evaluate_show(ShowHost &host,const std::string &file) {
         if (JS::InitRealmStandardClasses(cx) && register_context(cx,global) &&
             register_layers(cx,global) && register_filters(cx,global)) {
           std::ifstream input(std::filesystem::u8path(file),std::ios::binary);
-          if (!input) std::cerr << "freej: cannot open script: " << file << '\n';
+          if (!input) throw std::runtime_error("cannot open script: " + file);
           else {
             std::string source{std::istreambuf_iterator<char>(input),{}};
             JS::CompileOptions compile(cx); compile.setFileAndLine(file.c_str(),1);
@@ -110,7 +110,7 @@ int evaluate_show(ShowHost &host,const std::string &file) {
             JS::RootedValue value(cx);
             if (text.init(cx,source.data(),source.size(),JS::SourceOwnership::Borrowed)) {
               host.begin_script();
-              if (JS::Evaluate(cx,compile,text,&value)) result=0;
+              success = JS::Evaluate(cx,compile,text,&value);
             }
           }
         }
@@ -122,11 +122,19 @@ int evaluate_show(ShowHost &host,const std::string &file) {
       JS::ExceptionStack exception(cx);
       JS::ErrorReportBuilder report(cx);
       if (JS::StealPendingExceptionStack(cx,&exception) &&
-          report.init(cx,exception,JS::ErrorReportBuilder::NoSideEffects)) JS::PrintError(stderr,report,false);
+          report.init(cx,exception,JS::ErrorReportBuilder::NoSideEffects)) {
+        const char *description = report.toStringResult().c_str();
+        if (description) {
+          const auto *details = report.report();
+          const auto location = details && details->lineno
+            ? file + ":" + std::to_string(details->lineno) : file;
+          throw std::runtime_error(location + ": " + description);
+        }
+      }
       JS_ClearPendingException(cx);
     }
-    if (host.stopped() && !exception_pending) result=0;
+    if (!success && !(host.stopped() && !exception_pending))
+      throw std::runtime_error("cannot evaluate script: " + file);
   }
-  return result;
 }
 }

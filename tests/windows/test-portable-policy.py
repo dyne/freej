@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 import xml.etree.ElementTree as ET
@@ -28,9 +29,45 @@ def load_script(name):
 transport = load_script('verify-portable-inputs')
 producer = load_script('stage-portable-ci')
 packager = load_script('portable-package')
+sdk = load_script('sdk-smoke')
 
 
 class ArchivePolicy(unittest.TestCase):
+    def test_sdk_requires_the_tested_dll_and_notices(self):
+        with tempfile.TemporaryDirectory() as temp:
+            package = Path(temp)
+            stage = package / 'freej-2.0.0-windows-x86_64-sdk'
+            for name in ['bin/freej.dll', 'include/freej.h', 'lib/libfreej.dll.a', 'lib/freej.lib',
+                         'README.md', 'example.c', 'show.js', 'COPYING', 'AUTHORS', 'licenses/mozjs/LICENSE',
+                         'licenses/frei0r-release/LICENSE.txt',
+                         'windows.md', 'provenance/runtime.json']:
+                path = stage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'fixture')
+            archive = package / (stage.name + '.zip')
+            dll = packager.sha(stage / 'bin/freej.dll')
+
+            def deliver():
+                manifest = stage / 'manifest.json'
+                manifest.unlink(missing_ok=True)
+                packager.write_json(manifest, dict(files=packager.inventory(stage)))
+                packager.archive(SimpleNamespace(stage=stage, output=archive))
+                digest = packager.sha(archive)
+                packager.write_json(package / 'delivery.json', dict(version='2.0.0', sdk=archive.name,
+                                    sdk_sha256=digest, dll_sha256=dll))
+                return digest
+
+            digest = deliver()
+            sdk.extract(package, digest, package / 'ok')
+            with self.assertRaisesRegex(ValueError, 'producer digest'):
+                sdk.extract(package, '0' * 64, package / 'wrong')
+            (stage / 'COPYING').unlink()
+            with self.assertRaisesRegex(ValueError, 'COPYING'):
+                sdk.extract(package, deliver(), package / 'missing')
+            (stage / 'bin/freej.dll').write_bytes(b'replacement')
+            with self.assertRaisesRegex(ValueError, 'tested build'):
+                sdk.extract(package, deliver(), package / 'replaced')
+
     def test_frei0r_packaging_accepts_release_dlls_and_rejects_debug_runtime(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -50,26 +87,23 @@ class ArchivePolicy(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'debug CRT'):
                     packager.release_plugins(archive, 'objdump', output)
 
-    def test_frei0r_fallback_only_for_exact_failed_module(self):
+    def test_prepare_uses_release_header_dll_and_windows_catalog(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             archive = root / 'frei0r-3.10.0_win64.zip'
-            relative = 'filter/pixs0r.dll'
+            entry = dict(id='pixs0r', path='filter/pixs0r.dll')
             with zipfile.ZipFile(archive, 'w') as package:
-                for name, data in {'VERSION.txt': '3.10.0', 'LICENSE.txt': 'license', 'AUTHORS.txt': 'authors',
-                                   'filter/brightness.dll': 'PE fixture', relative: 'broken'}.items():
+                for name, data in {'frei0r.h': 'header', entry['path']: 'unchanged',
+                                   'plugin-inventory.json': json.dumps(dict(plugins=[entry])),
+                                   'plugins.json': json.dumps(dict(plugins=[entry, dict(id='absent')]))}.items():
                     package.writestr(archive.stem + '/' + name, data)
-            output = root / 'extracted'
-            output.mkdir()
-            with mock.patch.object(packager, 'pe_imports', return_value=['KERNEL32.dll']):
-                release = packager.release_plugins(archive, 'objdump', output)
-                self.assertIn(relative, release['plugins'])
-                self.assertEqual(release['builtin_fallbacks'], {})
-                digest = release['plugins'][relative]['sha256']
-                with mock.patch.dict(packager.FAILED_INITIALIZERS, {relative: digest}):
-                    release = packager.release_plugins(archive, 'objdump', output)
-                self.assertEqual(set(release['plugins']), {'filter/brightness.dll'})
-                self.assertEqual(release['builtin_fallbacks'][relative]['sha256'], digest)
+            packager.prepare(SimpleNamespace(archive=archive, build=root))
+            self.assertEqual((root / 'src/frei0r-1/filter/pixs0r.dll').read_text(), 'unchanged')
+            self.assertEqual((root / 'frei0r-api/frei0r.h').read_text(), 'header')
+            self.assertEqual(json.loads((root / 'frei0r-api/plugins.json').read_text())['plugins'], [entry])
+            (root / 'src/frei0r-1/filter/stale.dll').touch()
+            with self.assertRaisesRegex(ValueError, 'clean build'):
+                packager.prepare(SimpleNamespace(archive=archive, build=root))
 
     def test_windows_skill_is_self_contained_without_checkout_symlinks(self):
         with tempfile.TemporaryDirectory(prefix='freej-skill-') as temp:
@@ -113,8 +147,8 @@ class ArchivePolicy(unittest.TestCase):
             values = dict(Python3_EXECUTABLE=native(sys.executable), PROJECT_SOURCE_DIR=native(source),
                 FREEJ_WINDOWS_RUNTIME_PREFIX=r'C:\hostedtoolcache\native SDK\日本',
                 FREEJ_WINDOWS_OBJDUMP=r'C:\native\tools\objdump.exe', CMAKE_INSTALL_BINDIR='tools 日本 é/bin',
-                FREEJ_MOZJS_STAGE=r'C:\native\JS stage', FREEJ_FREI0R_BUNDLE=r'C:\native\frei0r stage',
-                FREEJ_WINDOWS_MOZJS_NOTICES=r'C:\native\JS notices', FREEJ_WINDOWS_FREI0R_NOTICES=r'C:\native\frei0r notices',
+                FREEJ_MOZJS_STAGE=r'C:\native\JS stage', FREEJ_WINDOWS_FREI0R_RELEASE=r'C:\native\frei0r stage',
+                FREEJ_WINDOWS_MOZJS_NOTICES=r'C:\native\JS notices',
                 PROJECT_VERSION='2.0.0')
             prefix = native(root / 'runtime prefix é 日本 spaces')
             configured = root / 'installed.cmake'
@@ -129,8 +163,8 @@ class ArchivePolicy(unittest.TestCase):
             self.assertEqual(arguments, ['stage', '--stage', prefix, '--repo', values['PROJECT_SOURCE_DIR'],
                 '--prefix', values['FREEJ_WINDOWS_RUNTIME_PREFIX'], '--objdump', values['FREEJ_WINDOWS_OBJDUMP'],
                 '--bindir', values['CMAKE_INSTALL_BINDIR'], '--mozjs', values['FREEJ_MOZJS_STAGE'],
-                '--frei0r', values['FREEJ_FREI0R_BUNDLE'], '--mozjs-notices', values['FREEJ_WINDOWS_MOZJS_NOTICES'],
-                '--frei0r-notices', values['FREEJ_WINDOWS_FREI0R_NOTICES'], '--version', values['PROJECT_VERSION']])
+                '--frei0r-release', values['FREEJ_WINDOWS_FREI0R_RELEASE'], '--mozjs-notices', values['FREEJ_WINDOWS_MOZJS_NOTICES'],
+                '--version', values['PROJECT_VERSION']])
 
     def test_windows_pr_scope_and_cancellation(self):
         workflow = yaml.load((REPO / '.github/workflows/windows-build.yml').read_text(), Loader=yaml.BaseLoader)
@@ -158,11 +192,14 @@ class ArchivePolicy(unittest.TestCase):
         self.assertTrue(download['uses'].startswith('robinraju/release-downloader@'))
         self.assertEqual(download['with']['repository'], 'dyne/frei0r')
         self.assertEqual(download['with']['latest'], 'true')
-        # Actions evaluates the package environment even when the download was skipped.
+        verify = next(step for step in build['steps'] if step.get('id') == 'verify-frei0r')
+        compile_step = next(step for step in build['steps'] if '-UseStagedEngines:' in step.get('run', ''))
         self.assertIn("fromJSON(steps.frei0r-release.outputs.downloaded_files || '[]')[0]",
-                      package['env']['FREEJ_WINDOWS_FREI0R_RELEASE'])
-        self.assertIn('Get-FileHash -LiteralPath $env:FREEJ_WINDOWS_FREI0R_RELEASE', package['run'])
-        self.assertLess(build['steps'].index(download), build['steps'].index(package))
+                      verify['env']['FREEJ_WINDOWS_FREI0R_RELEASE'])
+        self.assertIn('Get-FileHash -LiteralPath $env:FREEJ_WINDOWS_FREI0R_RELEASE', verify['run'])
+        self.assertLess(build['steps'].index(download), build['steps'].index(verify))
+        self.assertLess(build['steps'].index(verify), build['steps'].index(compile_step))
+        self.assertNotIn('frei0r-bundle', (HERE / 'build-engine-stages.ps1').read_text())
         archive = next(step for step in build['steps'] if step.get('id') == 'archive-upload')
         fixtures = next(step for step in build['steps'] if step.get('id') == 'fixture-upload')
         self.assertLess(build['steps'].index(package), build['steps'].index(archive))
@@ -172,7 +209,7 @@ class ArchivePolicy(unittest.TestCase):
         self.assertIn('stage-portable-ci.py', package['run'])
         self.assertIn('windows-engine.xml', package['run'])
         installer = next(step for step in build['steps'] if step.get('id') == 'installer')
-        self.assertEqual(installer['if'], "github.event_name != 'pull_request'")
+        self.assertNotIn('if', installer)
         self.assertNotIn('if', package)
         self.assertLess(build['steps'].index(package), build['steps'].index(installer))
         self.assertLess(build['steps'].index(installer), build['steps'].index(archive))
@@ -198,15 +235,21 @@ class ArchivePolicy(unittest.TestCase):
         self.assertIn('--expected-source-sha $checkedOut', smoke['run'])
         self.assertNotIn('if', smoke)
         setup = next(step for step in runtime['steps'] if 'test-installer.ps1' in step.get('run', ''))
-        self.assertEqual(setup['if'], "github.event_name != 'pull_request'")
+        self.assertNotIn('if', setup)
         self.assertEqual(setup['env']['INSTALLER_SHA256'], '${{ needs.windows-probes.outputs.installer_sha256 }}')
+        sdk = next(step for step in runtime['steps'] if 'sdk-smoke.py' in step.get('run', ''))
+        self.assertNotIn('if', sdk)
+        self.assertEqual(sdk['env']['SDK_SHA256'], '${{ needs.windows-probes.outputs.sdk_sha256 }}')
         upload = next(step for step in runtime['steps'] if step.get('with', {}).get('name') == 'release-windows')
+        self.assertLess(runtime['steps'].index(sdk), runtime['steps'].index(upload))
         self.assertLess(runtime['steps'].index(smoke), runtime['steps'].index(setup))
         self.assertLess(runtime['steps'].index(setup), runtime['steps'].index(upload))
         self.assertEqual(upload['if'], "inputs.version != ''")
         self.assertEqual({line.rsplit('/', 1)[-1] for line in upload['with']['path'].splitlines()}, {
             'freej-${{ inputs.version }}-windows-x86_64-setup.exe',
             'windows-setup.sha256',
+            'freej-${{ inputs.version }}-windows-x86_64-sdk.zip',
+            'freej-${{ inputs.version }}-windows-x86_64-sdk.zip.sha256',
         })
         native = yaml.load((REPO / '.github/workflows/build.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertTrue(any('test-portable-policy.py' in step.get('run', '') for step in native['jobs']['release-tests']['steps']))
@@ -228,7 +271,7 @@ class ArchivePolicy(unittest.TestCase):
         self.assertEqual(restore['with']['key'], save['with']['key'])
         self.assertEqual(restore['with']['path'], save['with']['path'])
         self.assertEqual(restore['with']['path'].splitlines(), [
-            '${{ runner.temp }}/fj/mozjs', '${{ runner.temp }}/fj/frei0r',
+            '${{ runner.temp }}/fj/mozjs',
             '${{ runner.temp }}/fj/engine-stage-manifest.json'])
         self.assertIn("github.ref == 'refs/heads/master'", save['if'])
         self.assertIn("github.event_name != 'pull_request'", save['if'])
@@ -241,22 +284,21 @@ class ArchivePolicy(unittest.TestCase):
     def test_cache_rejects_changed_headers_added_files_and_another_key(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
-            mozjs, frei0r = root / 'mozjs', root / 'frei0r'
+            mozjs = root / 'mozjs'
             mozjs.mkdir()
-            frei0r.mkdir()
             header = mozjs / 'jsapi.h'
             header.write_bytes(b'locked header')
-            (frei0r / 'libfrei0r.a').write_bytes(b'locked archive')
+            (mozjs / 'libjs.a').write_bytes(b'locked archive')
             tool = [sys.executable, str(HERE / 'engine-stage-cache.py')]
             args = ['--work', str(root), '--key']
             subprocess.run([*tool, 'record', *args, 'qualified'], check=True, capture_output=True)
             subprocess.run([*tool, 'verify', *args, 'qualified'], check=True, capture_output=True)
             with self.assertRaises(subprocess.CalledProcessError):
                 subprocess.run([*tool, 'verify', *args, 'different'], check=True, capture_output=True)
-            (frei0r / 'unexpected.a').touch()
+            (mozjs / 'unexpected.a').touch()
             with self.assertRaises(subprocess.CalledProcessError):
                 subprocess.run([*tool, 'verify', *args, 'qualified'], check=True, capture_output=True)
-            (frei0r / 'unexpected.a').unlink()
+            (mozjs / 'unexpected.a').unlink()
             header.write_bytes(b'changed header')
             with self.assertRaises(subprocess.CalledProcessError):
                 subprocess.run([*tool, 'verify', *args, 'qualified'], check=True, capture_output=True)
@@ -271,6 +313,8 @@ project(windows_suite LANGUAGES C CXX)
 enable_testing()
 set(PROJECT_SOURCE_DIR "{REPO.as_posix()}")
 add_executable(freej IMPORTED)
+add_library(freej_sdk UNKNOWN IMPORTED)
+set_target_properties(freej_sdk PROPERTIES IMPORTED_LOCATION "${{CMAKE_COMMAND}}")
 set_target_properties(freej PROPERTIES IMPORTED_LOCATION "${{CMAKE_COMMAND}}")
 set(FREEJ_TEST_PWSH "${{CMAKE_COMMAND}}")
 set(FREEJ_FIXTURE_FFMPEG "${{CMAKE_COMMAND}}")
@@ -290,7 +334,7 @@ file(WRITE "${{CMAKE_BINARY_DIR}}/names.txt" "${{names}}")
             root = ET.Element('testsuite')
             cases = [ET.SubElement(root, 'testcase', name=name) for name in sorted(producer.EXPECTED_TESTS)]
             ET.ElementTree(root).write(path)
-            self.assertEqual(producer.verify_suite(path)['passed'], 47)
+            self.assertEqual(producer.verify_suite(path)['passed'], 49)
             for result in ('skipped', 'failure', 'error'):
                 child = ET.SubElement(cases[0], result)
                 ET.ElementTree(root).write(path)

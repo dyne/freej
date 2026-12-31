@@ -1,7 +1,13 @@
 #include <frei0r.h>
 #include <stdlib.h>
 
-__declspec(dllexport) int f0r_init(void) { return 1; }
+__declspec(dllexport) int f0r_init(void) {
+#ifdef TEST_INIT_FAILURE
+    return 0;
+#else
+    return 1;
+#endif
+}
 __declspec(dllexport) void f0r_deinit(void) {}
 
 __declspec(dllexport) void f0r_get_plugin_info(f0r_plugin_info_t *info) {

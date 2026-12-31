@@ -21,13 +21,14 @@
 
 #include <stdlib.h>
 
-#include <jutils.h>
-#include <context.h>
 #include <geo_layer.h>
 #include <cmath>
 #include <cstring>
 #include <utility>
 #include <SDL_gfxPrimitives.h>
+#ifndef _WIN32
+#include <jutils.h>
+#include <context.h>
 #include "sdl_pixels.h"
 #include <jsparser_data.h>
 
@@ -97,6 +98,8 @@ void *GeoLayer::feed() {
   return snapshot_.data();
 }
 
+#endif
+
 static int fill_canvas(SDL_Surface *surface, uint32_t rgba) {
   const auto pixel = SDL_MapSurfaceRGBA(surface, rgba >> 24, rgba >> 16, rgba >> 8, rgba);
   return SDL_FillSurfaceRect(surface, nullptr, pixel) ? 0 : -1;
@@ -127,6 +130,7 @@ bool GeoDrawing::paint(SDL_Surface *surface) const {
   return true;
 }
 
+#ifndef _WIN32
 bool GeoLayer::publish(const GeoDrawing &drawing) {
   std::lock_guard<std::mutex> lock(drawing_mutex_);
   if (!surf)
@@ -389,6 +393,8 @@ int GeoLayer::polyline(int16_t *vx, int16_t *vy, int num_vertex, uint32_t col) {
   return 0;
 }
 
+#endif
+
 // Validate the full prefix before sending its raster lines to either sink.
 template<typename Line>
 static int visit_stroke_prefix(const GeoPath &path, GeoPath::Sample tip, GeoPath::Point offset, Line line) {
@@ -431,6 +437,7 @@ bool GeoDrawing::stroke_prefix(const GeoPath &path, GeoPath::Sample tip, GeoPath
   }) == 0;
 }
 
+#ifndef _WIN32
 int GeoLayer::stroke(const GeoPath &path, double progress, GeoPath::Point offset, uint32_t col) {
   std::lock_guard<std::mutex> lock(drawing_mutex_);
   return visit_stroke(path, progress, offset, [&](int16_t x, int16_t y, int16_t x2, int16_t y2) {
@@ -481,3 +488,4 @@ int GeoLayer::bezier(int16_t *vx, int16_t *vy, int num_vertex, int steps, uint32
   if(res<0) error("error in %s",__PRETTY_FUNCTION__);
   return(res);
 }
+#endif

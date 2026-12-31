@@ -29,7 +29,7 @@ extern "C" {
 
 /* ----- W32 DLL interface */
 
-#ifdef WIN32
+#if defined(WIN32) && !defined(SDL_GFX_STATIC)
 #ifdef BUILD_DLL
 #define DLLINTERFACE __declspec(dllexport)
 #else

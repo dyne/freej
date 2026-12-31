@@ -1,9 +1,7 @@
 # Shared floors for production media and its qualification probes.
 pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl3>=3.4.20)
 pkg_check_modules(SDL_IMAGE REQUIRED IMPORTED_TARGET sdl3-image>=3.4.8)
-if(NOT FREEJ_WINDOWS_LITE)
-    pkg_check_modules(SDL_TTF REQUIRED IMPORTED_TARGET sdl3-ttf>=3.2.2)
-endif()
+pkg_check_modules(SDL_TTF REQUIRED IMPORTED_TARGET sdl3-ttf>=3.2.2)
 
 set(FREEJ_SDL3_LINKAGE AUTO CACHE STRING "Compatibility SDL3 linkage: AUTO, SHARED or STATIC")
 set_property(CACHE FREEJ_SDL3_LINKAGE PROPERTY STRINGS AUTO SHARED STATIC)
@@ -51,9 +49,7 @@ if(movie_link_options)
     set_property(TARGET PkgConfig::MOVIE_FFMPEG PROPERTY INTERFACE_LINK_OPTIONS "${movie_link_options}")
 endif()
 set(freej_ffmpeg_modules ${freej_movie_modules})
-if(NOT FREEJ_WINDOWS_LITE)
-    list(APPEND freej_ffmpeg_modules ${freej_avfilter_module})
-endif()
+list(APPEND freej_ffmpeg_modules ${freej_avfilter_module})
 # Keep the full media package identity and static closure for existing consumers.
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET ${freej_ffmpeg_modules})
 

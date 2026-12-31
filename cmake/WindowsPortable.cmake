@@ -12,7 +12,6 @@ get_filename_component(_freej_default_ucrt "${_freej_compiler_bin}" DIRECTORY)
 set(FREEJ_WINDOWS_RUNTIME_PREFIX "${_freej_default_ucrt}" CACHE PATH "Selected UCRT64 runtime prefix")
 find_program(FREEJ_WINDOWS_OBJDUMP objdump HINTS "${FREEJ_WINDOWS_RUNTIME_PREFIX}/bin" NO_DEFAULT_PATH REQUIRED)
 set(FREEJ_WINDOWS_MOZJS_NOTICES "${FREEJ_MOZJS_STAGE}/share/${FREEJ_MOZJS_LIBRARY}/notices" CACHE PATH "Mozilla source license notices")
-set(FREEJ_WINDOWS_FREI0R_NOTICES "${FREEJ_FREI0R_BUNDLE}/notices" CACHE PATH "Frei0r source license notices")
 configure_file("${CMAKE_CURRENT_LIST_DIR}/WindowsPortableInstall.cmake.in"
     "${PROJECT_BINARY_DIR}/WindowsPortableInstall.cmake" @ONLY)
 # Include the skill in the hashed runtime before generating the ZIP and Setup.
@@ -31,6 +30,13 @@ add_custom_target(windows-portable-zip
         archive --stage "${freej_windows_stage}"
         --output "${PROJECT_BINARY_DIR}/${FREEJ_WINDOWS_ARCHIVE_NAME}.zip"
     DEPENDS windows-portable-stage USES_TERMINAL VERBATIM)
+add_custom_target(windows-sdk-zip
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/windows/portable-package.py"
+        sdk --stage "${freej_windows_stage}" --repo "${PROJECT_SOURCE_DIR}"
+        --dll "$<TARGET_FILE:freej_sdk>" --implib "$<TARGET_LINKER_FILE:freej_sdk>"
+        --objdump "${FREEJ_WINDOWS_OBJDUMP}" --llvm "${FREEJ_WINDOWS_LLVM_BIN}"
+        --output "${PROJECT_BINARY_DIR}/${FREEJ_WINDOWS_ARCHIVE_NAME}-sdk.zip"
+    DEPENDS windows-portable-stage freej_sdk USES_TERMINAL VERBATIM)
 add_custom_target(win-installer
     COMMAND pwsh -NoProfile -File "${PROJECT_SOURCE_DIR}/tests/windows/build-installer.ps1"
         -Script "${PROJECT_BINARY_DIR}/freej-installer.iss"

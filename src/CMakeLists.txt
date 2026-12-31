@@ -26,48 +26,6 @@ if(FREEJ_WITH_LUNASVG)
     target_link_libraries(freej_svg_document PRIVATE lunasvg::lunasvg plutovg::plutovg)
 endif()
 
-if(FREEJ_WINDOWS_LITE)
-    enable_language(RC)
-    set(FREEJ_WINDOWS_PRODUCT "FreeJ")
-    set(FREEJ_WINDOWS_PUBLISHER "Dyne.org foundation")
-    configure_file(windows/version.rc.in freej-version.rc @ONLY)
-    configure_file(windows/installer.iss.in "${PROJECT_BINARY_DIR}/freej-installer.iss" @ONLY)
-    add_library(freej_filters OBJECT plugger.cpp frei0r.cpp filter.cpp filter_instance.cpp
-        parameter.cpp linklist.cpp logging.cpp engine/filter_chain.cpp)
-    target_include_directories(freej_filters PUBLIC "${PROJECT_BINARY_DIR}" include)
-    target_include_directories(freej_filters BEFORE PUBLIC "${FREEJ_FREI0R_INCLUDE}")
-    target_link_libraries(freej_filters PUBLIC freej_dependencies)
-    add_executable(freej windows/main.cpp windows/playback.cpp windows/artwork.cpp windows/drawing_js.cpp
-        image_analysis.cpp image_analysis_js.cpp
-        show_export.cpp preview_sheet.cpp vector_painter.cpp geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp
-        layer_js.cpp filter_js.cpp script_values.cpp show_contract.cpp
-        "${CMAKE_CURRENT_BINARY_DIR}/freej-version.rc")
-    target_link_libraries(freej PRIVATE freej_movie_decoder freej_mixer freej_media_dependencies freej_filters freej_mozjs)
-    target_link_libraries(freej PRIVATE PkgConfig::CAIRO)
-    target_include_directories(freej PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_compile_definitions(freej PRIVATE FREEJ_WINDOWS_SHOW_HOST)
-    if(FREEJ_WITH_LUNASVG)
-        target_sources(freej PRIVATE lunasvg_layer_js.cpp)
-        target_link_libraries(freej PRIVATE freej_svg_document lunasvg::lunasvg plutovg::plutovg)
-    endif()
-    set_target_properties(freej PROPERTIES WIN32_EXECUTABLE FALSE)
-    if(MINGW)
-        target_link_options(freej PRIVATE -municode -mconsole "LINKER:--subsystem,console")
-    elseif(MSVC)
-        target_link_options(freej PRIVATE /SUBSYSTEM:CONSOLE)
-    endif()
-    if(BUILD_TESTING)
-        target_compile_definitions(freej PRIVATE FREEJ_PLAYBACK_TESTING)
-    endif()
-    install(TARGETS freej RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-    return()
-endif()
-
-add_library(freej_picture_sources OBJECT gpu/snapshot.cpp gpu/replay.cpp)
-set_target_properties(freej_picture_sources PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-target_include_directories(freej_picture_sources PRIVATE "${PROJECT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}" include)
-target_link_libraries(freej_picture_sources PRIVATE freej_dependencies)
-
 # Embed the same contracts installed for SDK consumers in the standalone CLI.
 set(editor_schema_entries "")
 foreach(name IN ITEMS project sequence patch title control analysis react boundaries words suggestions layout geometry-cue vector-cue)
@@ -80,15 +38,89 @@ file(CONFIGURE OUTPUT "${PROJECT_BINARY_DIR}/editor-schemas.inc" CONTENT "@edito
 
 add_library(freej_editor OBJECT ../lib/clay/clay.c editor/layout.cpp editor/json.cpp editor/media.cpp editor/project.cpp editor/sequence.cpp editor/audition.cpp editor/render.cpp editor/frame_export.cpp editor/delivery.cpp editor/verify.cpp editor/titles.cpp editor/title_design.cpp editor/effects.cpp editor/mix.cpp editor/analysis.cpp editor/boundaries.cpp editor/suggestions.cpp editor/review_inputs.cpp)
 set_target_properties(freej_editor PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
-target_sources(freej_editor PRIVATE preview_sheet.cpp editor/play.cpp editor/beat_control.cpp editor/caption_glossary.cpp editor/limiter.cpp
+target_sources(freej_editor PRIVATE editor/play.cpp editor/beat_control.cpp editor/caption_glossary.cpp editor/limiter.cpp
     editor/video_index.cpp editor/preview_index.cpp
-    editor/local_write.cpp editor/review_notes.cpp editor/geometry_cue.cpp vector_painter.cpp vector_effect_group.cpp isolated_effect.cpp editor/cue_bindings.cpp editor/create.cpp
+    editor/local_write.cpp editor/review_notes.cpp editor/geometry_cue.cpp vector_effect_group.cpp isolated_effect.cpp editor/cue_bindings.cpp editor/create.cpp
     editor/project_yaml.cpp ../lib/mini-yaml/Yaml.cpp)
+if(FREEJ_WINDOWS_LITE)
+    target_compile_definitions(freej_editor PRIVATE SDL_GFX_STATIC _FILE_OFFSET_BITS=64 NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_sources(freej_editor PRIVATE audio_fft.cpp beat_processor.cpp engine/composition_tick.cpp
+        engine/frame_tick.cpp engine/frame_storage.cpp soft_screen.cpp geo_layer.cpp
+        ../lib/sdl_gfx/SDL_gfxPrimitives.c)
+    set_property(SOURCE geo_layer.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/lib/sdl_gfx")
+    target_link_libraries(freej_editor PRIVATE freej_btrack freej_mixer)
+else()
+    target_sources(freej_editor PRIVATE preview_sheet.cpp vector_painter.cpp)
+endif()
 file(RELATIVE_PATH freej_editor_font "${CMAKE_INSTALL_FULL_BINDIR}"
     "${CMAKE_INSTALL_FULL_DOCDIR}/editor/layouts/DejaVuSans.ttf")
 set_property(SOURCE editor/play.cpp APPEND PROPERTY COMPILE_DEFINITIONS FREEJ_EDITOR_FONT="${freej_editor_font}")
 target_include_directories(freej_editor PRIVATE "${PROJECT_BINARY_DIR}" include)
 target_link_libraries(freej_editor PRIVATE freej_dependencies)
+
+if(FREEJ_WINDOWS_LITE)
+    enable_language(RC)
+    set(FREEJ_WINDOWS_PRODUCT "FreeJ")
+    set(FREEJ_WINDOWS_PUBLISHER "Dyne.org foundation")
+    configure_file(windows/version.rc.in freej-version.rc @ONLY)
+    configure_file(windows/installer.iss.in "${PROJECT_BINARY_DIR}/freej-installer.iss" @ONLY)
+    add_library(freej_filters OBJECT plugger.cpp frei0r.cpp filter.cpp filter_instance.cpp
+        parameter.cpp linklist.cpp logging.cpp engine/filter_chain.cpp)
+    target_include_directories(freej_filters PUBLIC "${PROJECT_BINARY_DIR}" include)
+    target_include_directories(freej_filters BEFORE PUBLIC "${FREEJ_FREI0R_INCLUDE}")
+    target_link_libraries(freej_filters PUBLIC freej_dependencies)
+    add_library(freej_show_objects OBJECT windows/artwork.cpp windows/presenter.cpp windows/drawing_js.cpp
+        image_analysis.cpp image_analysis_js.cpp
+        show_export.cpp preview_sheet.cpp vector_painter.cpp geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp
+        layer_js.cpp filter_js.cpp script_values.cpp show_contract.cpp)
+    # Compile playback separately so the DLL never inherits CLI test hooks.
+    add_executable(freej windows/main.cpp windows/playback.cpp $<TARGET_OBJECTS:freej_show_objects>
+        "${CMAKE_CURRENT_BINARY_DIR}/freej-version.rc")
+    add_library(freej_sdk SHARED windows/embed.cpp windows/freej.def windows/playback.cpp
+        $<TARGET_OBJECTS:freej_show_objects> "${CMAKE_CURRENT_BINARY_DIR}/freej-version.rc")
+    set_target_properties(freej_sdk PROPERTIES PREFIX "" OUTPUT_NAME freej ARCHIVE_OUTPUT_NAME freej-sdk)
+    target_compile_definitions(freej_sdk PRIVATE FREEJ_BUILD_DLL)
+    target_include_directories(freej_sdk INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/windows")
+    if(FREEJ_WITH_LUNASVG)
+        target_sources(freej_show_objects PRIVATE lunasvg_layer_js.cpp)
+    endif()
+    foreach(target IN ITEMS freej_show_objects freej freej_sdk)
+        target_link_libraries(${target} PRIVATE freej_movie_decoder freej_mixer freej_media_dependencies
+            freej_filters freej_mozjs PkgConfig::CAIRO)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+        target_compile_definitions(${target} PRIVATE FREEJ_WINDOWS_SHOW_HOST)
+        if(FREEJ_WITH_LUNASVG)
+            target_link_libraries(${target} PRIVATE freej_svg_document lunasvg::lunasvg plutovg::plutovg)
+        endif()
+    endforeach()
+    set_target_properties(freej PROPERTIES WIN32_EXECUTABLE FALSE)
+    if(MINGW)
+        target_link_options(freej PRIVATE -municode -mconsole "LINKER:--subsystem,console")
+        # Some static dependencies include debug data even in release builds.
+        target_link_options(freej_sdk PRIVATE "$<$<CONFIG:Release>:LINKER:--strip-all>")
+    elseif(MSVC)
+        target_link_options(freej PRIVATE /SUBSYSTEM:CONSOLE)
+    endif()
+    if(BUILD_TESTING)
+        target_compile_definitions(freej PRIVATE FREEJ_PLAYBACK_TESTING)
+    endif()
+    foreach(target IN ITEMS freej freej_sdk)
+        target_link_libraries(${target} PRIVATE freej_editor freej_btrack freej_transition)
+    endforeach()
+    install(FILES ../lib/sdl_gfx/COPYING.LGPL ../lib/sdl_gfx/NOTICE
+        DESTINATION "${CMAKE_INSTALL_DOCDIR}/licenses/SDL_gfx")
+    install(FILES ../tests/editor/fonts/DejaVuSans.ttf ../tests/editor/fonts/LICENSE-DejaVu.txt
+        DESTINATION "${CMAKE_INSTALL_DOCDIR}/editor/layouts")
+    install(FILES ../lib/clay/LICENSE.md DESTINATION "${CMAKE_INSTALL_DOCDIR}/licenses/clay")
+    install(FILES ../lib/mini-yaml/LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}/licenses/mini-yaml")
+    install(TARGETS freej RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    return()
+endif()
+
+add_library(freej_picture_sources OBJECT gpu/snapshot.cpp gpu/replay.cpp)
+set_target_properties(freej_picture_sources PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+target_include_directories(freej_picture_sources PRIVATE "${PROJECT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}" include)
+target_link_libraries(freej_picture_sources PRIVATE freej_dependencies)
 
 if(FREEJ_STRICT_STATIC)
     set(engine_library_type STATIC)

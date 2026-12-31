@@ -28,7 +28,11 @@ the FreeJ skill into ~/.agents/skills/freej. Include ~/.local/bin on PATH.
 
 On Windows x64, run the release Setup to install FreeJ and its agent skill
 for the current user. Agents that scan %USERPROFILE%\.agents\skills can
-discover freej from any project. See doc/windows.md for playback and shows.
+discover freej from any project. Run freej edit --help for the timeline
+editor and freej --gpu-info to check Vulkan or Direct3D. See doc/windows.md.
+
+To embed FreeJ in a Windows app, download the separate Windows x64 SDK ZIP.
+See doc/windows-sdk/README.md for the C API, sample app and GPL licensing.
 
 Run a live JavaScript show with freej -j show.js. For post-production,
 freej edit --help lists the commands supported by your installed binary.

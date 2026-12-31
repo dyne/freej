@@ -7,7 +7,7 @@ from pathlib import Path
 
 def manifest(work, key):
     stages = {}
-    for name in ('mozjs', 'frei0r'):
+    for name in ('mozjs',):
         stage = work / name
         if not stage.is_dir() or stage.is_symlink() or stage.is_junction():
             raise ValueError(f'Expected a regular stage directory: {stage}')

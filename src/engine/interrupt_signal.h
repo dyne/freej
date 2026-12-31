@@ -13,6 +13,10 @@ class InterruptSignal {
 public:
   explicit InterruptSignal(bool terminate = false) : terminate_(terminate) {
     requested_.store(0, std::memory_order_relaxed);
+#ifdef _WIN32
+    previous_=std::signal(SIGINT,record);
+    if (terminate_) previous_term_=std::signal(SIGTERM,record);
+#else
     struct sigaction action{};
     action.sa_handler = record;
     sigemptyset(&action.sa_mask);
@@ -23,10 +27,16 @@ public:
       ::sigaction(SIGINT,&previous_,nullptr);
       throw std::system_error(failure,std::generic_category(),"install termination handler");
     }
+#endif
   }
   ~InterruptSignal() {
+#ifdef _WIN32
+    if (terminate_) std::signal(SIGTERM,previous_term_);
+    std::signal(SIGINT,previous_);
+#else
     if (terminate_) ::sigaction(SIGTERM,&previous_term_,nullptr);
     ::sigaction(SIGINT, &previous_, nullptr);
+#endif
     requested_.store(0, std::memory_order_relaxed);
   }
   InterruptSignal(const InterruptSignal &) = delete;
@@ -40,7 +50,12 @@ private:
   static_assert(std::atomic<std::sig_atomic_t>::is_always_lock_free);
   inline static constinit std::atomic<std::sig_atomic_t> requested_{0};
   bool terminate_;
+#ifdef _WIN32
+  using Handler=void(*)(int);
+  Handler previous_{},previous_term_{};
+#else
   struct sigaction previous_{},previous_term_{};
+#endif
 };
 
 }

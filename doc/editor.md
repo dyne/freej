@@ -2,6 +2,11 @@
 
 For a first edit, start with the two-shot walkthrough in [the editing guide](editing-guide.md). It explains saved JSON and live JavaScript and takes you from the source cards to a verified delivery.
 
+On Windows, Setup and the portable ZIP include the editor. See the
+[PowerShell example](windows.md#play-and-edit-a-timeline) for playback,
+GPU selection and export. Render JavaScript shows to movies before adding
+them as clips on Windows.
+
 The analysis and export commands run headlessly before live context startup.
 They need no display, audio server, network service, project scripts or system
 `ffmpeg` executable. They use the profile's pinned FFmpeg libraries. The existing

@@ -1,3 +1,4 @@
+#include "windows_io.h"
 #include "local_write.h"
 #include "json.h"
 #include <cerrno>
@@ -5,7 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#ifndef _WIN32
 #include <sys/file.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -28,6 +31,14 @@ struct PendingFile {
 LocalWriteLock::LocalWriteLock(const std::filesystem::path &target, const char *field,
     const char *output, const char *name) {
   const auto path=target.parent_path()/("."+target.filename().string()+".freej-lock");
+#ifdef _WIN32
+  fd_=win::regular(path,true);
+  if (fd_<0) io(output,"open lock",errno);
+  OVERLAPPED region{};
+  if (!LockFileEx(reinterpret_cast<HANDLE>(_get_osfhandle(fd_)),LOCKFILE_EXCLUSIVE_LOCK,0,1,0,&region)) {
+    ::close(fd_); io(output,std::string("lock ")+name,EACCES);
+  }
+#else
   fd_=::open(path.c_str(),O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);
   if (fd_<0) io(output,std::string("open ")+name+" lock",errno);
   struct stat status{};
@@ -42,16 +53,28 @@ LocalWriteLock::LocalWriteLock(const std::filesystem::path &target, const char *
     ::close(fd_);
     io(output,std::string("lock ")+name,error);
   }
+#endif
 }
 
 LocalWriteLock::~LocalWriteLock() { ::close(fd_); }
 
 void publish_local_file(const std::filesystem::path &target, std::string_view text,
     const char *field, const char *name, bool replace) {
+#ifdef _WIN32
+  const auto pending=win::reserve(target);
+  if (pending.empty()) io(field,"create pending file",errno);
+  struct File {
+    int fd;
+    std::filesystem::path path;
+    ~File() { if (fd>=0) ::close(fd); if (!path.empty()) DeleteFileW(path.c_str()); }
+  } file{win::regular(pending,true),pending};
+  if (file.fd<0) io(field,"open pending file",errno);
+#else
   auto pending=(target.parent_path()/("."+target.filename().string()+".freej-edit-XXXXXX")).string();
   PendingFile file{::mkstemp(pending.data()),nullptr};
   if (file.fd<0) io(field,"create pending file",errno);
   file.path=pending.c_str();
+#endif
   std::size_t offset=0;
   while (offset<text.size()) {
     const auto count=::write(file.fd,text.data()+offset,text.size()-offset);
@@ -59,16 +82,25 @@ void publish_local_file(const std::filesystem::path &target, std::string_view te
     if (count<=0) io(field,"write pending file",count<0 ? errno : EIO);
     offset+=std::size_t(count);
   }
+#ifdef _WIN32
+  if (_commit(file.fd)<0) io(field,"sync pending file",errno);
+#else
   if (::fsync(file.fd)<0) io(field,"sync pending file",errno);
+#endif
   const int handle=file.fd;
   file.fd=-1;
   if (::close(handle)<0) io(field,"close pending file",errno);
+#ifdef _WIN32
+  if (win::publish(pending,target,replace)<0) io(field,std::string("publish ")+name,errno);
+  file.path.clear();
+#else
   if (!replace) {
     if (::link(file.path,target.c_str())<0) io(field,std::string("publish ")+name,errno);
   } else {
     if (::rename(file.path,target.c_str())<0) io(field,std::string("publish ")+name,errno);
     file.path=nullptr;
   }
+#endif
 }
 
 }

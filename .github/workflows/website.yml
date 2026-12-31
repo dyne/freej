@@ -5,6 +5,7 @@ on:
       - COPYING
       - install.sh
       - doc/editing-guide.md
+      - doc/windows-sdk/README.md
       - .agents/skills/freej/references/svg.md
       - website/**
       - src/wasm/**
@@ -49,6 +50,7 @@ on:
       - COPYING
       - install.sh
       - doc/editing-guide.md
+      - doc/windows-sdk/README.md
       - .agents/skills/freej/references/svg.md
       - website/**
       - src/wasm/**

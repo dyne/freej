@@ -44,14 +44,37 @@ def pe_imports(objdump, path):
     return re.findall(r'^\s+DLL Name:\s*(\S+)', result.stdout, re.M)
 
 
-# The three no-op f0r_init callbacks corrected by frei0r-init.patch also
-# return failure in these upstream v3.10.0 DLLs. Match the bytes so a
-# corrected build with the same filenames automatically takes precedence.
-FAILED_INITIALIZERS = {
-    'filter/autothresh0ld.dll': 'e1e8a46790cb9928dba6a3ad1025545bd6e0ca8402291826b502fa190f018244',
-    'filter/colorenhance.dll': 'f26e2f77a4668fe538fbf2ec8eb8aed02e799658b1d7a320ac0d78664c279632',
-    'filter/pixs0r.dll': '41ea17c1d27a45bfa9d9e38773d04961f78ab1e8f1f1f4f878c37edf7bb06fb9',
-}
+def prepare(a):
+    """Use one upstream release for headers, registry tests and distribution."""
+    api = a.build / 'frei0r-api'
+    plugins = a.build / 'src/frei0r-1'
+    api.mkdir(parents=True, exist_ok=True)
+    plugins.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(a.archive) as z:
+        prefix = a.archive.stem + '/'
+        inventory = json.loads(z.read(prefix + 'plugin-inventory.json'))
+        catalog = json.loads(z.read(prefix + 'plugins.json'))
+        paths = {p['path']: p['id'] for p in inventory['plugins']}
+        if (len(paths) != len(inventory['plugins']) or len(set(paths.values())) != len(paths)
+                or set(paths) != {n.removeprefix(prefix) for n in z.namelist() if n.lower().endswith('.dll')}):
+            raise ValueError('Windows frei0r inventory differs from the release DLLs')
+        if {p.relative_to(plugins).as_posix() for p in plugins.rglob('*.dll')} - paths.keys():
+            raise ValueError('Use a clean build directory after changing frei0r releases')
+        for path, identity in paths.items():
+            if (not re.fullmatch(r'(filter|generator|mixer2|mixer3)/[A-Za-z0-9._-]+\.dll', path)
+                    or Path(path).stem != identity):
+                raise ValueError(f'Unexpected frei0r release path: {path}')
+            target = plugins / path
+            target.parent.mkdir(exist_ok=True)
+            target.write_bytes(z.read(prefix + path))
+        (api / 'frei0r.h').write_bytes(z.read(prefix + 'frei0r.h'))
+        # The catalog also describes plugins omitted from the Windows build.
+        ids = set(paths.values())
+        catalog['plugins'] = [p for p in catalog['plugins'] if p['id'] in ids]
+        if {p['id'] for p in catalog['plugins']} != ids:
+            raise ValueError('Missing frei0r plugin metadata')
+        write_json(api / 'plugins.json', catalog)
+        write_json(api / 'release.json', dict(archive_sha256=sha(a.archive), plugins=paths))
 
 
 def release_plugins(archive, objdump, temporary):
@@ -61,7 +84,6 @@ def release_plugins(archive, objdump, temporary):
     version = version_match[1]
     source = f'https://github.com/dyne/frei0r/releases/tag/v{version}'
     plugins = {}
-    builtin_fallbacks = {}
     seen = set()
     with zipfile.ZipFile(archive) as release:
         root = archive.stem + '/'
@@ -87,17 +109,12 @@ def release_plugins(archive, objdump, temporary):
                 if re.fullmatch(r'ucrtbased\.dll|(?:msvcr|msvcp|vcruntime)[0-9]+(?:_[0-9]+)?d\.dll', name, re.I):
                     raise ValueError(f'{source}: {relative} imports debug CRT {name}. A Release build is required.')
             digest = sha(module)
-            if FAILED_INITIALIZERS.get(relative) == digest:
-                builtin_fallbacks[relative] = dict(sha256=digest, reason='f0r_init returned zero')
-                print(f'Using builtin:{module.stem} for {relative} because its initializer fails')
-                continue
             plugins[relative] = dict(sha256=digest, imports=names)
     if 'filter/brightness.dll' not in plugins:
         raise ValueError(f'{archive.name} is missing the reference brightness filter')
     return dict(version=version, release=source,
                 source_archive=f'https://github.com/dyne/frei0r/archive/refs/tags/v{version}.tar.gz',
-                archive=archive.name, archive_sha256=sha(archive), plugins=plugins,
-                builtin_fallbacks=builtin_fallbacks)
+                archive=archive.name, archive_sha256=sha(archive), plugins=plugins)
 
 
 def stage_release_plugins(a, destination, licenses, available, system_files):
@@ -184,23 +201,20 @@ def stage(a):
     provenance = docs / 'provenance'
     provenance.mkdir(exist_ok=True)
     write_json(provenance / 'frei0r-release.json', release)
-    for filename in ['manifest.json', 'plugins.json', 'omissions.json', 'provenance.json']:
-        shutil.copyfile(a.frei0r / filename, provenance / ('frei0r-' + filename))
     mozmeta = next((a.mozjs / 'share').glob('mozjs-*'))
     for filename in ['provenance.json', 'sourcestamp.txt']:
         shutil.copyfile(mozmeta / filename, provenance / ('mozjs-' + filename))
     # Keep the large build configuration out of the runtime; bind it by digest.
     static_inputs = {'mozjs-config.status.json': sha(mozmeta / 'config.status.json')}
-    for relative in ['tests/mozjs-probe/engine.lock', 'tests/musl-inputs.lock',
+    for relative in ['tests/mozjs-probe/engine.lock',
                      'tests/mozjs-probe/lean.options', 'tests/mozjs-probe/no-wasm.patch',
-                     'tests/windows/spidermonkey-ucrt64.patch', 'tests/windows/frei0r-init.patch']:
+                     'tests/windows/spidermonkey-ucrt64.patch']:
         source = a.repo / relative
         shutil.copyfile(source, provenance / source.name)
         static_inputs[relative] = sha(source)
-    for name, directory in [('mozjs', a.mozjs_notices), ('frei0r', a.frei0r_notices)]:
-        if not directory.is_dir() or not any(directory.rglob('*')):
-            raise RuntimeError(f'Missing {name} source notices: {directory}')
-        shutil.copytree(directory, docs / 'licenses' / name, dirs_exist_ok=True)
+    if not a.mozjs_notices.is_dir() or not any(a.mozjs_notices.rglob('*')):
+        raise RuntimeError(f'Missing mozjs source notices: {a.mozjs_notices}')
+    shutil.copytree(a.mozjs_notices, docs / 'licenses/mozjs', dirs_exist_ok=True)
 
     # Pacman's installed file lists bind each shipped DLL to its exact package
     # and license files. Do not ship package executables, headers or SDK archives.
@@ -246,6 +260,58 @@ def stage(a):
     print(f'Staged {len(dlls)} runtime DLLs from {len(packages)} packages; manifest {sha(manifest)}')
 
 
+def sdk(a):
+    """Reuse the verified runtime, plugin tree and notices without shipping the CLI."""
+    manifest = json.loads((a.stage / 'manifest.json').read_text())
+    bindir = Path(manifest['executable']).parent
+    docs = Path('share/doc/freej')
+    with tempfile.TemporaryDirectory(dir=a.output.parent) as temp:
+        root = Path(temp) / a.output.stem
+        for name, digest in manifest['files'].items():
+            path = Path(name)
+            if path.is_relative_to(bindir) and name != manifest['executable']:
+                target = root / 'bin' / path.relative_to(bindir)
+            elif path.is_relative_to(docs / 'editor/layouts'):
+                target = root / path  # Player resolves the bundled font relative to bin.
+            elif any(path.is_relative_to(docs / part) for part in ('licenses', 'lunasvg', 'btrack', 'provenance')):
+                target = root / path.relative_to(docs)
+            elif path in (docs / 'COPYING', docs / 'AUTHORS', docs / 'windows.md'):
+                target = root / path.name
+            else:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(a.stage / path, target)
+            if sha(target) != digest:
+                raise RuntimeError(f'Portable input changed while staging SDK: {name}')
+        for required in ['COPYING', 'AUTHORS', 'provenance/runtime.json', 'licenses/mozjs', 'licenses/frei0r-release/LICENSE.txt']:
+            if not (root / required).exists():
+                raise RuntimeError(f'Missing SDK notice or metadata: {required}')
+        imports = pe_imports(a.objdump, a.dll)
+        definition = a.repo / 'src/windows/freej.def'
+        expected = sorted(definition.read_text().split('EXPORTS')[1].split())
+        report = subprocess.check_output([a.llvm / 'llvm-readobj.exe', '--coff-exports', a.dll], text=True)
+        exports = sorted(re.findall(r'^\s*Name: (\S+)', report, re.M))
+        if exports != expected:
+            raise RuntimeError(f'Expected only {expected} in freej.dll, found {len(exports)} exports')
+        shipped = {p.name.lower() for p in (root / 'bin').glob('*.dll')}
+        system = {p.name.lower() for p in (Path(os.environ['SystemRoot']) / 'System32').glob('*.dll')}
+        for name in imports:
+            if name.lower() not in shipped | system and not name.lower().startswith(('api-ms-win-', 'ext-ms-win-')):
+                raise RuntimeError(f'Unresolved SDK import: {name}')
+        shutil.copyfile(a.dll, root / 'bin/freej.dll')
+        (root / 'include').mkdir()
+        (root / 'lib').mkdir()
+        shutil.copyfile(a.repo / 'src/windows/freej.h', root / 'include/freej.h')
+        shutil.copyfile(a.implib, root / 'lib/libfreej.dll.a')
+        subprocess.run([a.llvm / 'llvm-dlltool.exe', '-m', 'i386:x86-64', '-d', definition,
+                        '-l', root / 'lib/freej.lib'], check=True)
+        for name in ['README.md', 'example.c', 'show.js']:
+            shutil.copyfile(a.repo / 'doc/windows-sdk' / name, root / name)
+        write_json(root / 'manifest.json', dict(schema=1, version=manifest['version'], architecture='x86_64',
+                   library='bin/freej.dll', exports=exports, imports=imports, files=inventory(root)))
+        archive(argparse.Namespace(stage=root, output=a.output))
+
+
 def archive(a):
     manifest = json.loads((a.stage / 'manifest.json').read_text())
     actual = inventory(a.stage)
@@ -261,26 +327,31 @@ def archive(a):
                 info.external_attr = 0o644 << 16
                 output.writestr(info, path.read_bytes(), compresslevel=9)
     digest = sha(a.output)
-    a.output.with_suffix('.zip.sha256').write_text(f'{digest}  {a.output.name}\n', encoding='ascii')
+    # The Linux release job compares this byte-for-byte with sha256sum.
+    a.output.with_suffix('.zip.sha256').write_bytes(f'{digest}  {a.output.name}\n'.encode('ascii'))
     print(f'{a.output}: SHA256 {digest}')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
+    prep = commands.add_parser('prepare')
+    prep.add_argument('--archive', type=Path, required=True)
+    prep.add_argument('--build', type=Path, required=True)
     install = commands.add_parser('stage')
-    for name in ['stage', 'repo', 'prefix', 'objdump', 'mozjs', 'frei0r', 'mozjs-notices', 'frei0r-notices']:
+    for name in ['stage', 'repo', 'prefix', 'objdump', 'mozjs', 'mozjs-notices']:
         install.add_argument('--' + name, type=Path, required=True)
     install.add_argument('--version', required=True)
-    release = os.environ.get('FREEJ_WINDOWS_FREI0R_RELEASE')
-    install.add_argument('--frei0r-release', type=Path, default=release, required=not release,
-                         help='latest frei0r Windows ZIP, or set FREEJ_WINDOWS_FREI0R_RELEASE')
+    install.add_argument('--frei0r-release', type=Path, required=True)
     install.add_argument('--bindir', default='bin')
     pack = commands.add_parser('archive')
     pack.add_argument('--stage', type=Path, required=True)
     pack.add_argument('--output', type=Path, required=True)
+    kit = commands.add_parser('sdk')
+    for name in ['stage', 'repo', 'dll', 'implib', 'objdump', 'llvm', 'output']:
+        kit.add_argument('--' + name, type=Path, required=True)
     args = parser.parse_args()
-    (stage if args.command == 'stage' else archive)(args)
+    {'prepare': prepare, 'stage': stage, 'archive': archive, 'sdk': sdk}[args.command](args)
 
 
 if __name__ == '__main__':

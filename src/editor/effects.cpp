@@ -1,3 +1,4 @@
+#include "windows_io.h"
 #include "render.h"
 #include "beat_control.h"
 #include "limiter.h"
@@ -45,8 +46,19 @@ Rational time(const Json &v,const std::string &f) {
   auto n=std::get_if<std::int64_t>(&v.at("num").value),d=std::get_if<std::int64_t>(&v.at("den").value);
   if(!n || !d || *n<0 || *d<1) bad(f,"expected nonnegative rational time");return {*n,*d};
 }
+std::string executable_path() {
+#ifdef _WIN32
+  std::wstring name(32768,L'\0');
+  auto length=GetModuleFileNameW(nullptr,name.data(),DWORD(name.size()));
+  if (!length || length>=name.size()) throw Error("unavailable_capability","/effects","cannot identify FreeJ executable");
+  name.resize(length);
+  return win::utf8(name);
+#else
+  return "/proc/self/exe";
+#endif
+}
 std::string hash_file(const std::string &path) {
-  std::ifstream in(path,std::ios::binary);if(!in) throw Error("unavailable_capability","/effects","cannot identify effect build: "+path);
+  std::ifstream in(std::filesystem::u8path(path),std::ios::binary);if(!in) throw Error("unavailable_capability","/effects","cannot identify effect build: "+path);
   in.seekg(0,std::ios::end);auto count=in.tellg();
   if(count<0 || count>256*1024*1024) throw Error("unavailable_capability","/effects","effect build exceeds identity limit");
   std::vector<std::uint8_t> bytes(static_cast<std::size_t>(count));in.seekg(0);
@@ -152,13 +164,16 @@ std::map<std::string,CatalogEntry> catalog(std::map<std::string,std::string> *fa
 #ifdef WITH_FREI0R
   Plugger plugger;
 #ifdef FREEJ_FREI0R_BUNDLED
-  const auto builtin_build=hash_file("/proc/self/exe");
+  const auto builtin_build=hash_file(executable_path());
 #endif
   for(auto &[identity,prototype]:plugger.catalog()) {
     auto fr=dynamic_cast<Freior *>(prototype.get());if(!fr) continue;
 #ifdef FREEJ_FREI0R_BUNDLED
     auto provider="frei0r.builtin";auto id="builtin:"+identity;auto build=builtin_build;auto plugin_key=identity;
 #else
+#ifdef _WIN32
+    identity=plugger.packaged_dll_path(identity);
+#endif
     auto provider="frei0r.directory";auto build=hash_file(identity);auto id="directory:"+build;auto plugin_key=build;
 #endif
     // These dimensions/defaults have pixel oracles in the native fixtures.
@@ -173,7 +188,12 @@ std::map<std::string,CatalogEntry> catalog(std::map<std::string,std::string> *fa
     unsigned probe_height=probe_width==8 ? 8:16;
 #else
     auto evaluation=evaluation_policy(identity);
+#ifdef _WIN32
+    // A packaged effect can require a larger canvas. Construct at project size.
+    bool probe=false;
+#else
     bool probe=true; // Preserve the established directory-provider contract.
+#endif
     unsigned probe_width=8,probe_height=8;
 #endif
     auto defaults=probe ? instance(prototype,probe_width,probe_height):nullptr;
@@ -333,7 +353,7 @@ Json edit_capabilities() {
   auto installed=catalog(&failures);
   Json::Array effects;for(auto &[id,entry]:installed) effects.push_back(entry.description);
   return Json::Object{{"ok",true},{"version",1},{"profile",FREEJ_NATIVE_PROFILE},{"host_version",VERSION},
-    {"executable_sha256",hash_file("/proc/self/exe")},{"effects",std::move(effects)},
+    {"executable_sha256",hash_file(executable_path())},{"effects",std::move(effects)},
     {"frei0r_inventory",plugin_inventory(installed,failures)},
     {"delivery",delivery_capabilities()},
     {"dialogue_limiter",limiter_capability()},

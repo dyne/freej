@@ -21,11 +21,13 @@
 
 #include <stdlib.h>
 
+#ifndef _WIN32
 #include <layer.h>
 #include <blitter.h>
 
 #include <jutils.h>
 #include <soft_screen.h>
+#endif
 #include "engine/composition_tick.h"
 #include "engine/work_observer.h"
 #include <algorithm>
@@ -33,6 +35,7 @@
 #include <stdexcept>
 
 // our objects are allowed to be created trough the factory engine
+#ifndef _WIN32
 FACTORY_REGISTER_INSTANTIATOR(ViewPort, SoftScreen, Screen, soft);
 
 
@@ -104,6 +107,8 @@ void *SoftScreen::get_surface() {
   }
   return screen_buffer;
 }
+
+#endif
 
 namespace freej_engine {
 FrameLease compose_software(const CompositionView &view,const std::vector<Contribution> &sources,const std::function<void()> &checkpoint) {

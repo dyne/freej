@@ -25,14 +25,23 @@ add_test(NAME windows-decoder COMMAND windows-decoder
     "${CMAKE_CURRENT_BINARY_DIR}/decoder-fixtures")
 set_tests_properties(windows-decoder PROPERTIES TIMEOUT 120)
 
-set(FREEJ_WINDOWS_ENGINE_FILTER_ID brightness CACHE STRING "Embedded parameterized filter ID to exercise")
+set(FREEJ_WINDOWS_ENGINE_FILTER_ID brightness CACHE STRING "Packaged parameterized filter ID to exercise")
 add_executable(windows-engine-probe engine.cpp)
 target_link_libraries(windows-engine-probe PRIVATE
-    freej_mozjs freej_frei0r freej_media_dependencies)
+    freej_mozjs freej_filters freej_mixer freej_media_dependencies)
 add_test(NAME windows-engine-probe COMMAND windows-engine-probe "${FREEJ_WINDOWS_ENGINE_FILTER_ID}")
 set_tests_properties(windows-engine-probe PROPERTIES TIMEOUT 60)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_executable(windows-embed embed.c)
+target_link_libraries(windows-embed PRIVATE freej_sdk)
+set_target_properties(windows-embed PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/src")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/embed")
+configure_file("${PROJECT_SOURCE_DIR}/doc/windows-sdk/show.js" embed/show.js COPYONLY)
+add_test(NAME windows-embed COMMAND windows-embed)
+set_tests_properties(windows-embed PROPERTIES TIMEOUT 60
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/embed"
+    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;FREI0R_PATH=")
 include("${CMAKE_CURRENT_SOURCE_DIR}/pacing.cmake")
 # This is the actual windows-lite test entry point. Keep the diagnostic driver
 # independent of Unix live/show flags and /dev/full fixtures.
@@ -70,9 +79,10 @@ set_tests_properties(windows-mix PROPERTIES TIMEOUT 90
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
 
 add_executable(windows-bundle bundle.cpp ../../src/editor/json.cpp)
+set_target_properties(windows-bundle windows-engine-probe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/src")
 target_link_libraries(windows-bundle PRIVATE freej_filters freej_mixer)
 add_test(NAME windows-bundle COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/bundle.py"
-    --probe "$<TARGET_FILE:windows-bundle>" --stage "${FREEJ_FREI0R_BUNDLE}"
+    --probe "$<TARGET_FILE:windows-bundle>" --stage "${FREEJ_FREI0R_INCLUDE}"
     --freej "$<TARGET_FILE:freej>" --ffmpeg "${FREEJ_FIXTURE_FFMPEG}"
     --scratch "${CMAKE_CURRENT_BINARY_DIR}/bundle")
 set_tests_properties(windows-bundle PROPERTIES TIMEOUT 90
@@ -80,19 +90,25 @@ set_tests_properties(windows-bundle PROPERTIES TIMEOUT 90
 
 add_library(windows-frei0r-test-filter MODULE frei0r-dll.c)
 add_library(windows-frei0r-test-source MODULE frei0r-dll.c)
-foreach(fixture windows-frei0r-test-filter windows-frei0r-test-source)
+add_library(windows-frei0r-test-failure MODULE frei0r-dll.c)
+target_compile_definitions(windows-frei0r-test-failure PRIVATE TEST_INIT_FAILURE)
+foreach(fixture windows-frei0r-test-filter windows-frei0r-test-source windows-frei0r-test-failure)
     target_include_directories(${fixture} PRIVATE "${FREEJ_FREI0R_INCLUDE}")
 endforeach()
 target_compile_definitions(windows-frei0r-test-source PRIVATE TEST_SOURCE)
 add_test(NAME windows-frei0r-dll COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/frei0r-dll.py"
     --freej "$<TARGET_FILE:freej>" --ffmpeg "${FREEJ_FIXTURE_FFMPEG}"
     --filter "$<TARGET_FILE:windows-frei0r-test-filter>" --source "$<TARGET_FILE:windows-frei0r-test-source>"
+    --failure "$<TARGET_FILE:windows-frei0r-test-failure>"
     --scratch "${CMAKE_CURRENT_BINARY_DIR}/frei0r-dll")
 set_tests_properties(windows-frei0r-dll PROPERTIES TIMEOUT 90)
 
 add_test(NAME image-analysis COMMAND "${Python3_EXECUTABLE}"
     "${PROJECT_SOURCE_DIR}/tests/image-analysis.py" "$<TARGET_FILE:freej>")
 set_tests_properties(image-analysis PROPERTIES TIMEOUT 90)
+add_test(NAME windows-editor COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/editor.py"
+    "$<TARGET_FILE:freej>" "$<TARGET_FILE:freej_sdk>" "${FREEJ_FIXTURE_FFMPEG}")
+set_tests_properties(windows-editor PROPERTIES TIMEOUT 120)
 add_test(NAME windows-show COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/show.py"
     --freej "$<TARGET_FILE:freej>" --ffmpeg "${FREEJ_FIXTURE_FFMPEG}" --platform windows
     --scratch "${CMAKE_CURRENT_BINARY_DIR}/show")

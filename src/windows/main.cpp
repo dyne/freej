@@ -5,6 +5,10 @@
 #include "../preview_sheet.h"
 #include "show_host.h"
 #include "gpu_options.h"
+#include "presenter.h"
+#ifdef _WIN32
+#include "../editor/project.h"
+#endif
 #include "pacing_options.h"
 #include "../engine/frame_diagnostics.h"
 #include <algorithm>
@@ -123,11 +127,6 @@ int export_show(int argc, wchar_t **argv) {
 
 int list_frei0r() {
   Plugger registry;
-  for (const auto &[id, effect] : registry.catalog()) {
-    const auto &info = static_cast<const Freior &>(*effect).info;
-    std::cout << "builtin:" << id << '\t' << Plugger::frei0r_kind(info.plugin_type)
-              << '\t' << info.name << '\n';
-  }
   for (const auto &entry : registry.dll_inventory()) {
     std::cout << "dll:" << entry.id << '\t' << entry.kind << '\t' << entry.path;
     if (!entry.error.empty()) std::cout << '\t' << entry.error;
@@ -160,11 +159,15 @@ void help() {
                "BASE and SECOND are local movies. Only BASE supplies live sound.\n"
                "SECOND starts at 50% opacity. PNG keeps its source alpha.\n"
                "Quote Unicode or space-containing paths in PowerShell.\n"
-               "GPU options: --gpu auto|off|vulkan|direct3d12|metal; --gpu-info\n"
+               "GPU options: --gpu auto|off|vulkan|direct3d12|direct3d11; --gpu-info\n"
                "Prefix: --frame-stats=NEW_FILE [--frame-stats-limit=N] (buffered JSONL).\n"
                "Shows: --pacing=deadline|legacy (live run(0) only; default deadline).\n"
                "Deadline counts JS, drawing, queue and present; legacy adds rounded full delay.\n"
-               "Compiled GPU drivers: none (CPU playback). Default off.\n";
+               "Display defaults to auto. Mixing and encoding use the CPU.\n"
+#ifdef _WIN32
+               "Timeline commands: freej edit --help\n"
+#endif
+               "Use --gpu-info to check the display driver.\n";
 }
 
 }
@@ -178,6 +181,8 @@ static int windows_main(int argc, wchar_t **argv) {
   auto gpu = freej_windows::gpu_options(argc, argv);
   if (!gpu.diagnostic.empty()) std::cerr << gpu.diagnostic;
   if (gpu.stop) return gpu.status;
+  if (gpu.info) return freej_windows::probe_display(gpu.mode);
+  freej_windows::display_driver = gpu.mode;
   argc = static_cast<int>(gpu.arguments.size());
   argv = gpu.arguments.data();
   if (argc == 2 && (std::wstring_view(argv[1]) == L"-h" || std::wstring_view(argv[1]) == L"--help")) {
@@ -189,9 +194,20 @@ static int windows_main(int argc, wchar_t **argv) {
       *argv[2] && std::wstring_view(argv[3]) == L"-j")
     return freej_windows::show(utf8(argv[4]), nullptr, pacing.mode, argv[2]);
   if (argc == 3 && std::wstring_view(argv[1]) == L"-j") return freej_windows::show(utf8(argv[2]), nullptr, pacing.mode);
-  if (argc >= 3 && std::wstring_view(argv[1]) == L"edit" &&
-      (std::wstring_view(argv[2]) == L"render" || std::wstring_view(argv[2]) == L"preview"))
-    return export_show(argc - 2, argv + 2);
+  if (argc >= 2 && std::wstring_view(argv[1]) == L"edit") {
+    if (argc >= 3 && (std::wstring_view(argv[2]) == L"render" || std::wstring_view(argv[2]) == L"preview") &&
+        std::find(argv+3,argv+argc,std::wstring_view(L"--show")) != argv+argc &&
+        !(argc==6 && std::wstring_view(argv[2])==L"preview" && std::wstring_view(argv[5])==L"--screen"))
+      return export_show(argc - 2, argv + 2);
+#ifdef _WIN32
+    std::vector<std::string> paths;
+    for (int i=1; i<argc; ++i) paths.push_back(utf8(argv[i]));
+    std::vector<char *> args;
+    for (auto &path : paths) args.push_back(path.data());
+    args.push_back(nullptr);
+    return freej_edit::cli(argc-1,args.data(),[](const std::string &path) { return freej_windows::show(path); });
+#endif
+  }
   if (argc < 2 || argc > 4) {
     std::cerr << "freej: expected BASE [SECOND] [OVERLAY.png]; use -h for help\n";
     return 1;

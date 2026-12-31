@@ -1,3 +1,4 @@
+#include "windows_io.h"
 #include "review_notes.h"
 #include "delivery.h"
 #include "local_write.h"
@@ -116,7 +117,11 @@ void check_approval(const Json &record,std::size_t index) {
 }
 
 ReviewState load_reviews(const std::filesystem::path &path) {
+#ifdef _WIN32
+  NoteInput input{win::regular(path)};
+#else
   NoteInput input{::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK)};
+#endif
   if (input.fd<0) {
     if (errno==ENOENT) return {};
     invalid_notes(std::string("open review notes: ")+std::strerror(errno));
@@ -169,7 +174,11 @@ std::string approval_time() {
   const auto now=std::time(nullptr);
   std::tm utc{};
   char timestamp[21];
+#ifdef _WIN32
+  if (now==std::time_t(-1) || ::gmtime_s(&utc,&now)!=0 ||
+#else
   if (now==std::time_t(-1) || !::gmtime_r(&now,&utc) ||
+#endif
       std::strftime(timestamp,sizeof(timestamp),"%Y-%m-%dT%H:%M:%SZ",&utc)!=20)
     throw Error("approval_time_error","/approvals","could not read the approval time");
   return timestamp;

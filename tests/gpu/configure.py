@@ -80,7 +80,7 @@ inline void SDL_WaitForGPUFences() {}
     configure('strict-on', ['-DFREEJ_STRICT_STATIC=ON', '-DFREEJ_GPU=ON'], failure='strict static remains CPU-only')
     configure('windows-lite-auto', ['-DFREEJ_WINDOWS_LITE=ON'])
     configure('windows-lite-off', ['-DFREEJ_WINDOWS_LITE=ON', '-DFREEJ_GPU=OFF'])
-    configure('windows-lite-required', ['-DFREEJ_WINDOWS_LITE=ON', '-DFREEJ_GPU=ON'], failure='this profile remains CPU-only')
+    configure('windows-lite-required', ['-DFREEJ_WINDOWS_LITE=ON', '-DFREEJ_GPU=ON'], failure='Windows uses SDL for accelerated display')
     configure('cross', ['-DCMAKE_SYSTEM_NAME=Linux', '-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY'], expected='ON;ON;OFF')
     # Remove definitions, retain declarations: static-library try_compile would falsely pass.
     header.write_text(header.read_text().replace('inline void ', 'void ').replace('() {}', '();'))

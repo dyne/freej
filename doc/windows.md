@@ -1,5 +1,17 @@
 # Windows native playback
 
+## Embed FreeJ in an application
+
+The [Windows SDK](https://github.com/dyne/freej/blob/master/doc/windows-sdk/README.md)
+ships separately from Setup. Use `freej_play("show.js")` for a live window,
+`freej_frames` for RGBA pixels or `freej_render` for a lossless MKV.
+The SDK ZIP includes the DLLs, C header, import libraries, example and
+licence notices. FreeJ is licensed under GPL-3.0-or-later.
+
+Setup and the portable ZIP include the timeline editor in `freej.exe`.
+Use `freej_play_project("cut.yaml")` to review an edit from your app or
+`freej_render_project("cut.yaml", "cut.mkv")` to export it with sound.
+
 ## Find FreeJ from any project
 
 Setup installs the `freej` skill in `%USERPROFILE%\.agents\skills\freej`.
@@ -21,30 +33,78 @@ FreeJ writes help to PowerShell stdout and opens an SDL window for live
 playback. Use [JavaScript shows](#run-a-javascript-show) for composition and
 [headless rendering](#render-a-javascript-show) for video export.
 
-## GPU selection boundary
+## Play and edit a timeline
 
-The supported `windows-lite` application uses the existing CPU SDL surface
-presenter. Offline DXIL/SPIR-V assets do not enable a driver in this profile.
-`--gpu=off` and `--gpu=auto` preserve CPU playback and scripted shows;
-`--gpu-info` reports `compiled=none`, `used=cpu`, and an unverified draw.
-Explicit `--gpu=vulkan`, `--gpu=direct3d12` or `--gpu=metal` returns status 2
-before opening media. GPU and live-pacing selector syntax errors return 2.
-Other Windows CLI errors retain status 1. No GPU vendor DLL or shader compiler is needed for
-the CPU package. Existing SDL/media capability limits remain in force.
+Run these commands in the directory containing a movie at least four seconds
+long. For sound, add `--audio clip.mkv` to the first command and choose a
+movie with an audio track.
 
-The portable parser runs in both native suites. CMake profile selection controls
-additionally run on non-Windows test hosts.
-The Windows production suite covers direct PowerShell help, plotted artwork,
-show export, and GPU selection. Both Setup and ZIP
-smoke paths invoke the actual packaged executable, require the diagnostics
-above, reject ignored forced-driver options, and compare default/off/auto
-captures at matched decoded source timestamps. Their checksum-locked media
-fixtures are silent: zero sample rate/channels and empty PCM are required.
-`windows-playback` separately checks nonempty primary PCM against its tone
-oracle with both off and auto. Raw captures and `gpu-results.json` are retained
-by the existing Windows runtime evidence artifact.
+```powershell
+& $freej edit create cut.yaml --video clip.mkv --duration 4 --fps 25
+& $freej edit play cut.yaml
+& $freej edit render cut.yaml -o cut.mkv
+& $freej edit verify cut.yaml cut.mkv
+```
 
-On an already prepared, authorized native Windows build, run:
+The player opens a timeline with a playhead. Press Space to pause, Right
+to step one frame, Left to go back five seconds and Q to close. Edit
+`cut.yaml` in a text editor, save it and press R in the player to reload.
+Keep media paths relative to the project. You can also use JSON and
+[edit commands](https://github.com/dyne/freej/blob/master/doc/editor.md)
+to append clips or apply patches.
+
+```powershell
+& $freej edit validate cut.yaml
+& $freej edit preview cut.yaml --frames '0,49,99' -o sheet.png
+& $freej edit capabilities --json
+& $freej edit --help
+```
+
+Windows plays standalone shows with `-j`. For a script inside a timeline,
+[render the show](#render-a-javascript-show) to a movie first. The Windows
+script host runs a show in order and cannot seek to a timeline frame.
+
+## Use Vulkan or Direct3D
+
+FreeJ tries Vulkan, Direct3D 12 and Direct3D 11 in that order. If none can
+draw, automatic mode uses the CPU. Check the driver from the desktop where
+you plan to play the show.
+
+```powershell
+& $freej --gpu-info
+& $freej --gpu=vulkan --gpu-info
+& $freej --gpu=vulkan edit play cut.yaml
+& $freej --gpu=direct3d12 -j show.js
+& $freej --gpu=direct3d11 clip.mkv
+& $freej --gpu=off edit play cut.yaml
+```
+
+`driver=vulkan draw=verified` means FreeJ uploaded a test pixel, drew it,
+read it back and presented the window. A forced driver must pass that test.
+If the probe exits with code 2, try `--gpu=auto` or `--gpu=off`. A remote
+session can expose different drivers from the local desktop.
+
+The driver scales and displays finished frames and draws the timeline controls.
+Decoding, mixing, effects and encoding still run on the CPU. Choosing Vulkan
+won't speed up a headless render. The build uses SDL's renderers and needs
+no separate shader compiler.
+
+## Build dependencies
+
+The Windows workflow installs SDL3_ttf, FFTW and libsamplerate alongside
+SDL3 and FFmpeg with libavfilter. The editor uses BTrack for beat analysis,
+Clay for layout and SDL_gfx for geometry. Their notices ship with FreeJ,
+along with the DejaVu font licence. `FREEJ_GPU` in CMake controls the
+separate shader compositor. Leave it at its default for this build.
+
+## Test a native Windows build
+
+The Windows suite checks the editor, playback and show export. Setup and
+ZIP tests use SDL's dummy display to check CPU fallback, forced-driver
+errors and frame consistency. For a live driver check, run `--gpu-info`
+and play a clip on the target machine.
+
+Run these commands in a prepared Windows build environment.
 
 ```powershell
 cmake --build BUILD --parallel 4
@@ -58,58 +118,13 @@ New-Item -ItemType Directory -Path INSTALL-RESULTS
 python tests/windows/portable-smoke.py test-installed --freej INSTALLED/bin/freej.exe --fixtures FIXTURES --logs INSTALL-RESULTS
 ```
 
-The existing Windows workflow supplies its pinned toolchain and verified
-engine stages and runs both archive and Setup paths. A Linux wide-argument
-harness can exercise the actual playback and show sources; it proves neither
-Windows ABI/package support nor a GPU driver. A Linux configure of
-`-DFREEJ_NATIVE_PROFILE=windows-lite` deliberately fails with
-`requires a native Windows toolchain`. No Windows host or native GPU draw was
-available for this milestone. Native Direct3D12/Vulkan remain unavailable
-until a Windows driver fixture and application pipeline have real draw receipts.
+## Effects and plugins
 
-The outstanding physical desktop matrix is explicit:
-
-| Window | Windows scale | CPU/native paired capture | Text |
-| --- | --- | --- | --- |
-| 800×600 | 100% | Unavailable; Windows GPU presenter unqualified | Desktop text capture pending |
-| 800×600 | 150% | Unavailable; Windows GPU presenter unqualified | Desktop text capture pending |
-| 1280×720 | 100% | Unavailable; Windows GPU presenter unqualified | Desktop text capture pending |
-| 1280×720 | 150% | Unavailable; Windows GPU presenter unqualified | Desktop text capture pending |
-
-For future qualification, use the same corner tile, alpha ramp and crop
-fixtures as the Vulkan suite; record actual driver/device identity, nonzero
-draws and presents, and compare pre-display pixels before pairing desktop
-captures at each size/scale. The current CPU smoke cannot substitute for that
-matrix. Enabling the full compositor here requires a separately reviewed
-application integration, beyond the reduced profile boundary.
-
-The `windows-lite` CMake profile uses the qualified UCRT64 media SDK,
-pinned SpiderMonkey stage and a static frei0r bundle. Build the stages with
-`tests/windows/build-engine-stages.ps1`; it records source identities,
-archive hashes and the generated plugin inventory.
-
-The Windows bundle contains 163 registrations: 103 filters, 12 sources,
-47 two-input mixers and one three-input mixer. `plugins.json` records each
-registration ID, display name, color model and parameter descriptor.
-`manifest.json` identifies the bundle; `omissions.json` explains every
-excluded plugin. These configure-time facts are embedded in FreeJ rather
-than read from an external plugin directory.
-
-The following optional dependency groups are disabled in this bundle:
-
-| Dependency | Omitted registrations | Cause |
-| --- | --- | --- |
-| Cairo | cairoimagegrid, cairogradient, mirr0r, shake0scillate, cairoaffineblend, cairoblend | `WITHOUT_CAIRO=ON` |
-| gavl | rgbparade, scale0tilt, vectorscope | `WITHOUT_GAVL=ON` |
-| OpenCV | facebl0r, facedetect | `WITHOUT_OPENCV=ON` |
-| OpenGL | shadert0y | `WITHOUT_OPENGL=ON` |
-
-The producer applies `tests/windows/frei0r-init.patch` to the locked source.
-It changes three unconditional no-op initializers (`autothresh0ld`,
-`colorenhance`, `pixs0r`) from zero to one to match FreeJ's existing
-nonzero success convention. It changes no processing callbacks. The
-staged provenance records the applied patch and its SHA256. Actual
-initialization failures remain registration errors.
+The `windows-lite` profile uses UCRT64, a pinned SpiderMonkey build and
+the latest stable [frei0r Windows x64 release](https://github.com/dyne/frei0r/releases/latest).
+FreeJ builds against the header in that ZIP, tests its DLLs and ships the
+same files with Setup, the portable ZIP and the SDK. Version 3.10.0 supplies
+163 plugins. Run `freej --frei0r-info` to see your installed set.
 
 One-layer filter attachment accepts filter registrations only. Sources
 and two/three-input mixers have descriptors in the inventory but require
@@ -129,8 +144,7 @@ chromatic RGBA canary and filter-before-opacity composition checks.
 
 ## Load frei0r DLLs
 
-Setup and the portable ZIP put the Windows frei0r release in the `frei0r-1` directory
-beside `freej.exe`. FreeJ searches that directory automatically. To use an additional
+All Windows packages put the frei0r DLLs in `frei0r-1` beside the application executable. FreeJ searches that directory automatically. To use an additional
 build, extract its Windows x64 ZIP and set `FREI0R_PATH` in the PowerShell session that
 launches FreeJ. The configured directories take precedence over the installed DLLs.
 
@@ -147,21 +161,19 @@ and `mixer3` subdirectories. IDs are the filenames without the `.dll` suffix.
 load error. The Windows show host attaches filters and runs generators.
 Mixer DLLs appear in the inventory.
 
-`Filter("brightness")` selects the first usable filter DLL named
-`brightness.dll`, then falls back to the embedded effect. Use
-`Filter("dll:brightness")` to require the DLL and
-`Filter("builtin:brightness")` to select the embedded effect directly.
-`GeneratorLayer` accepts the same prefixes for source IDs.
+`Filter("brightness")` selects the first usable brightness DLL.
+`Filter("dll:brightness")` also searches the configured directories first.
+Older scripts can use `Filter("builtin:brightness")` to skip overrides
+and select the packaged DLL. `GeneratorLayer` accepts the same prefixes.
 
-Windows packaging downloads the latest stable frei0r Windows ZIP from GitHub
-and checks its SHA-256 digest and x64 DLL imports. A release that depends on the
-MSVC debug runtime cannot be packaged.
+The workflow checks the upstream ZIP's SHA-256 digest and rejects DLLs
+that require the MSVC debug runtime. See `provenance/frei0r-release.json`
+for hashes and source links, and `licenses/frei0r-release` for the upstream
+licence and authors.
 
-Three DLLs in frei0r 3.10.0 report initialization failure. Use the bare IDs
-`autothresh0ld`, `colorenhance` and `pixs0r` to select the corrected built-in
-filters. Packaging excludes only those exact DLL hashes and records them in
-`share/doc/freej/provenance/frei0r-release.json`. Updated DLLs are tested
-and selected automatically.
+FreeJ ships every upstream DLL unchanged. If a plugin returns zero from
+`f0r_init()`, `freej --frei0r-info` marks it unavailable. Other plugins
+remain usable.
 
 ## Run a JavaScript show
 
@@ -307,9 +319,7 @@ Export writes video only and uses the requested output cadence.
 number of frames. A show that ends early reports an error. Choose a new
 destination for each export.
 
-The Windows guide covers the supported subset of the full skill. Saved
-timeline and cue commands, timed text captions, live device capture,
-controllers, PDF and Blender playback require other backends.
+Live device capture, controllers, PDF and Blender playback require other backends.
 
 For a visible, audible desktop check, generate sixteen-second local inputs and
 copy the exact reference show into their directory:
@@ -484,16 +494,15 @@ acceleration benefit.
 Native full-quality Plan B playback remains unverified. Any new host session,
 desktop capture or timing run requires explicit authorization for that host,
 inputs and collection tools. This guide grants no remote access or hardware
-test permission. Keep the existing Windows profile, packaging and automatic
-GPU eligibility unchanged. `windows-lite` still reports a compiled-out GPU
-backend; CPU fallback is valid behavior, not an accelerated result.
+test permission. Record the selected display driver. A verified presentation test
+does not measure vector drawing or compositing performance.
 
 Before a future authorized run, bind the installed `freej.exe` path and SHA-256
 to its producer commit/build receipt, architecture, profile, engine and actual
 built-in/DLL providers. A nearby checkout is not an installed revision receipt.
 Run the installed native tests, direct PowerShell help, script output,
 off/auto/unsupported-driver and cancellation checks first. Preserve the existing
-Setup/ZIP and desktop-scale matrix above. Record Windows build, physical display
+Setup and ZIP checks. Test both 800×600 and 1280×720 at 100% and 150% scaling. Record Windows build, physical display
 refresh, drawable size and scaling, power source/mode, VSync/present mode,
 adapter class/identity and exact backend/driver. Unknown provenance blocks a
 comparison claim.

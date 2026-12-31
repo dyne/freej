@@ -56,7 +56,7 @@ if(FREEJ_WINDOWS_LITE)
     set(FREEJ_WINDOWS_MOZJS_LIBRARIES "${freej_js_archive}" CACHE STRING "Stage-relative merged Windows SpiderMonkey archive")
     set(FREEJ_WINDOWS_MOZJS_SYSTEM_LIBRARIES "${freej_js_system}" CACHE STRING "Windows JS system link libraries")
     include("${CMAKE_CURRENT_LIST_DIR}/WindowsStages.cmake")
-    freej_windows_stage(MOZJS freej_mozjs "${FREEJ_MOZJS_STAGE}"
+    freej_windows_mozjs_stage(freej_mozjs "${FREEJ_MOZJS_STAGE}"
         "${FREEJ_WINDOWS_MOZJS_LIBRARIES}" "${FREEJ_WINDOWS_MOZJS_SYSTEM_LIBRARIES}")
     target_compile_definitions(freej_mozjs INTERFACE XP_WIN STATIC_JS_API JS_STANDALONE)
     if(MINGW)

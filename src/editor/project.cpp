@@ -399,7 +399,15 @@ Preview an edit
       Press R to reload a saved edit at the playhead.
   freej edit preview PROJECT -o FILE [--layout NAME] [--json]
   freej edit preview PROJECT --frames N,N,... -o SHEET.png [--layout NAME] [--json]
-  freej edit preview --show SHOW.js --size W H --fps FPS --frames N,N,... -o SHEET.png [--json]
+)help"
+#ifdef _WIN32
+R"help(  freej edit preview --show SHOW.js --size W H --fps FPS --frames N,N,... -o SHEET.png
+)help"
+#else
+R"help(  freej edit preview --show SHOW.js --size W H --fps FPS --frames N,N,... -o SHEET.png [--json]
+)help"
+#endif
+R"help(
       Sample 1..16 increasing zero-based frame numbers into one labeled contact sheet.
   freej edit preview PROJECT --around CLIP_ID -o DIRECTORY [--context-frames N] [--json]
   freej edit preview PROJECT --around-end CLIP_ID [--proposal PATCH] -o DIRECTORY [--json]
@@ -407,16 +415,32 @@ Preview an edit
       A proposal previews a patch before you save it.
   freej edit preview --show SHOW.js --screen
       Rehearse a trusted local script with recording and streaming disabled.
-      Use --allow-scripts to execute show assets in a trusted saved sequence.
+)help"
+#ifdef _WIN32
+R"help(      For a Windows timeline, render the script as a movie first.
+      Display drivers: --gpu=auto (default), off, vulkan, direct3d12, direct3d11.
+)help"
+#else
+R"help(      Use --allow-scripts to execute show assets in a trusted saved sequence.
+)help"
+#endif
+R"help(
   freej edit swatch PROJECT --frame N -o DIRECTORY [--layout NAME] [--json]
   freej edit frame PROJECT (--time N/D | --frame N) --alpha straight|premultiplied -o FILE [--layout NAME] [--json]
 
 Export and check a delivery
   freej edit render --preset list [--json]
       Lists presets, installed encoder availability, and the show and project defaults.
-  freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--monitor off|render|live] [--preset reference|ffv1-flac|webm-quality|webm-sdr] -o FILE [--json]
+)help"
+#ifdef _WIN32
+R"help(  freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--monitor off|render|live] -o FILE
+)help"
+#else
+R"help(  freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--monitor off|render|live] [--preset reference|ffv1-flac|webm-quality|webm-sdr] -o FILE [--json]
   freej edit frame --show SHOW.js --size W H --fps FPS --frame N -o FILE [--json]
-  freej edit render PROJECT -o FILE [--layout NAME] [--preset reference|ffv1-flac|webm-quality|webm-sdr] [--json]
+)help"
+#endif
+R"help(  freej edit render PROJECT -o FILE [--layout NAME] [--preset reference|ffv1-flac|webm-quality|webm-sdr] [--json]
   freej edit verify PROJECT OUTPUT [--layout NAME] [--target technical|web] [--allow-scripts] [--json]
 
 Audio, captions, layouts and review
@@ -511,9 +535,13 @@ Audio, captions, layouts and review
     // A project named "--show" is followed by preview options, not a script path.
     const bool show_preview=verb=="preview" && argc>3 && !std::string_view(argv[3]).starts_with("-");
     if (argc>=3 && (verb=="render" || verb=="frame" || show_preview) && std::string_view(argv[2])=="--show") {
+#ifdef _WIN32
+      throw Error("unavailable_capability","/show","use freej -j or edit render --show on Windows");
+#else
       const auto result=show_command(argc,argv);
       std::cout<<editor_report_text(result,json_requested);
       return 0;
+#endif
     }
     if (argc<3 || (argc==3 && json_requested)) invalid("/arguments","expected an input; see freej edit --help");
     std::string command=argv[1]; bool json=false;

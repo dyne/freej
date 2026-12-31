@@ -31,7 +31,7 @@ bool same_stamp(const AudioSeekPoint &a,const AudioSeekPoint &b) {
 }
 
 void index_event(const char *kind,const char *event,const MediaInfo &source,std::size_t count) {
-  PlayDiagnostics::print("Preview %s index %s | %s | %llu frames",kind,event,source.path.filename().c_str(),
+  PlayDiagnostics::print("Preview %s index %s | %s | %llu frames",kind,event,source.path.filename().string().c_str(),
       static_cast<unsigned long long>(count));
 }
 std::unique_lock<std::timed_mutex> foreground_lock(std::timed_mutex &mutex) {

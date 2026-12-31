@@ -1,3 +1,4 @@
+#include "windows_io.h"
 #include "render.h"
 #include "local_write.h"
 #include "project_yaml.h"
@@ -8,8 +9,10 @@
 #include <fcntl.h>
 #include <fstream>
 #include <set>
+#ifndef _WIN32
 #include <sys/syscall.h>
 #include <linux/fs.h>
+#endif
 #include <unistd.h>
 
 namespace freej_edit {
@@ -269,9 +272,14 @@ void write_file(const std::filesystem::path &path,const std::string &data) {
 struct Directory {
   std::filesystem::path path;
   explicit Directory(const std::filesystem::path &final) {
+#ifdef _WIN32
+    path=win::reserve(final,true);
+    if(path.empty()) io("create preview staging directory");
+#else
     auto text=(final.parent_path()/("."+final.filename().string()+".freej-preview-XXXXXX")).string();
     std::vector<char> name(text.begin(),text.end()); name.push_back(0);
     if(!mkdtemp(name.data())) io("create preview staging directory"); path=name.data();
+#endif
   }
   ~Directory() {if(!path.empty()) {std::error_code ec;std::filesystem::remove_all(path,ec);}}
 };
@@ -362,7 +370,11 @@ Json preview_edge(const Project &p,const std::filesystem::path &output,const std
   check_geometry_cue_inputs(p);
   cancelled(stop);
   // An immutable bundle becomes visible in one no-replace directory rename.
+#ifdef _WIN32
+  if(win::publish(staging.path,final)<0) io("publish preview bundle");
+#else
   if(syscall(SYS_renameat2,AT_FDCWD,staging.path.c_str(),AT_FDCWD,final.c_str(),RENAME_NOREPLACE)<0) io("publish preview bundle");
+#endif
   staging.path.clear();return report;
 }
 
@@ -400,7 +412,11 @@ Json swatch(const Project &p,const std::filesystem::path &output,std::int64_t fr
   write_file(staging.path/"swatch.json",report.dump()+"\n");
   for(const auto &c:p.clips) if(inspect(c.source.path).digest!=c.source.digest)
     throw Error("media_error","/assets","source changed during swatch; bundle not published");
+#ifdef _WIN32
+  if(win::publish(staging.path,final)<0) io("publish swatch bundle");
+#else
   if(syscall(SYS_renameat2,AT_FDCWD,staging.path.c_str(),AT_FDCWD,final.c_str(),RENAME_NOREPLACE)<0) io("publish swatch bundle");
+#endif
   staging.path.clear();return report;
 }
 
