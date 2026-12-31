@@ -305,7 +305,7 @@ def sdk(a):
         shutil.copyfile(a.implib, root / 'lib/libfreej.dll.a')
         subprocess.run([a.llvm / 'llvm-dlltool.exe', '-m', 'i386:x86-64', '-d', definition,
                         '-l', root / 'lib/freej.lib'], check=True)
-        for name in ['README.md', 'example.c', 'show.js']:
+        for name in ['README.md', 'example.c', 'show.js', 'live.yaml']:
             shutil.copyfile(a.repo / 'doc/windows-sdk' / name, root / name)
         write_json(root / 'manifest.json', dict(schema=1, version=manifest['version'], architecture='x86_64',
                    library='bin/freej.dll', exports=exports, imports=imports, files=inventory(root)))

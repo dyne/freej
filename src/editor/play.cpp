@@ -9,6 +9,7 @@
 #include "play_gpu.h"
 #ifdef _WIN32
 #include "../windows/presenter.h"
+#include "../gpu/editor_review.h"
 #endif
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
@@ -214,7 +215,7 @@ struct Devices {
   int footer,min_width;
   SDL_FRect switch_button{},note_button{},approve_button{},reload_button{},save_button{},confirm_button{},cancel_button{};
 
-  Devices(const Project &p,const SequenceLayout &layout,bool proposed,AudioOutput &audio_output,const std::string &gpu_mode,float ui_scale)
+  Devices(const Project &p,const SequenceLayout &layout,bool proposed,AudioOutput &audio_output,std::string gpu_mode,float ui_scale)
     :output(audio_output),audio(output.stream),named(!layout.id.empty()),switchable(p.layouts.size()>1),proposal(proposed),footer((named ? 72 : 40)+(proposal ? 24 : 0)),
       min_width(switchable ? 460 : named ? 360 : 190) {
     font_scale=ui_scale;
@@ -226,11 +227,15 @@ struct Devices {
     check(bool(window),"open review window");
     if (named) set_note_window_minimum(false);
 #ifdef _WIN32
-    renderer.reset(freej_windows::create_display(window.get(),freej_windows::selected_display()));
-    if (!renderer) renderer.reset(SDL_CreateRenderer(window.get(),"software"));
-    check(bool(renderer),"create review renderer");
-    if (!freej_windows::display_driver.empty()) std::cerr << "FreeJ display=" << SDL_GetRendererName(renderer.get()) << '\n';
-#else
+    const auto display=freej_windows::selected_display();
+    gpu_mode="off";
+#ifdef FREEJ_GPU_REVIEW
+    if(display=="vulkan") {
+      freej_gpu::install_editor_review();
+      gpu_mode=display;
+    }
+#endif
+#endif
     if(gpu_mode!="off") {
       if(!review_gpu_factory && gpu_mode=="vulkan")throw Error("unavailable_capability","/gpu","editor GPU vulkan compiled out");
       bool eligible=std::strcmp(sequence_preview_reason(p,layout),"none")==0;
@@ -240,9 +245,18 @@ struct Devices {
       else if(gpu_mode=="auto")PlayDiagnostics::print("review_gpu fallback=qualification-unknown");
     }
     if(!gpu) {
+#ifdef _WIN32
+      renderer.reset(freej_windows::create_display(window.get(),display));
+      if (!renderer) renderer.reset(SDL_CreateRenderer(window.get(),"software"));
+#else
       renderer.reset(SDL_CreateRenderer(window.get(),nullptr));
+#endif
       check(bool(renderer),"create renderer");
     }
+#ifdef _WIN32
+    if (!freej_windows::display_driver.empty())
+      std::cerr << "FreeJ display=" << (gpu ? "vulkan" : SDL_GetRendererName(renderer.get()))
+                << " composition=" << (gpu ? "vulkan" : "cpu") << '\n';
 #endif
   }
   ~Devices() {
@@ -1156,12 +1170,13 @@ private:
 
 #ifdef _WIN32
 // An embedding app owns its console, signal handlers and diagnostics.
-void play_project(const std::filesystem::path &path) {
+void play_project(const std::filesystem::path &path, bool allow_scripts) {
   AudioOutput output;
   const auto verification=MediaVerification::preview;
   auto p=load_project(path,ProjectLoadMode::regular,verification,nullptr,
       [&](int channels,int rate) { output.stream=output.open(channels,rate); });
   if (!p.sequence) throw Error("invalid_request","/project","play requires a version-2 sequence");
+  p.allow_scripts=allow_scripts;
   auto selected=p.resolve_layout(std::nullopt);
   check(SDL_InitSubSystem(SDL_INIT_VIDEO),"initialize preview devices");
   struct Quit { ~Quit(){SDL_QuitSubSystem(SDL_INIT_VIDEO);} } quit;

@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+format: freej-edit
+version: 2
+id: live
+revision: 1
+canvas:
+  width: 320
+  height: 192
+cadence:
+  num: 25
+  den: 1
+audio:
+  sample_rate: 48000
+  channels: 1
+assets:
+  -
+    id: animation
+    kind: show
+    path: show.js
+    width: 320
+    height: 192
+tracks:
+  -
+    id: picture
+    kind: video
+clips:
+  - id: intro
+    asset: animation
+    track: picture
+    stream: 0
+    at:
+      num: 0
+      den: 1
+    range:
+      unit: time
+      start:
+        num: 0
+        den: 1
+      end:
+        num: 4
+        den: 1
+    fade_in:
+      num: 0
+      den: 1
+    fade_out:
+      num: 0
+      den: 1
+    transform:
+      fit: fit
+      rotation: 0
+      crop: null

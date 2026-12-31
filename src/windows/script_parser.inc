@@ -3,8 +3,6 @@
 #ifdef WITH_LUNASVG
 #include "../lunasvg_layer_js.h"
 #endif
-#include <js/CompilationAndEvaluation.h>
-#include <js/CompileOptions.h>
 #include <js/ErrorReport.h>
 #include <js/Exception.h>
 #include <js/GlobalObject.h>
@@ -12,7 +10,6 @@
 #include <js/Interrupt.h>
 #include <js/Object.h>
 #include <js/Realm.h>
-#include <js/SourceText.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -38,12 +35,14 @@ namespace freej_windows {
 namespace {
 struct Execution {
   ShowHost &host;
+  bool timeline;
+  std::uint32_t random_state = 0;
+  freej_show::FrameCallback frame;
   std::vector<std::unique_ptr<JS::PersistentRootedObject>> roots;
   std::vector<std::shared_ptr<FilterInstance>> filters;
   JS::PersistentRootedObject svg_node, svg_text;
 };
 thread_local Execution *active_execution=nullptr;
-const JSClass global_class={"FreeJ",JSCLASS_GLOBAL_FLAGS,&JS::DefaultGlobalClassOps};
 bool interrupt(JSContext *) { return active_execution && !active_execution->host.stopped(); }
 }
 ShowHost &show_owner(JSContext *) { return active_execution->host; }
@@ -81,13 +80,19 @@ std::shared_ptr<FilterInstance> filter_object(JSContext *cx,JS::Value value) {
   }
   JS_ReportErrorASCII(cx,"expected a live Filter"); return {};
 }
-void evaluate_show(ShowHost &host,const std::string &file) {
-  std::unique_ptr<JSContext,decltype(&JS_DestroyContext)> owned(JS_NewContext(32*1024*1024),JS_DestroyContext);
+bool can_run(JSContext *cx) {
+  if (!active_execution->timeline && !active_execution->frame.initialized()) return true;
+  JS_ReportErrorASCII(cx, "let FreeJ advance the on_show_frame callback");
+  return false;
+}
+
+void evaluate_show(ShowHost &host, const std::string &file, bool timeline) {
+  std::unique_ptr<JSContext,decltype(&JS_DestroyContext)> owned(freej_show::new_context(),JS_DestroyContext);
   JSContext *cx=owned.get();
   if (!cx) throw std::runtime_error("cannot create pinned JS runtime");
   bool success = false;
   {
-    Execution execution{host}; active_execution=&execution;
+    Execution execution{host, timeline}; active_execution=&execution;
     host.interrupt_target(cx);
     struct Unbind {
       ShowHost &host;
@@ -95,22 +100,25 @@ void evaluate_show(ShowHost &host,const std::string &file) {
     } unbind{host};
     JS::RootedObject global(cx);
     if (JS::InitSelfHostedCode(cx) && JS_AddInterruptCallback(cx,interrupt)) {
-      JS::RealmOptions options;
-      global=JS_NewGlobalObject(cx,&global_class,nullptr,JS::FireOnNewGlobalHook,options);
+      global=freej_show::new_global(cx);
       if (global) {
         JSAutoRealm realm(cx,global);
-        if (JS::InitRealmStandardClasses(cx) && register_context(cx,global) &&
+        if (freej_show::init_global(cx, global) && register_context(cx,global) &&
             register_layers(cx,global) && register_filters(cx,global)) {
           std::ifstream input(std::filesystem::u8path(file),std::ios::binary);
           if (!input) throw std::runtime_error("cannot open script: " + file);
           else {
             std::string source{std::istreambuf_iterator<char>(input),{}};
-            JS::CompileOptions compile(cx); compile.setFileAndLine(file.c_str(),1);
-            JS::SourceText<mozilla::Utf8Unit> text;
-            JS::RootedValue value(cx);
-            if (text.init(cx,source.data(),source.size(),JS::SourceOwnership::Borrowed)) {
-              host.begin_script();
-              success = JS::Evaluate(cx,compile,text,&value);
+            host.begin_script();
+            success = !host.stopped() && freej_show::evaluate(cx, file.c_str(), source);
+            if (success && timeline && !execution.frame.initialized())
+              throw std::runtime_error("timeline shows require an on_show_frame callback");
+            while (success && execution.frame.initialized() && !host.stopped()) {
+              success = execution.frame.dispatch(cx);
+              if (success && !host.stopped()) {
+                host.run(0);
+                host.released();
+              }
             }
           }
         }
@@ -137,4 +145,9 @@ void evaluate_show(ShowHost &host,const std::string &file) {
       throw std::runtime_error("cannot evaluate script: " + file);
   }
 }
+}
+
+freej_show::HostState freej_show::host_state(JSContext *) {
+  auto &script = *freej_windows::active_execution;
+  return {&script.frame, &script.random_state, script.host.clock()};
 }

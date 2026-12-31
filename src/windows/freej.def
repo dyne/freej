@@ -4,6 +4,9 @@ EXPORTS
     freej_render
     freej_play_project
     freej_render_project
+    freej_play_project_ex
+    freej_render_project_ex
+    freej_render_ex
     freej_frames
     freej_error
     freej_shutdown

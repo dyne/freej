@@ -104,7 +104,6 @@ JS(js_shouter_constructor);
 //
 //
 
-extern JSClass global_class;
 extern JSFunctionSpec global_functions[];
 
 // Screen
@@ -248,8 +247,6 @@ JS(ctx_add_layer);
 JS(selected_screen);
 JS(debug);
 JS(js_set_debug);
-JS(rand);
-JS(srand);
 JS(pause);
 JS(fullscreen);
 JS(set_clear_all);
@@ -261,10 +258,7 @@ JS(get_height);
 JS(freej_scandir);
 JS(freej_echo);
 JS(freej_echo_func);
-JS(freej_strstr);
-JS(read_file);
 JS(resolve_title_style);
-JS(file_to_strings);
 JS(register_controller);
 JS(rem_controller);
 JS(register_encoder);
@@ -275,7 +269,6 @@ JS(unload_show_js);
 JS(execute_javascript_command);
 JS(system_exec);
 JS(list_filters);
-JS(js_gc);
 JS(reset_js);
 
 ////////////////////////////////

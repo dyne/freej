@@ -4,8 +4,7 @@
 #include <functional>
 
 namespace freej_edit {
-// Private host adapter. The SDK keeps its CPU renderer and never acquires a
-// device. Only the native executable installs this factory.
+// Native hosts can install a review compositor before opening a window.
 class ReviewGpu {
 public:
   enum class Present { failed, deferred, submitted };

@@ -7,7 +7,7 @@ extern "C" {
 }
 
 namespace freej_edit {
-enum class DeliveryPreset { reference, ffv1_flac, webm_sdr, webm_quality };
+enum class DeliveryPreset { reference, ffv1_flac, webm_sdr, webm_quality, h264 };
 constexpr int flac_sample_bits=24;
 constexpr int flac_sample_scale=1<<(flac_sample_bits-1);
 

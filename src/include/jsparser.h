@@ -36,6 +36,7 @@
 
 #include <linklist.h>
 #include <js/Realm.h>
+#include "../show_script.h"
 #include <jsapi.h> // spidermonkey header
 #include <atomic>
 #include <cstddef>
@@ -79,7 +80,7 @@ public:
     bool accepts_beat_callbacks() const;
     std::uint64_t next_beat_binding() { return ++binding_generation_; }
 #endif
-    bool set_show_callback(JS::HandleValue callback);
+    freej_show::FrameCallback &show_callback() { return show_callback_; }
     std::weak_ptr<void> picture_lifetime() const { return picture_lifetime_; }
 #ifdef WITH_LUNASVG
     JSObject *svg_node_prototype(bool text) const {
@@ -109,7 +110,7 @@ private:
     JsParser  *parser;
     JSContext *cx;
     JS::PersistentRootedObject obj;
-    JS::PersistentRootedValue show_callback_;
+    freej_show::FrameCallback show_callback_;
 #ifdef WITH_LUNASVG
     JS::PersistentRootedObject svg_node_prototype_;
     JS::PersistentRootedObject svg_text_prototype_;
@@ -169,8 +170,7 @@ class JsParser {
 #ifdef WITH_AUDIO
     void dispatch_live_beats();
 #endif
-    uint32_t next_random();
-    void seed_random(uint32_t seed) { random_state_ = seed; }
+    uint32_t &random_state() { return random_state_; }
     Controller *shared_controller(const char *category);
     void forget_controller(Controller *controller);
     ViewPort *shared_screen(const char *type);

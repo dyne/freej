@@ -72,6 +72,31 @@ def check(exe, root, size):
         run(*size, '--record-show', path, '-j', 'show.js', ok=False)
         assert path.read_bytes() == before
 
+    # Both hosts must evaluate the same callback, including fractional time,
+    # rooted state across GC, seeded randomness and UTF-8 data.
+    (root / 'palette.txt').write_text('one two', encoding='utf-8')
+    (root / 'callback.js').write_text("""
+        const layer = new VectorLayer(16, 16);
+        add_layer(layer); layer.start();
+        const words = file_to_strings("palette.txt");
+        if (words.join(" ") !== read_file("palette.txt", "utf-8") || !strstr(words[1], "wo"))
+            throw Error("file bindings");
+        srand(0);
+        if (rand() !== 32749) throw Error("random state");
+        let index = 0;
+        on_show_frame(() => {
+            const t = show_time();
+            if (t.frame !== index++ || t.num !== t.frame * 1001 || t.den !== 30000 ||
+                t.seconds !== t.num / t.den || t.finished) throw Error("clock");
+            layer.draw(g => g.clear([0xff0000ff, 0x00ff00ff, 0x0000ffff, 0xffffffff][t.frame]));
+        });
+        gc();
+    """)
+    path = root / 'callback.mkv'
+    run('edit', 'render', '--show', 'callback.js', '--size', '16', '16', '--fps', '30000/1001',
+        '--duration', '4004/30000', '--preset', 'reference', '-o', path)
+    assert decode(path) == (expected, [0, .033, .067, .100])
+
     (root / 'bad.js').write_text('run(0); throw new Error("stop recording");')
     (root / 'empty.js').write_text('quit();')
     for script in ('bad.js', 'empty.js'):

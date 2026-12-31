@@ -10,7 +10,7 @@ bool run_binding(JSContext *cx,unsigned argc,JS::Value *vp) {
   auto args=JS::CallArgsFromVp(argc,vp);
   return script_call(cx,[&] {
     double seconds;
-    if (!freej_show::duration(cx,argc,args,seconds)) return false;
+    if (!can_run(cx) || !freej_show::duration(cx,argc,args,seconds)) return false;
     {
       freej_engine::observation::Phase native(freej_engine::observation::Stage::native_callback);
       show_owner(cx).run(seconds);
@@ -76,19 +76,16 @@ bool echo_binding(JSContext *cx, unsigned argc, JS::Value *vp) {
     JS::RootedString string(cx, JS::ToString(cx, args[0]));
     std::string text;
     if (!string || !js_get_string(cx, JS::StringValue(string), text)) return false;
-    std::cout << text << '\n';
+    auto &stream = show_owner(cx).clock().end >= 0 ? std::cerr : std::cout;
+    stream << text << '\n';
   }
   args.rval().setUndefined();
   return true;
 }
-bool gc_binding(JSContext *cx,unsigned argc,JS::Value *vp) {
-  auto args=JS::CallArgsFromVp(argc,vp); JS_GC(cx); args.rval().setUndefined(); return true;
-}
 }
 bool register_context(JSContext *cx,JS::HandleObject global) {
   static const JSFunctionSpec functions[]={JS_FN("run",run_binding,1,0),JS_FN("cafudda",run_binding,1,0),
-    JS_FN("analyze_rgba",freej_image::analyze_rgba,1,0),
-    JS_FN("add_layer",add_binding,1,0),JS_FN("quit",quit_binding,0,0),JS_FN("gc",gc_binding,0,0),
+    JS_FN("add_layer",add_binding,1,0),JS_FN("quit",quit_binding,0,0),
     JS_FN("get_width",canvas_binding<false>,0,0), JS_FN("get_height",canvas_binding<true>,0,0),JS_FN("CamLayer",unavailable,0,0),
     JS_FN("set_fps",fps_binding,1,0), JS_FN("set_clear_all",clear_binding<true>,0,0),
     JS_FN("unset_clear_all",clear_binding<false>,0,0), JS_FN("echo",echo_binding,1,0),

@@ -31,7 +31,7 @@ def extract(package, expected, scratch):
         raise ValueError('SDK contents differ from the tested build')
     for path in ['COPYING', 'AUTHORS', 'licenses/mozjs', 'provenance/runtime.json',
                  'licenses/frei0r-release/LICENSE.txt', 'windows.md',
-                 'include/freej.h', 'lib/libfreej.dll.a', 'lib/freej.lib', 'README.md', 'show.js', 'example.c']:
+                 'include/freej.h', 'lib/libfreej.dll.a', 'lib/freej.lib', 'README.md', 'show.js', 'live.yaml', 'example.c']:
         if not (root / path).exists():
             raise ValueError('Missing SDK file: ' + path)
     return root
@@ -54,6 +54,10 @@ def smoke(root):
     subprocess.run([root / 'bin/example.exe', 'sample.mkv'], cwd=root, env=env, check=True, timeout=60)
     if not (root / 'sample.mkv').stat().st_size:
         raise ValueError('Empty sample output')
+    subprocess.run([root / 'bin/example.exe', '--allow-scripts', 'live.yaml', 'timeline.mkv'],
+                   cwd=root, env=env, check=True, timeout=60)
+    if not (root / 'timeline.mkv').stat().st_size:
+        raise ValueError('Empty timeline output')
     # Resolve media from the working directory and plugins beside the EXE.
     scene = root / 'second show'
     scene.mkdir()

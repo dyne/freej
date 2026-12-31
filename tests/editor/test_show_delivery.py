@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory(prefix="freej-show-delivery-", dir=Path.cwd()) 
     assert listed["ok"] and listed["defaults"] == {
         "show": capabilities["show_render"]["preset"], "project": "reference",
     }
-    names = {"reference", "ffv1-flac", "webm-quality", "webm-sdr"}
+    names = {"h264", "reference", "ffv1-flac", "webm-quality", "webm-sdr"}
     assert listed["presets"] == {name: capabilities[name] for name in names}
     assert edit("render", "--show", "missing.js", "--preset", "list") == listed
     assert edit("render", "--show", "--preset", "list") == listed

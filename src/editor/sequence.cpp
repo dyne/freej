@@ -540,9 +540,7 @@ class SequenceSource final : public SequencePreviewSource {
 public:
   SequenceSource(const Project &p,const SequenceLayout &layout,bool delivery_color,bool include_audio,bool transparent)
     :p_(p),layout_(layout),pictures_(p.clips.size()),indices_(p.clips.size(),-1),readers_(p.clips.size()),
-#ifndef _WIN32
      shows_(p.clips.size()),
-#endif
       mixer_handles_ready_(p.mixers.size()),delivery_color_(delivery_color),transparent_(transparent) {
     preview_reason_=sequence_preview_reason(p,layout,delivery_color);
     preview_stores_.resize(p.clips.size());preview_indices_.resize(p.clips.size(),-1);
@@ -645,9 +643,7 @@ public:
   void reset(const freej_engine::Preparation &control) override {
     control.checkpoint();initialize_mixers();
     for(auto &reader:readers_) reader.reset();
-#ifndef _WIN32
     for(auto &show:shows_) show.reset();
-#endif
     std::fill(indices_.begin(),indices_.end(),-1);
     for(auto &pic:pictures_) pic={};
     for(auto &store:preview_stores_)store.reset();std::fill(preview_indices_.begin(),preview_indices_.end(),-1);
@@ -656,9 +652,7 @@ public:
 private:
   void release_clip(std::size_t n) {
     readers_[n].reset();
-#ifndef _WIN32
     shows_[n].reset();
-#endif
     pictures_[n]={};indices_[n]=-1;
     preview_stores_[n].reset();preview_indices_[n]=-1;
   }
@@ -705,9 +699,6 @@ private:
       ++preview_stats_.preparations;
       if (check) check();
       if (c.is_show()) {
-#ifdef _WIN32
-        throw Error("unavailable_capability","/show","render the show to a movie before adding it to a Windows timeline");
-#else
         const auto position=draw.source_time*p_.cadence;
         const auto index=position.num/position.den;
         if (index!=indices_[n]) {
@@ -727,7 +718,6 @@ private:
           }
           indices_[n]=index;
         }
-#endif
       } else {
         auto ready=c.preview_video ? c.preview_video->through(draw.source_time) : std::unique_lock<std::timed_mutex>();
         const auto &frames=c.preview_video ? c.preview_video->frames() : c.video_frames();
@@ -887,9 +877,7 @@ private:
   std::vector<VideoPicture> pictures_;
   std::vector<std::int64_t> indices_;
   std::vector<std::unique_ptr<PictureReader>> readers_;
-#ifndef _WIN32
   std::vector<std::unique_ptr<TimelineShow>> shows_;
-#endif
   std::vector<bool> mixer_handles_ready_;
   std::vector<std::unique_ptr<FilterInstance>> mixers_;
   std::vector<EffectInstances> clip_effects_;
@@ -999,9 +987,6 @@ Project load_sequence(Json doc,const std::filesystem::path &path,ProjectLoadMode
       auto width=num(aa[n].at("width"),f+"/width",1,8192);
       auto height=num(aa[n].at("height"),f+"/height",1,8192);
       if (width*height>16777216) bad(f,"show canvas exceeds 16777216 pixels");
-#ifdef _WIN32
-      throw Error("unavailable_capability",f+"/kind","render the show to a movie before adding it to a Windows timeline");
-#endif
       auto script=p.project_path.parent_path()/relative;
       if (!std::filesystem::is_regular_file(script)) bad(f+"/path","expected a local JavaScript file");
       script=std::filesystem::canonical(script);

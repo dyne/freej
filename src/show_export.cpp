@@ -1,4 +1,5 @@
 #include "show_export.h"
+#include "media/h264.h"
 #ifdef _WIN32
 #include "windows/presenter.h"
 #endif
@@ -15,6 +16,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/error.h>
+#include <libswscale/swscale.h>
 }
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -41,6 +43,8 @@ struct ShowWriter::State {
   AVFormatContext *mux = nullptr;
   AVCodecContext *codec = nullptr;
   AVFrame *frame = nullptr;
+  std::unique_ptr<SwsContext, decltype(&sws_freeContext)> scaler{nullptr, sws_freeContext};
+  std::vector<std::uint8_t> bgra;
   AVPacket *packet = nullptr;
   AVStream *stream = nullptr;
   bool indexed = true;
@@ -94,22 +98,33 @@ ShowWriter::ShowWriter(const ShowExport &options) : state_(std::make_unique<Stat
     return;
   }
   const auto *encoder = avcodec_find_encoder(AV_CODEC_ID_FFV1);
-  if (!encoder) throw std::runtime_error("the bundled FFmpeg has no FFV1 encoder");
+  if (!options.h264 && !encoder) throw std::runtime_error("the bundled FFmpeg has no FFV1 encoder");
   require(avformat_alloc_output_context2(&out.mux, nullptr, "matroska", nullptr), "allocate show container");
-  out.codec = avcodec_alloc_context3(encoder);
+  if (options.h264) {
+    out.codec = freej_media::open_h264(options.width, options.height, {options.fps_num, options.fps_den},
+        {options.fps_den, options.fps_num}, out.mux->oformat->flags & AVFMT_GLOBALHEADER);
+    out.bgra.resize(std::size_t(options.width) * options.height * 4);
+    out.scaler.reset(sws_getContext(options.width, options.height, AV_PIX_FMT_BGRA,
+        options.width, options.height, out.codec->pix_fmt, SWS_BICUBIC, nullptr, nullptr, nullptr));
+    if (!out.scaler) throw std::runtime_error("cannot convert BGRA to NV12");
+    const auto *matrix = sws_getCoefficients(SWS_CS_ITU709);
+    require(sws_setColorspaceDetails(out.scaler.get(), matrix, 1, matrix, 0, 0, 1<<16, 1<<16), "set BT.709");
+  } else out.codec = avcodec_alloc_context3(encoder);
   out.frame = av_frame_alloc();
   out.packet = av_packet_alloc();
   out.stream = avformat_new_stream(out.mux, nullptr);
   if (!out.codec || !out.frame || !out.packet || !out.stream) throw std::bad_alloc();
 
-  out.codec->width = options.width;
-  out.codec->height = options.height;
-  out.codec->pix_fmt = AV_PIX_FMT_BGRA;
-  out.codec->time_base = options.realtime ? AVRational{1, 1000} : AVRational{options.fps_den, options.fps_num};
-  out.codec->framerate = {options.fps_num, options.fps_den};
-  out.codec->thread_count = 1;
-  if (out.mux->oformat->flags & AVFMT_GLOBALHEADER) out.codec->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-  require(avcodec_open2(out.codec, encoder, nullptr), "open FFV1 show encoder");
+  if (!options.h264) {
+    out.codec->width = options.width;
+    out.codec->height = options.height;
+    out.codec->pix_fmt = AV_PIX_FMT_BGRA;
+    out.codec->time_base = options.realtime ? AVRational{1, 1000} : AVRational{options.fps_den, options.fps_num};
+    out.codec->framerate = {options.fps_num, options.fps_den};
+    out.codec->thread_count = 1;
+    if (out.mux->oformat->flags & AVFMT_GLOBALHEADER) out.codec->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    require(avcodec_open2(out.codec, encoder, nullptr), "open FFV1 show encoder");
+  }
   out.stream->time_base = out.codec->time_base;
   out.stream->avg_frame_rate = out.codec->framerate;
   require(avcodec_parameters_from_context(out.stream->codecpar, out.codec), "configure show video stream");
@@ -140,9 +155,14 @@ void ShowWriter::write(SDL_Surface &canvas, int index) {
   if (out.indexed) source_frame = std::uint64_t(index);
   {
     observation::Phase packing(observation::Stage::pack, {source_frame, {}});
+    auto *data = out.scaler ? out.bgra.data() : out.frame->data[0];
+    const int pitch = out.scaler ? canvas.w * 4 : out.frame->linesize[0];
     if (!SDL_ConvertPixels(canvas.w, canvas.h, canvas.format, canvas.pixels, canvas.pitch,
-                           SDL_PIXELFORMAT_BGRA32, out.frame->data[0], out.frame->linesize[0]))
+                           SDL_PIXELFORMAT_BGRA32, data, pitch))
       throw std::runtime_error(std::string("convert show frame: ") + SDL_GetError());
+    if (out.scaler && sws_scale(out.scaler.get(), &data, &pitch, 0, canvas.h,
+                                out.frame->data, out.frame->linesize) != canvas.h)
+      throw std::runtime_error("incomplete H.264 frame conversion");
     packing.payload(bytes);
   }
   out.frame->pts = index;

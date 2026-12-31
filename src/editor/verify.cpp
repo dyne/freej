@@ -350,6 +350,7 @@ void compare_audio(const std::vector<float> &expected,AudioStreamReader &reader,
 Content compare_content(const MediaInfo &media,const Project &p,const DeliveryVideo &settings,
                         bool has_audio,DeliveryPreset preset,Findings &issues) {
   const bool webm=webm_delivery(preset);
+  const bool lossy=webm || preset==DeliveryPreset::h264;
   freej_engine::CompositionOptions options;
   options.workers=4;
   options.request_at=[&](std::int64_t n,const auto &r) { return p.request(n,r.epoch); };
@@ -364,7 +365,7 @@ Content compare_content(const MediaInfo &media,const Project &p,const DeliveryVi
   double max_luma_error=0;
   constexpr double luma_error_limit=16;
   constexpr std::array luma_weights{54,183,19}; // BT.709 luma coefficients scaled to sum to 256.
-  stream_delivery_pictures(media.path,0,webm,p.output_count()+1,[&](const FrameStamp &stamp,const VideoPicture &picture) {
+  stream_delivery_pictures(media.path,0,lossy,p.output_count()+1,[&](const FrameStamp &stamp,const VideoPicture &picture) {
     if (!result.frames) result.first_begin=stamp.begin;
     ++result.frames;
     result.video_end=stamp.end;
@@ -380,8 +381,8 @@ Content compare_content(const MediaInfo &media,const Project &p,const DeliveryVi
     bool mismatch=false;
     // Compare coarse tile averages across the raster so edge ringing and
     // 4:2:0 chroma sampling have little influence on lossy verification.
-    const int tile_width=webm ? (picture.width+7)/8 : picture.width;
-    const int tile_height=webm ? (picture.height+7)/8 : picture.height;
+    const int tile_width=lossy ? (picture.width+7)/8 : picture.width;
+    const int tile_height=lossy ? (picture.height+7)/8 : picture.height;
     for (int top=0;top<picture.height;top+=tile_height) for (int left=0;left<picture.width;left+=tile_width) {
       const auto bottom=std::min(top+tile_height,picture.height);
       const auto right=std::min(left+tile_width,picture.width);
@@ -392,7 +393,7 @@ Content compare_content(const MediaInfo &media,const Project &p,const DeliveryVi
         for (int c=0;c<3;++c) {
           const auto expected=(pixel>>(16-8*c))&255;
           expected_sum+=expected; actual_sum+=actual[c];
-          if (webm) {
+          if (lossy) {
             expected_tile+=expected*luma_weights[c];
             actual_tile+=actual[c]*luma_weights[c];
           } else mismatch|=actual[c]!=expected;
@@ -401,7 +402,7 @@ Content compare_content(const MediaInfo &media,const Project &p,const DeliveryVi
       expected_luma+=expected_tile; actual_luma+=actual_tile;
       tile_luma_error+=std::abs(actual_tile-expected_tile);
     }
-    if (webm) {
+    if (lossy) {
       const auto weight=double(picture.width)*picture.height*256;
       const auto error=tile_luma_error/weight;
       max_luma_error=std::max(max_luma_error,error);
@@ -424,7 +425,7 @@ Content compare_content(const MediaInfo &media,const Project &p,const DeliveryVi
   if (result.black.unexpected) issues.add("/video/black","unexpected black frames",result.black.first_unexpected);
   if (result.silence.unexpected) issues.add("/audio/silence","unexpected silent frame spans",result.silence.first_unexpected);
   result.sync=content_alignment(result.expected,result.delivered,issues);
-  if (webm) result.picture_content=Json::Object{{"max_tile_mean_luma_error",max_luma_error},
+  if (lossy) result.picture_content=Json::Object{{"max_tile_mean_luma_error",max_luma_error},
       {"mean_luma_error_limit",luma_error_limit},{"cue",picture_alignment(picture_samples,result.picture_lag,issues)}};
   return result;
 }
@@ -483,12 +484,12 @@ Json verify_delivery(const Project &p,const std::filesystem::path &artifact,cons
   if (media.streams.size()!=(has_audio ? 2 : 1))
     throw Error("verification_failed","/output/streams","unexpected additional stream");
   const auto &video=media.streams[0];
-  if (text(video.at("codec"))!=(webm ? "vp9" : "ffv1"))
+  if (text(video.at("codec"))!=(webm ? "vp9" : preset==DeliveryPreset::h264 ? "h264" : "ffv1"))
     throw Error("verification_failed","/video/codec","video codec differs from the delivery preset");
   if (number(video.at("width"))!=settings.width || number(video.at("height"))!=settings.height)
     throw Error("verification_failed","/video/dimensions","video raster differs from the project");
   const auto &color=video.at("color");
-  if (webm) {
+  if (webm || preset==DeliveryPreset::h264) {
     if (text(video.at("pixel_format"))!="yuv420p") issues.add("/video/pixel_format","expected 8-bit 4:2:0");
     if (text(color.at("range"))!="tv") issues.add("/video/color/range","expected limited-range video");
     if (text(color.at("space"))!="bt709") issues.add("/video/color/matrix","expected BT.709 matrix");

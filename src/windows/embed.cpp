@@ -37,9 +37,7 @@ int guarded(Work work) noexcept {
   }
 }
 
-void run(const char *script, const freej_windows::ShowExport *output,
-         freej_windows::ShowHost::FrameSink sink = {}) {
-  if (!script || !*script) throw std::invalid_argument("expected a JavaScript show path");
+void initialize() {
   if (runtime == Runtime::closed) throw std::runtime_error("FreeJ has shut down");
   // SpiderMonkey cannot be reinitialized after JS_ShutDown. Each show gets
   // a fresh context and worker, but the library lives across calls.
@@ -48,6 +46,12 @@ void run(const char *script, const freej_windows::ShowExport *output,
     if (!JS_Init()) throw std::runtime_error("cannot initialize SpiderMonkey");
     runtime = Runtime::ready;
   }
+}
+
+void run(const char *script, const freej_windows::ShowExport *output,
+         freej_windows::ShowHost::FrameSink sink = {}) {
+  if (!script || !*script) throw std::invalid_argument("expected a JavaScript show path");
+  initialize();
   freej_windows::ShowHost host;
   host.execute(script, output, {}, std::move(sink));
 }
@@ -88,8 +92,15 @@ int freej_play(const char *script) {
 }
 
 int freej_render(const char *script, const char *mkv, int width, int height, int fps, int frames) {
+  return freej_render_ex(script, mkv, width, height, fps, frames, 0);
+}
+
+int freej_render_ex(const char *script, const char *mkv, int width, int height,
+                    int fps, int frames, unsigned flags) {
   return guarded([&] {
+    if (flags & ~FREEJ_H264) throw std::invalid_argument("invalid show export flags");
     auto output = settings(width, height, fps, frames);
+    output.h264 = flags & FREEJ_H264;
     output.destination = movie_path(mkv);
     run(script, &output);
     return FREEJ_OK;
@@ -97,18 +108,32 @@ int freej_render(const char *script, const char *mkv, int width, int height, int
 }
 
 int freej_play_project(const char *path) {
+  return freej_play_project_ex(path, 0);
+}
+
+int freej_play_project_ex(const char *path, unsigned flags) {
   return guarded([&] {
-    freej_edit::play_project(project_path(path));
+    if (flags & ~FREEJ_ALLOW_SCRIPTS) throw std::invalid_argument("invalid playback flags");
+    if (flags & FREEJ_ALLOW_SCRIPTS) initialize();
+    freej_edit::play_project(project_path(path), flags & FREEJ_ALLOW_SCRIPTS);
     return FREEJ_OK;
   });
 }
 
 int freej_render_project(const char *path, const char *mkv) {
+  return freej_render_project_ex(path, mkv, 0);
+}
+
+int freej_render_project_ex(const char *path, const char *mkv, unsigned flags) {
   return guarded([&] {
+    if (flags & ~(FREEJ_ALLOW_SCRIPTS | FREEJ_H264)) throw std::invalid_argument("invalid project export flags");
+    const bool scripts = flags & FREEJ_ALLOW_SCRIPTS;
     const auto input = project_path(path);
     const auto output = std::filesystem::absolute(movie_path(mkv));
     if (std::filesystem::exists(output)) throw std::runtime_error("output already exists");
     auto project = freej_edit::load_project(input);
+    if (scripts) initialize();
+    project.allow_scripts = scripts;
     project.select_layout(std::nullopt);
     // CLI renders may replace an existing movie. Publish under the SDK's
     // no-overwrite contract even if another writer races this render.
@@ -117,7 +142,8 @@ int freej_render_project(const char *path, const char *mkv) {
       ~Temporary() { if (!file.empty()) DeleteFileW(file.c_str()); }
     } temp{freej_edit::win::reserve(output, false, L".mkv")};
     if (temp.file.empty()) throw std::runtime_error("cannot create temporary movie");
-    freej_edit::render(project, temp.file);
+    freej_edit::render(project, temp.file, {}, flags & FREEJ_H264 ?
+        freej_edit::DeliveryPreset::h264 : freej_edit::DeliveryPreset::reference);
     if (freej_edit::win::publish(temp.file, output) < 0)
       throw std::runtime_error("cannot publish new project movie");
     temp.file.clear();
