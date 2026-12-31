@@ -14,7 +14,6 @@ inline const char *sequence_preview_reason(const Project &p,const SequenceLayout
   if(!p.effects.empty() || !p.before_titles.empty() || !p.after_titles.empty() || !p.track_effects.empty() || p.picture_fade_out.num)return "editor-effects";
   struct Event {Rational at;std::int64_t bytes;int count;};std::vector<Event> events;
   for(const auto &c:p.clips)if(c.kind=="video") {
-    if(c.is_show())return "editor-show";
     if(!c.effects.empty())return "editor-clip-effects";
     if(layout.placement(c).lanczos.value_or(c.lanczos))return "editor-lanczos";
     if(c.stream<0 || std::size_t(c.stream)>=c.source.streams.size())return "editor-source-stream";

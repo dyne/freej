@@ -8,6 +8,7 @@
 #include "presenter.h"
 #ifdef _WIN32
 #include "../editor/project.h"
+#include <js/Initialization.h>
 #endif
 #include "pacing_options.h"
 #include "../engine/frame_diagnostics.h"
@@ -26,7 +27,7 @@ namespace {
 
 constexpr char show_usage[] =
     "       freej edit render --show SHOW.js --size WIDTH HEIGHT --fps FPS\n"
-    "                         --duration SECONDS -o SHOW.mkv [--monitor off|render|live]\n"
+    "                         --duration SECONDS -o SHOW.mkv [--preset reference|h264] [--monitor off|render|live]\n"
     "       freej edit preview --show SHOW.js --size WIDTH HEIGHT --fps FPS\n"
     "                          --frames N,N,... -o SHEET.png\n"
     "       Preview 1..16 increasing zero-based frame numbers in one labeled PNG.\n";
@@ -64,7 +65,7 @@ int export_show(int argc, wchar_t **argv) {
     freej_windows::ShowExport output;
     std::string source;
     double duration = 0;
-    bool monitor_selected = false;
+    bool monitor_selected = false, preset_selected = false;
     for (int i = 1; i < argc; ++i) {
       const std::wstring_view option(argv[i]);
       const auto next = [&]() -> std::wstring_view {
@@ -88,6 +89,11 @@ int export_show(int argc, wchar_t **argv) {
         const int divisor = std::gcd(output.fps_num, output.fps_den);
         output.fps_num /= divisor;
         output.fps_den /= divisor;
+      } else if (option == L"--preset" && !preview && !preset_selected) {
+        const auto preset = next();
+        if (preset != L"reference" && preset != L"h264") throw std::runtime_error("expected reference or h264");
+        output.h264 = preset == L"h264";
+        preset_selected = true;
       } else if (option == L"--monitor" && !preview && !monitor_selected) {
         output.monitor = freej_show::monitor_mode(utf8(next()));
         monitor_selected = true;
@@ -155,7 +161,7 @@ void help() {
                "Use --frei0r-info to list DLLs and built-in frei0r effects.\n"
                "Record the live canvas with --record-show (FFV1 video only).\n"
                "Monitor an indexed render at export speed (render) or paced (live).\n"
-               "Headless show output is lossless FFV1 video in Matroska.\n"
+               "Show export defaults to lossless FFV1. Use --preset h264 for H.264.\n"
                "BASE and SECOND are local movies. Only BASE supplies live sound.\n"
                "SECOND starts at 50% opacity. PNG keeps its source alpha.\n"
                "Quote Unicode or space-containing paths in PowerShell.\n"
@@ -163,7 +169,7 @@ void help() {
                "Prefix: --frame-stats=NEW_FILE [--frame-stats-limit=N] (buffered JSONL).\n"
                "Shows: --pacing=deadline|legacy (live run(0) only; default deadline).\n"
                "Deadline counts JS, drawing, queue and present; legacy adds rounded full delay.\n"
-               "Display defaults to auto. Mixing and encoding use the CPU.\n"
+               "Use --gpu=vulkan for timeline composition. Display defaults to auto.\n"
 #ifdef _WIN32
                "Timeline commands: freej edit --help\n"
 #endif
@@ -205,6 +211,12 @@ static int windows_main(int argc, wchar_t **argv) {
     std::vector<char *> args;
     for (auto &path : paths) args.push_back(path.data());
     args.push_back(nullptr);
+    const bool scripts = std::find(paths.begin(), paths.end(), "--allow-scripts") != paths.end();
+    if (scripts && !JS_Init()) throw std::runtime_error("cannot initialize SpiderMonkey");
+    struct Shutdown {
+      bool scripts;
+      ~Shutdown() { if (scripts) JS_ShutDown(); }
+    } shutdown{scripts};
     return freej_edit::cli(argc-1,args.data(),[](const std::string &path) { return freej_windows::show(path); });
 #endif
   }

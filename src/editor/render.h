@@ -35,7 +35,7 @@ Json render_show_delivery(const Project &project,const std::filesystem::path &ou
                           const std::function<bool()> &cancelled);
 
 Json render(const Project &project,const std::filesystem::path &output,
-            const std::function<bool()> &cancelled={});
+            const std::function<bool()> &cancelled={},DeliveryPreset preset=DeliveryPreset::reference);
 Json render_command(const Project &project,const std::filesystem::path &output);
 Json render_command(const Project &project,const std::filesystem::path &output,DeliveryPreset preset);
 Json render_range(const Project &project,const std::filesystem::path &output,

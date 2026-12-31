@@ -85,17 +85,11 @@ thread_local std::weak_ptr<JSContext> thread_context;
 std::shared_ptr<JSContext> acquire_context() {
   if (auto existing = thread_context.lock())
     return existing;
-  if (!JS_IsInitialized())
-    return {};
-#ifndef FREEJ_USE_SYSTEM_MOZJS
-  if (strcmp(JS_GetImplementationVersion(), "JavaScript-C" FREEJ_MOZJS_VERSION) != 0)
-    return {};
-#endif
 #ifdef FREEJ_LEGACY_JS_JOBS
   auto jobs = std::make_unique<LegacyJsJobs>();
   auto *job_queue = jobs.get();
 #endif
-  JSContext *cx = JS_NewContext(32 * 1024 * 1024);
+  JSContext *cx = freej_show::new_context();
   if (!cx)
     return {};
   ++physical_contexts;
@@ -155,8 +149,7 @@ JsRealmScope::~JsRealmScope() {
 
 JsExecutionContext::JsExecutionContext(JsParser *jsParser)
   : parser(jsParser), cx(parser->physical_.get()), obj(cx) {
-  JS::RealmOptions options;
-  obj = JS_NewGlobalObject(cx, &global_class, nullptr, JS::FireOnNewGlobalHook, options);
+  obj = freej_show::new_global(cx);
   if (!obj)
     return;
   JsRealmScope realm(*this);
@@ -229,13 +222,16 @@ void JsExecutionContext::forget_encoder(VideoEncoder *encoder) {
   encoders_.erase(binding);
 }
 
+freej_show::HostState freej_show::host_state(JSContext *cx) {
+  auto *execution = js_execution(cx);
+  auto *owner = js_get_owner(cx);
+  if (!execution || !owner) return {};
+  return {&execution->show_callback(), &execution->owner_parser()->random_state(),
+          {owner->show_frame, owner->show_fps_num, owner->show_fps_den, owner->show_end_frame}};
+}
+
 bool JsExecutionContext::init_class() {
-
-  if (!JS::InitRealmStandardClasses(cx))
-    return false;
-
-  /* Declare shell functions */
-  if (!JS_DefineFunctions(cx, obj, global_functions)) {
+  if (!freej_show::init_global(cx, obj) || !JS_DefineFunctions(cx, obj, global_functions)) {
     error("JsParser :: error defining global functions");
     return false;
   }
@@ -532,11 +528,6 @@ JsParser::~JsParser() {
   });
 }
 
-uint32_t JsParser::next_random() {
-  random_state_ = random_state_ * 1073741789u + 32749u;
-  return random_state_;
-}
-
 Controller *JsParser::shared_controller(const char *category) {
   auto existing = shared_controllers_.find(category);
   if (existing != shared_controllers_.end())
@@ -775,12 +766,6 @@ int JsParser::include(JSContext *cx, const char* jscript) {
 }
 
 /* Return 1 on successful evaluation, or 0 on error. */
-bool JsExecutionContext::set_show_callback(JS::HandleValue callback) {
-  if (show_callback_.initialized()) return false;
-  show_callback_.init(cx,callback);
-  return true;
-}
-
 bool JsParser::has_show_callback() {
   if (!script_thread::is_owner())
     return script_thread::from_owner([&] { return has_show_callback(); });
@@ -802,8 +787,7 @@ bool JsParser::dispatch_show_frame() {
     for (auto *show:callbacks) {
       if (show->retiring_) continue;
       JsRealmScope realm(*show);
-      JS::RootedValue callback(show->cx,show->show_callback_), result(show->cx);
-      if (!JS::Call(show->cx,JS::UndefinedHandleValue,callback,JS::HandleValueArray::empty(),&result)) {
+      if (!show->show_callback_.dispatch(show->cx)) {
         js_report_exception(show->cx);
         ok=false;
         break;
@@ -1087,12 +1071,7 @@ void JsParser::checkpoint() {
 
 int JsParser::evaluate(JSContext *cx, JS::HandleObject, const char *name,
                        const char *buf, unsigned int len) {
-  JS::CompileOptions options(cx);
-  options.setFileAndLine(name, 1);
-  JS::SourceText<mozilla::Utf8Unit> text;
-  JS::RootedValue result(cx);
-  if (text.init(cx, buf, len, JS::SourceOwnership::Borrowed) &&
-      JS::Evaluate(cx, options, text, &result))
+  if (freej_show::evaluate(cx, name, {buf, len}))
     return 1;
   js_report_exception(cx);
   return 0;

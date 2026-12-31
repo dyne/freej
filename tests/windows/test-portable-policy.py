@@ -38,7 +38,7 @@ class ArchivePolicy(unittest.TestCase):
             package = Path(temp)
             stage = package / 'freej-2.0.0-windows-x86_64-sdk'
             for name in ['bin/freej.dll', 'include/freej.h', 'lib/libfreej.dll.a', 'lib/freej.lib',
-                         'README.md', 'example.c', 'show.js', 'COPYING', 'AUTHORS', 'licenses/mozjs/LICENSE',
+                         'README.md', 'example.c', 'show.js', 'live.yaml', 'COPYING', 'AUTHORS', 'licenses/mozjs/LICENSE',
                          'licenses/frei0r-release/LICENSE.txt',
                          'windows.md', 'provenance/runtime.json']:
                 path = stage / name

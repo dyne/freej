@@ -69,7 +69,9 @@ and R to reload changes. See the [timeline example](windows.md#play-and-edit-a-t
 FreeJ automatically tries Vulkan, Direct3D 12 and Direct3D 11 for display.
 Run `& $freej --gpu-info` to check the driver. To select one, run
 `& $freej --gpu=vulkan -j show.js`. Use `--gpu=off` for software display.
-Mixing and file export use the CPU.
+For a trusted timeline with JavaScript clips, add `--allow-scripts`.
+Use `& $freej --gpu=vulkan edit render cut.yaml --preset h264 -o cut.mkv`
+to request Vulkan composition and [H.264 encoding](windows.md#encode-h264).
 
 SpiderMonkey is statically linked with its merged Rust/support archive, with
 jemalloc disabled. It needs no external JS DLL, ICU data directory, startup

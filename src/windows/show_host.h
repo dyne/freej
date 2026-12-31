@@ -1,5 +1,6 @@
 #pragma once
 #include "../show_contract.h"
+#include "../show_script.h"
 #include <image_analysis.h>
 #include "../show_export.h"
 #include "../engine/live_pacing.h"
@@ -30,6 +31,9 @@ public:
   // The caller owns SpiderMonkey initialization and shutdown across shows.
   void execute(const std::string &file, const ShowExport *output, const std::filesystem::path &record,
                FrameSink sink = {});
+  // A timeline worker owns both the realm and its offscreen canvas.
+  void timeline(const std::string &file, const ShowExport &output, FrameSink sink);
+  freej_show::Clock clock() const;
   ShowLayer *load(bool image,const std::string &file);
   freej_image::Image snapshot(ShowLayer *);
   ShowLayer *create(Artwork, int width, int height, const std::string &registration = {});
@@ -67,7 +71,8 @@ int show(const std::string &file, const ShowExport *output = nullptr, LivePacing
          const std::filesystem::path &record = {});
 // JS runs on one worker. SDL and native mutations are marshalled to the main
 // event thread, which continues receiving close events during busy JavaScript.
-void evaluate_show(ShowHost &,const std::string &file);
+void evaluate_show(ShowHost &, const std::string &file, bool timeline = false);
+bool can_run(JSContext *);
 ShowHost &show_owner(JSContext *);
 bool register_context(JSContext *,JS::HandleObject);
 bool register_layers(JSContext *,JS::HandleObject);

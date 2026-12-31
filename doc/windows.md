@@ -60,9 +60,42 @@ to append clips or apply patches.
 & $freej edit --help
 ```
 
-Windows plays standalone shows with `-j`. For a script inside a timeline,
-[render the show](#render-a-javascript-show) to a movie first. The Windows
-script host runs a show in order and cannot seek to a timeline frame.
+### Put a live JavaScript show on the timeline
+
+Try the SDK's [live.yaml](https://github.com/dyne/freej/blob/master/doc/windows-sdk/live.yaml)
+and [show.js](https://github.com/dyne/freej/blob/master/doc/windows-sdk/show.js)
+in the same directory. Run these commands there.
+
+```powershell
+& $freej edit play live.yaml --allow-scripts
+& $freej edit preview live.yaml --allow-scripts --frames '0,49,99' -o live.png
+& $freej edit render live.yaml --allow-scripts -o live.mkv
+```
+
+Only pass `--allow-scripts` for projects and scripts you trust. Press R to
+reload a saved change. The permission also covers reloaded scripts.
+
+A `kind: show` asset names the script relative to the project and sets its
+width and height. Register one callback and let FreeJ advance the clip.
+
+```js
+const layer = new VectorLayer(320, 192);
+add_layer(layer);
+layer.start();
+on_show_frame(() => {
+    const { frame } = show_time();
+    layer.draw(g => {
+        g.clear(0x101828ff);
+        g.color(0x20b0a0ff);
+        g.fillRect(frame * 3, 80, 20, 32);
+    });
+});
+```
+
+The clock starts at source frame zero. Trimming the start or seeking forward
+runs the intervening callbacks. A backward seek replays the script from
+zero. Use `show_time()` for animation and seed `srand()` for repeatable
+randomness. Keep `run()` out of timeline scripts. Add sound on an audio track.
 
 ## Use Vulkan or Direct3D
 
@@ -84,18 +117,36 @@ read it back and presented the window. A forced driver must pass that test.
 If the probe exits with code 2, try `--gpu=auto` or `--gpu=off`. A remote
 session can expose different drivers from the local desktop.
 
-The driver scales and displays finished frames and draws the timeline controls.
-Decoding, mixing, effects and encoding still run on the CPU. Choosing Vulkan
-won't speed up a headless render. The build uses SDL's renderers and needs
-no separate shader compiler.
+Choose `--gpu=vulkan` to composite eligible timeline clips during playback
+or export. This covers placement, cropping, rotation and fades, including
+JavaScript clips. The script draws each source on the CPU. Titles, effects,
+Lanczos scaling and WebM export use CPU composition. Automatic mode and
+Direct3D accelerate display only. For playback details, add `--timings`.
+
+### Encode H.264
+
+```powershell
+& $freej --gpu=vulkan edit render cut.yaml --preset h264 -o cut-h264.mkv --json
+& $freej edit render --show show.js --size 320 192 --fps 25 --duration 4 --preset h264 -o show-h264.mkv
+```
+
+The project report lists `composition` and `video_encoder`. Export reads
+the composed frames back to system memory for color conversion. FreeJ
+tries Intel Quick Sync, NVIDIA NVENC, AMD AMF and finally software x264.
+To require one encoder, set `$env:FREEJ_H264_ENCODER` to `h264_qsv`,
+`h264_nvenc`, `h264_amf` or `libx264`. Remove the variable to restore
+automatic selection. Encoder choice is independent of the display driver.
+
+H.264 is lossy and needs even dimensions. Omit `--preset h264` for lossless
+FFV1. Standalone shows export silent video. Saved edits include the audio mix.
 
 ## Build dependencies
 
 The Windows workflow installs SDL3_ttf, FFTW and libsamplerate alongside
 SDL3 and FFmpeg with libavfilter. The editor uses BTrack for beat analysis,
 Clay for layout and SDL_gfx for geometry. Their notices ship with FreeJ,
-along with the DejaVu font licence. `FREEJ_GPU` in CMake controls the
-separate shader compositor. Leave it at its default for this build.
+along with the DejaVu font licence. `FREEJ_GPU=AUTO` in CMake builds the Vulkan
+compositor when SDL and the bundled shaders are available.
 
 ## Test a native Windows build
 
@@ -217,9 +268,7 @@ for ownership, exact rounding and portable correctness checks.
 
 `run()` and `run(0)` present one paced frame, so existing finite frame loops
 make progress. Positive durations on Windows run playback for that many seconds.
-The established Linux `run` callback continues to request one native frame;
-portable shows should express timing as explicit frame loops, as the reference
-does at 25 fps. `quit()` ends the show. Closing the window also interrupts
+For portable shows, use `on_show_frame()` or advance one frame at a time with `run(0)`. `quit()` ends the show. Closing the window also interrupts
 busy JavaScript and an active `run`, then releases the runtime and native media.
 The first attached movie supplies BASE sound; other movies are silent and use
 that clock. Silent movies and early audio EOF retain monotonic progression.

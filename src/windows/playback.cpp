@@ -19,6 +19,10 @@
 #include <optional>
 #include <stdexcept>
 #include "show_host.h"
+#include <numeric>
+extern "C" {
+#include <libavutil/mathematics.h>
+}
 #include "../image_analysis_js.h"
 #include "artwork.h"
 #include <frei0r_freej.h>
@@ -482,6 +486,7 @@ struct ShowHost::State {
   std::unique_ptr<freej_show::Monitor> monitor;
   std::unique_ptr<freej_show::LiveRecording> recording;
   int exported = 0;
+  std::int64_t live_frame = 0;
   std::atomic<bool> stopped{false};
   std::mutex queue_mutex,interrupt_mutex;
   std::deque<std::function<void()>> tasks;
@@ -786,10 +791,10 @@ void ShowHost::run(double seconds) {
       const int count = seconds == 0 ? std::min(1, remaining) :
         static_cast<int>(std::min<double>(remaining, std::ceil(seconds * output.fps_num / output.fps_den)));
       for (int i = 0; i < count && !state_->stopped; ++i) {
-        state_->clock = std::int64_t(state_->exported) * million * output.fps_den / output.fps_num;
+        state_->clock = av_rescale_rnd(state_->exported, million * output.fps_den, output.fps_num, AV_ROUND_DOWN);
         state_->render();
       }
-      state_->clock = std::int64_t(state_->exported) * million * output.fps_den / output.fps_num;
+      state_->clock = av_rescale_rnd(state_->exported, million * output.fps_den, output.fps_num, AV_ROUND_DOWN);
       if (state_->exported == output.frames) state_->stop();
       return;
     }
@@ -808,6 +813,7 @@ void ShowHost::run(double seconds) {
       if (elapsed(progress)>5000000) throw std::runtime_error("primary show clock stalled for five seconds");
       previous=state_->clock;
       state_->render();
+      ++state_->live_frame;
       if (seconds==0 || double(state_->clock-begin)/million>=seconds) break;
       {
         freej_engine::observation::Phase waiting(freej_engine::observation::Stage::intentional_wait);
@@ -835,6 +841,22 @@ void ShowHost::run(double seconds) {
     if (!complete) throw ShowCancelled();
   }
 }
+freej_show::Clock ShowHost::clock() const {
+  if (const auto *out = state_->output)
+    return {state_->exported, out->fps_num, out->fps_den, out->frames};
+  const auto fps = std::llround(state_->fps * 1000000);
+  const auto divisor = std::gcd(fps, 1000000LL);
+  return {state_->live_frame, fps / divisor, 1000000 / divisor, -1};
+}
+
+void ShowHost::timeline(const std::string &file, const ShowExport &output, FrameSink sink) {
+  state_->output = &output;
+  state_->size(output.width, output.height);
+  state_->sized = true;
+  state_->sink = std::move(sink);
+  evaluate_show(*this, file, true);
+}
+
 void ShowHost::execute(const std::string &file, const ShowExport *output, const std::filesystem::path &record,
                        FrameSink sink) {
   state_->output = output;
@@ -855,8 +877,6 @@ void ShowHost::execute(const std::string &file, const ShowExport *output, const 
     state_->presenter.open(state_->window.get());
     state_->size(640, 360);
   }
-  if (std::strcmp(JS_GetImplementationVersion(),"JavaScript-C" FREEJ_MOZJS_VERSION)!=0)
-    throw std::runtime_error("SpiderMonkey runtime differs from the pinned release");
   auto worker=std::async(std::launch::async,[&] { return evaluate_show(*this,file); });
   try {
     while(worker.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {

@@ -1,5 +1,4 @@
 #include <config.h>
-#include "image_analysis_js.h"
 #include "engine/frame_diagnostics.h"
 #ifdef HAVE_WINDOWS
 #include "windows/context_bindings.inc"
@@ -47,19 +46,12 @@ __attribute__((visibility("hidden")))
 JS(picture_trace);
 //#include <fps.h>
 
-JS(show_time);
-JS(on_show_frame);
 JS(set_show_soundtrack);
-
-// global environment class
-JSClass global_class = {"Freej", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps};
 
 JSFunctionSpec global_functions[] = {
     /*    name          native			nargs    */
     JS_FN("cafudda", js_method<cafudda>, 1, 0),
     JS_FN("run", js_method<cafudda>, 1, 0),
-    JS_FN("show_time", js_method<show_time>, 0, 0),
-    JS_FN("on_show_frame", js_method<on_show_frame>, 1, 0),
     JS_FN("set_show_soundtrack", js_method<set_show_soundtrack>, 1, 0),
     JS_FN("quit", js_method<quit>, 0, 0),
     JS_FN("add_screen", js_method<add_screen>, 1, 0),
@@ -68,8 +60,6 @@ JSFunctionSpec global_functions[] = {
     //    JS_FN("selected_layer", js_method<selected_screen>, 0, 0),
     JS_FN("debug", js_method<debug>, 1, 0),
     JS_FN("set_debug", js_method<js_set_debug>, 0, 0),
-    JS_FN("rand", js_method<rand>, 0, 0),
-    JS_FN("srand", js_method<srand>, 1, 0),
     JS_FN("pause", js_method<pause>, 0, 0),
     JS_FN("fullscreen", js_method<fullscreen>, 0, 0),
     JS_FN("set_clear_all", js_method<set_clear_all>, 0, 0),
@@ -81,14 +71,10 @@ JSFunctionSpec global_functions[] = {
     JS_FN("scandir", js_method<freej_scandir>, 1, 0),
     JS_FN("echo", js_method<freej_echo>, 1, 0),
     JS_FN("echo_func", js_method<freej_echo_func>, 1, 0),
-    JS_FN("strstr", js_method<freej_strstr>, 2, 0),
     //    JS_FN("stream_start", js_method<stream_start>, 0, 0),
     //    JS_FN("stream_stop", js_method<stream_stop>, 0, 0),
-    JS_FN("analyze_rgba", freej_image::analyze_rgba, 1, 0),
     JS_FN("measure_layout", js_method<measure_layout>, 1, 0),
     JS_FN("resolve_title_style", js_method<resolve_title_style>, 3, 0),
-    JS_FN("read_file", js_method<read_file>, 1, 0),
-    JS_FN("file_to_strings", js_method<file_to_strings>, 1, 0),
     JS_FN("register_controller", js_method<register_controller>, 1, 0),
     JS_FN("rem_controller", js_method<rem_controller>, 1, 0),
     JS_FN("register_encoder", js_method<register_encoder>, 1, 0),
@@ -105,15 +91,9 @@ JSFunctionSpec global_functions[] = {
     JS_FN("picture_sample", js_method<picture_sample>, 3, 0),
     JS_FN("picture_update", js_method<picture_update>, 2, 0),
     JS_FN("picture_clear", js_method<picture_clear>, 1, 0),
-    JS_FN("gc", js_method<js_gc>, 0, 0),
     JS_FN("reset", js_method<reset_js>, 0, 0),
     JS_FS_END
 };
-
-JS(js_gc) {
-  JS_GC(cx);
-  return true;
-}
 
 JS(cafudda) {
   Context *owner = js_get_owner(cx);
@@ -155,34 +135,6 @@ JS(cafudda) {
   }
 #endif
   freej_engine::observation::returned();
-  return true;
-}
-
-JS(on_show_frame) {
-  JS_CHECK_ARGC(1);
-  if (!argv[0].isObject() || !JS::IsCallable(&argv[0].toObject()))
-    JS_ERROR("expected on_show_frame(callback)");
-  auto *show=js_execution(cx);
-  if (!show || !show->set_show_callback(argv[0]))
-    JS_ERROR("register one on_show_frame callback per show");
-  return true;
-}
-
-JS(show_time) {
-  Context *owner=js_get_owner(cx);
-  if (!owner) return false;
-  JS::RootedObject result(cx,JS_NewPlainObject(cx));
-  if (!result) return false;
-  const auto numerator=double(owner->show_frame)*double(owner->show_fps_den);
-  const auto denominator=double(owner->show_fps_num);
-  if (!JS_DefineProperty(cx,result,"frame",double(owner->show_frame),JSPROP_ENUMERATE) ||
-      !JS_DefineProperty(cx,result,"num",numerator,JSPROP_ENUMERATE) ||
-      !JS_DefineProperty(cx,result,"den",denominator,JSPROP_ENUMERATE) ||
-      !JS_DefineProperty(cx,result,"seconds",numerator/denominator,JSPROP_ENUMERATE) ||
-      !JS_DefineProperty(cx,result,"finished",owner->show_end_frame>=0 &&
-          owner->show_frame>=owner->show_end_frame,JSPROP_ENUMERATE))
-    return false;
-  rval.setObject(*result);
   return true;
 }
 
@@ -515,18 +467,6 @@ JS(freej_echo_func) {
   return true;
 }
 
-JS(freej_strstr) {
-  if (argc < 2) {
-    JS_ReportErrorUTF8(cx, "strstr requires two strings");
-    return false;
-  }
-  std::string haystack, needle;
-  if (!js_get_string(cx, argv[0], haystack) || !js_get_string(cx, argv[1], needle))
-    return false;
-  rval.setNumber(strstr(haystack.c_str(), needle.c_str()) != nullptr);
-    return true;
-}
-  
 // Serialized inputs use the same JSON parser and precedence rules as a saved edit.
 JS(resolve_title_style) {
   JS_CHECK_ARGC(3);
@@ -550,95 +490,6 @@ JS(resolve_title_style) {
   }
 }
 
-JS(read_file) {
-  JS_CHECK_ARGC(1);
-  std::string file;
-  if (!js_get_string(cx, argv[0], file))
-    return false;
-  std::string encoding;
-  if (argc > 1 && (!js_get_string(cx, argv[1], encoding) || encoding != "utf-8")) {
-    if (!JS_IsExceptionPending(cx)) JS_ReportErrorASCII(cx, "expected utf-8 encoding");
-    return false;
-  }
-  FILE *fd = fopen(file.c_str(), "rb");
-  if (!fd) {
-    error("read_file failed for %s: %s", file.c_str(), strerror(errno));
-    rval.set(JS::NullValue());
-    return true;
-  }
-
-  fseek(fd, 0, SEEK_END);
-  const long length = ftell(fd);
-  rewind(fd);
-  char *bytes = length < 0 ? nullptr : static_cast<char *>(malloc(size_t(length) + 1));
-  if (!bytes) {
-    fclose(fd);
-    if (length < 0)
-      JS_ReportErrorUTF8(cx, "could not measure file %s", file.c_str());
-    else
-      JS_ReportOutOfMemory(cx);
-    return false;
-  }
-  const size_t count = fread(bytes, 1, length, fd);
-  const bool failed = ferror(fd);
-  fclose(fd);
-  JSString *text = nullptr;
-  if (!failed) text = encoding.empty() ? JS_NewStringCopyN(cx, bytes, count) : js_new_utf8_string(cx, bytes, count);
-  free(bytes);
-  if (failed)
-    JS_ReportErrorUTF8(cx, "could not read file %s", file.c_str());
-  if (!text)
-    return false;
-  rval.set(JS::StringValue(text));
-  act("file loaded: %s", file.c_str());
-  return true;
-}
-
-
-
-JS(file_to_strings) {
-  JS_CHECK_ARGC(1);
-  std::string file;
-  if (!js_get_string(cx, argv[0], file))
-    return false;
-  std::unique_ptr<FILE, decltype(&fclose)> fd(fopen(file.c_str(), "rb"), fclose);
-  if (!fd) {
-    error("file_to_strings failed for %s: %s", file.c_str(), strerror(errno));
-    rval.set(JS::NullValue());
-    return true;
-  }
-  JS::RootedObject array(cx, JS::NewArrayObject(cx, 0));
-  if (!array)
-    return false;
-
-  std::string word;
-  int index = 0;
-  try {
-    for (int c = fgetc(fd.get()); ; c = fgetc(fd.get())) {
-      if (c >= 0x80 || (c != EOF && isgraph(c))) {
-        word.push_back(static_cast<char>(c));
-      } else if (!word.empty()) {
-        JSString *text = js_new_utf8_string(cx, word.data(), word.size());
-        if (!text)
-          return false;
-        JS::RootedValue value(cx, JS::StringValue(text));
-        if (!JS_SetElement(cx, array, index++, value))
-          return false;
-        word.clear();
-      }
-      if (c == EOF)
-        break;
-    }
-  } catch (const std::bad_alloc &) {
-    JS_ReportOutOfMemory(cx);
-    return false;
-  }
-  if (ferror(fd.get()))
-    JS_ERROR("could not read word list");
-  rval.set(JS::ObjectOrNullValue(array));
-  return true;
-}
-
 // debugging commodity
 // run freej with -D3 to see this
 JS(debug) {
@@ -647,27 +498,6 @@ JS(debug) {
   if (!js_get_string(cx, argv[0], message))
     return false;
   func("%s", message.c_str());
-  return true;
-}
-
-
-JS(rand) {
-  JsParser *parser = js_get_parser(cx);
-  if (!parser) return false;
-  rval.setNumber(parser->next_random());
-  return true;
-}
-
-JS(srand) {
-  JsParser *parser = js_get_parser(cx);
-  if (!parser)
-    return false;
-  int32_t seed;
-  if (argc == 0)
-    seed = static_cast<int32_t>(time(nullptr));
-  else if (!js_get_int(cx, argv[0], seed))
-    return false;
-  parser->seed_random(seed);
   return true;
 }
 

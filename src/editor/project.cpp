@@ -386,7 +386,7 @@ Create and change a project
   Projects and patch files can use YAML (.yaml or .yml) or JSON (.json).
 
 Inspect a project or source
-  freej edit validate PROJECT [--preset reference|ffv1-flac|webm-quality|webm-sdr] [--json]
+  freej edit validate PROJECT [--preset reference|ffv1-flac|h264|webm-quality|webm-sdr] [--json]
       Prints a short result. Use --json for the full report.
   freej edit probe FILE [--video-stream I --frames START:END] [--json]
   freej edit explain PROJECT --frame N [--layout NAME] [--json]
@@ -416,12 +416,10 @@ R"help(
   freej edit preview --show SHOW.js --screen
       Rehearse a trusted local script with recording and streaming disabled.
 )help"
-#ifdef _WIN32
-R"help(      For a Windows timeline, render the script as a movie first.
-      Display drivers: --gpu=auto (default), off, vulkan, direct3d12, direct3d11.
-)help"
-#else
 R"help(      Use --allow-scripts to execute show assets in a trusted saved sequence.
+)help"
+#ifdef _WIN32
+R"help(      Display drivers: --gpu=auto (default), off, vulkan, direct3d12, direct3d11.
 )help"
 #endif
 R"help(
@@ -433,14 +431,14 @@ Export and check a delivery
       Lists presets, installed encoder availability, and the show and project defaults.
 )help"
 #ifdef _WIN32
-R"help(  freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--monitor off|render|live] -o FILE
+R"help(  freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--monitor off|render|live] [--preset reference|h264] -o FILE
 )help"
 #else
-R"help(  freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--monitor off|render|live] [--preset reference|ffv1-flac|webm-quality|webm-sdr] -o FILE [--json]
+R"help(  freej edit render --show SHOW.js --size W H --fps FPS --duration SECONDS [--monitor off|render|live] [--preset reference|ffv1-flac|h264|webm-quality|webm-sdr] -o FILE [--json]
   freej edit frame --show SHOW.js --size W H --fps FPS --frame N -o FILE [--json]
 )help"
 #endif
-R"help(  freej edit render PROJECT -o FILE [--layout NAME] [--preset reference|ffv1-flac|webm-quality|webm-sdr] [--json]
+R"help(  freej edit render PROJECT -o FILE [--layout NAME] [--preset reference|ffv1-flac|h264|webm-quality|webm-sdr] [--json]
   freej edit verify PROJECT OUTPUT [--layout NAME] [--target technical|web] [--allow-scripts] [--json]
 
 Audio, captions, layouts and review

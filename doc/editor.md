@@ -4,8 +4,8 @@ For a first edit, start with the two-shot walkthrough in [the editing guide](edi
 
 On Windows, Setup and the portable ZIP include the editor. See the
 [PowerShell example](windows.md#play-and-edit-a-timeline) for playback,
-GPU selection and export. Render JavaScript shows to movies before adding
-them as clips on Windows.
+GPU selection and export. To play a trusted JavaScript clip, run
+`freej edit play live.yaml --allow-scripts`. See the [working example](windows.md#put-a-live-javascript-show-on-the-timeline).
 
 The analysis and export commands run headlessly before live context startup.
 They need no display, audio server, network service, project scripts or system
@@ -274,11 +274,13 @@ for a responsive portrait show. Choose the delivery preset for the file you need
 | --- | --- | --- |
 | `ffv1-flac` | `.mkv`, FFV1 and 24-bit FLAC | Default for shows when available. Exact RGB and compressed audio. |
 | `reference` | `.mkv`, FFV1 and float32 PCM | Preserves the float mix exactly. Default for saved edits and fallback for shows without the FLAC encoder. |
+| `h264` | `.mkv`, H.264 and float32 PCM | Lossy video with even dimensions. Tries hardware encoders before software x264. |
 | `webm-quality` | `.webm`, VP9 and Opus | Higher-quality web delivery with VP9 CRF 14. |
 | `webm-sdr` | `.webm`, VP9 and Opus | Smaller web delivery with VP9 CRF 20. |
 
-Passed to `--preset`, these names select the same codecs for a direct show or
-a saved edit. FLAC preserves the 24-bit samples exactly after rounding the
+Windows standalone shows support `reference` and `h264` with silent video.
+For H.264 [encoder selection](windows.md#encode-h264), check the installed
+FFmpeg build and video driver. FLAC preserves the 24-bit samples exactly after rounding the
 mixed float samples. For a float mix that exceeds full scale, reduce the
 mix level or select `reference`. WebM uses even dimensions up to 1920
 per side and 48 kHz mono or stereo when audio is present.

@@ -3,6 +3,10 @@ set_target_properties(freej_movie_decoder PROPERTIES POSITION_INDEPENDENT_CODE O
 target_include_directories(freej_movie_decoder PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/media")
 target_link_libraries(freej_movie_decoder PRIVATE freej_movie_dependencies)
 
+set(freej_script_sources jsparser.cpp context_js.cpp show_script.cpp script_values.cpp show_contract.cpp
+    image_analysis.cpp image_analysis_js.cpp layer_js.cpp filter_js.cpp)
+set(freej_review_sources gpu/device_probe.cpp gpu/device_owner.cpp gpu/resources.cpp gpu/upload.cpp
+    gpu/editor_preview.cpp gpu/editor_review.cpp)
 add_library(freej_transition OBJECT gpu/transition.cpp gpu/color.cpp gpu/spatial.cpp gpu/fusion.cpp)
 set_target_properties(freej_transition PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
 target_include_directories(freej_transition PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -69,10 +73,9 @@ if(FREEJ_WINDOWS_LITE)
     target_include_directories(freej_filters PUBLIC "${PROJECT_BINARY_DIR}" include)
     target_include_directories(freej_filters BEFORE PUBLIC "${FREEJ_FREI0R_INCLUDE}")
     target_link_libraries(freej_filters PUBLIC freej_dependencies)
-    add_library(freej_show_objects OBJECT windows/artwork.cpp windows/presenter.cpp windows/drawing_js.cpp
-        image_analysis.cpp image_analysis_js.cpp
-        show_export.cpp preview_sheet.cpp vector_painter.cpp geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp
-        layer_js.cpp filter_js.cpp script_values.cpp show_contract.cpp)
+    add_library(freej_show_objects OBJECT windows/timeline.cpp windows/artwork.cpp windows/presenter.cpp windows/drawing_js.cpp
+        ${freej_script_sources}
+        show_export.cpp preview_sheet.cpp vector_painter.cpp geo_path.cpp geo_path_js.cpp)
     # Compile playback separately so the DLL never inherits CLI test hooks.
     add_executable(freej windows/main.cpp windows/playback.cpp $<TARGET_OBJECTS:freej_show_objects>
         "${CMAKE_CURRENT_BINARY_DIR}/freej-version.rc")
@@ -93,6 +96,14 @@ if(FREEJ_WINDOWS_LITE)
             target_link_libraries(${target} PRIVATE freej_svg_document lunasvg::lunasvg plutovg::plutovg)
         endif()
     endforeach()
+    if(FREEJ_GPU_VULKAN_RESOLVED)
+        freej_add_gpu_backend(freej)
+        target_link_libraries(freej_sdk PRIVATE freej_gpu)
+        target_sources(freej_show_objects PRIVATE geometry.cpp gpu/device_policy.cpp ${freej_review_sources})
+        target_compile_definitions(freej_editor PRIVATE FREEJ_GPU_REVIEW)
+        set_property(SOURCE windows/presenter.cpp APPEND PROPERTY COMPILE_DEFINITIONS FREEJ_GPU_REVIEW)
+        set_property(SOURCE editor/render.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
     set_target_properties(freej PROPERTIES WIN32_EXECUTABLE FALSE)
     if(MINGW)
         target_link_options(freej PRIVATE -municode -mconsole "LINKER:--subsystem,console")
@@ -136,7 +147,7 @@ add_library(libfreej ${engine_library_type}
     filter.cpp filter_instance.cpp parameter.cpp
     plugin.cpp plugger.cpp frei0r.cpp
     jutils.cpp fastmemcpy.cpp cpu_accel.cpp logging.cpp color.cpp ringbuffer.cpp
-    image_analysis.cpp image_analysis_js.cpp
+    ${freej_script_sources}
     image_layer.cpp generator_layer.cpp geo_layer.cpp geo_path.cpp text_layer.cpp text_caption.cpp cairo_layer.cpp
     audio_layer.cpp tvfreq.c unicap_layer.cpp v4l2_layer.cpp
     xscreensaver_layer.cpp xgrab_layer.cpp opencv_cam_layer.cpp
@@ -146,8 +157,8 @@ add_library(libfreej ${engine_library_type}
     controller.cpp kbd_ctrl.cpp mouse_ctrl.cpp vimo_ctrl.cpp
     joy_ctrl.cpp midi_ctrl.cpp trigger_ctrl.cpp osc_ctrl.cpp wiimote_ctrl.cpp sdl_controller.cpp
     sdl_blits.cpp sdl_screen.cpp sdlgl_screen.cpp gl_screen.cpp soft_screen.cpp aa_screen.cpp
-    context_js.cpp parameter_js.cpp layer_js.cpp filter_js.cpp screen_js.cpp picture_graph.cpp picture_owner.cpp
-    jsparser.cpp script_thread.cpp callbacks_js.cpp script_values.cpp show_contract.cpp video_encoder_js.cpp cam_layer_js.cpp image_layer_js.cpp
+    parameter_js.cpp screen_js.cpp picture_graph.cpp picture_owner.cpp
+    script_thread.cpp callbacks_js.cpp video_encoder_js.cpp cam_layer_js.cpp image_layer_js.cpp
     text_layer_js.cpp geo_layer_js.cpp geo_path_js.cpp generator_layer_js.cpp video_layer_js.cpp
     cairo_layer_js.cpp vector_draw_js.cpp audio_collector_js.cpp beat_source_js.cpp kbd_ctrl_js.cpp)
 set_target_properties(libfreej PROPERTIES OUTPUT_NAME freej
@@ -253,8 +264,8 @@ target_compile_definitions(freej PRIVATE FREEJ_GPU_CLI_VULKAN=$<BOOL:${FREEJ_GPU
 target_compile_definitions(freej PRIVATE FREEJ_GPU_CLI_RECORDING=$<AND:$<BOOL:${FREEJ_GPU_VULKAN_RESOLVED}>,$<STREQUAL:${CMAKE_SYSTEM_NAME},Linux>>)
 if(FREEJ_GPU_VULKAN_RESOLVED)
     target_compile_definitions(libfreej PRIVATE FREEJ_NATIVE_GPU_EFFECTS=$<BOOL:${FREEJ_GPU_EFFECTS_RESOLVED}>)
-    target_sources(freej PRIVATE gpu/device_probe.cpp gpu/device_owner.cpp gpu/resources.cpp gpu/upload.cpp
-        gpu/live.cpp gpu/replay.cpp gpu/history.cpp gpu/placement.cpp gpu/snapshot.cpp gpu/transition_gpu.cpp gpu/color_gpu.cpp gpu/spatial_gpu.cpp gpu/fusion_gpu.cpp gpu/editor_preview.cpp gpu/editor_review.cpp gpu/picture_graph.cpp picture_graph.cpp)
+    target_sources(freej PRIVATE ${freej_review_sources}
+        gpu/live.cpp gpu/replay.cpp gpu/history.cpp gpu/placement.cpp gpu/snapshot.cpp gpu/transition_gpu.cpp gpu/color_gpu.cpp gpu/spatial_gpu.cpp gpu/fusion_gpu.cpp gpu/picture_graph.cpp picture_graph.cpp)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_sources(freej PRIVATE gpu/record_file.cpp gpu/record_cli.cpp)
     endif()

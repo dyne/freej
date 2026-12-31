@@ -1422,7 +1422,7 @@ if(FREEJ_WITH_CAIRO)
         # not validate Win32, native Windows delivery or display performance.
         set(windows_drawing_sources windows/main.cpp windows/playback.cpp windows/artwork.cpp windows/presenter.cpp
             windows/drawing_js.cpp show_export.cpp preview_sheet.cpp vector_painter.cpp
-            geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp layer_js.cpp filter_js.cpp
+            geo_path.cpp geo_path_js.cpp jsparser.cpp context_js.cpp show_script.cpp layer_js.cpp filter_js.cpp
             script_values.cpp show_contract.cpp image_analysis.cpp image_analysis_js.cpp static_loader.cpp)
         list(TRANSFORM windows_drawing_sources PREPEND "${PROJECT_SOURCE_DIR}/src/")
         # Match the standalone Windows-lite support graph. Keep the portable

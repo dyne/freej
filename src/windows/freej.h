@@ -33,6 +33,14 @@ FREEJ_API int freej_render(const char *script, const char *mkv,
 FREEJ_API int freej_play_project(const char *project);
 FREEJ_API int freej_render_project(const char *project, const char *mkv);
 
+/* Combine flags with |. Only allow scripts in a trusted project, including
+ * any live reload. H.264 is a lossy export with automatic encoder selection. */
+enum { FREEJ_ALLOW_SCRIPTS = 1, FREEJ_H264 = 2 };
+FREEJ_API int freej_play_project_ex(const char *project, unsigned flags);
+FREEJ_API int freej_render_project_ex(const char *project, const char *mkv, unsigned flags);
+FREEJ_API int freej_render_ex(const char *script, const char *mkv, int width, int height,
+                              int fps, int frames, unsigned flags);
+
 /* Borrowed top-down RGBA8, width * 4 bytes per row. The buffer is valid only
  * during this call on the calling thread. Return zero to continue, nonzero
  * to stop. Do not throw exceptions or call back into FreeJ. */

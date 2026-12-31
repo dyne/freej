@@ -67,7 +67,12 @@ int probe_display(const std::string &mode) {
   std::cout << "GPU presentation=vulkan,direct3d12,direct3d11 requested=" << mode
             << " driver=" << driver << " draw=" << (gpu?"verified":"unverified")
             << " used=" << (gpu?"gpu":"cpu") << " reason=" << reason
-            << " composition=cpu profile=windows-lite\n";
+#ifdef FREEJ_GPU_REVIEW
+            << " timeline_compositor=vulkan"
+#else
+            << " timeline_compositor=cpu"
+#endif
+            << " profile=windows-lite\n";
   return !gpu && mode!="auto" && mode!="off" ? 2 : 0;
 }
 

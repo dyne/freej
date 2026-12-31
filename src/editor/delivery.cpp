@@ -1,4 +1,5 @@
 #include "delivery.h"
+#include "../media/h264.h"
 #include "geometry_cue.h"
 #include "cue_bindings.h"
 #include <cmath>
@@ -14,6 +15,9 @@ namespace freej_edit {
 namespace {
 bool available(DeliveryPreset preset) {
   const bool webm=webm_delivery(preset);
+  if (preset==DeliveryPreset::h264)
+    return freej_media::first_h264_encoder() && avcodec_find_decoder(AV_CODEC_ID_H264) &&
+           avcodec_find_encoder(AV_CODEC_ID_PCM_F32LE) && av_guess_format("matroska",nullptr,nullptr);
   return avcodec_find_encoder_by_name(webm ? "libvpx-vp9" : "ffv1") &&
       avcodec_find_encoder_by_name(delivery_audio_encoder(preset)) &&
       avcodec_find_decoder(webm ? AV_CODEC_ID_VP9 : AV_CODEC_ID_FFV1) &&
@@ -51,6 +55,7 @@ void validate_color(const Json &stream,DeliveryVideo &video,bool first,const std
 
 DeliveryPreset delivery_preset(const std::string &name) {
   if (name.empty() || name=="reference") return DeliveryPreset::reference;
+  if (name=="h264") return DeliveryPreset::h264;
   if (name=="ffv1-flac") return DeliveryPreset::ffv1_flac;
   if (name=="webm-sdr") return DeliveryPreset::webm_sdr;
   if (name=="webm-quality") return DeliveryPreset::webm_quality;
@@ -58,6 +63,7 @@ DeliveryPreset delivery_preset(const std::string &name) {
 }
 const char *delivery_name(DeliveryPreset preset) {
   switch (preset) {
+    case DeliveryPreset::h264: return "h264";
     case DeliveryPreset::ffv1_flac: return "ffv1-flac";
     case DeliveryPreset::webm_sdr: return "webm-sdr";
     case DeliveryPreset::webm_quality: return "webm-quality";
@@ -83,18 +89,19 @@ void require_delivery(DeliveryPreset preset) {
   if (!available(preset))
     throw Error("unavailable_capability","/preset",std::string(delivery_name(preset))+
         (webm_delivery(preset) ? " requires the WebM muxer, libvpx-vp9 and libopus encoders, and VP9/Opus decoders"
+         : preset==DeliveryPreset::h264 ? " requires an H.264 encoder and Matroska support"
          : preset==DeliveryPreset::ffv1_flac ? " requires Matroska and FFV1/FLAC encoders and decoders"
                                            : " requires Matroska, FFV1 and float32 PCM"));
 }
 Json delivery_capabilities() {
   Json::Object result{{"ffmpeg",av_version_info()}};
   Json::Array show_presets;
-  for (auto preset:{DeliveryPreset::reference,DeliveryPreset::ffv1_flac,DeliveryPreset::webm_sdr,DeliveryPreset::webm_quality}) {
+  for (auto preset:{DeliveryPreset::reference,DeliveryPreset::ffv1_flac,DeliveryPreset::webm_sdr,DeliveryPreset::webm_quality,DeliveryPreset::h264}) {
     const bool webm=webm_delivery(preset);
     const bool supported=available(preset);
     const auto *name=delivery_name(preset);
     result[name]=Json::Object{{"available",supported},{"muxer",webm ? "webm" : "matroska"},
-        {"video_encoder",webm ? "libvpx-vp9" : "ffv1"},{"audio_encoder",delivery_audio_encoder(preset)}};
+        {"video_encoder",preset==DeliveryPreset::h264 ? "h264" : webm ? "libvpx-vp9" : "ffv1"},{"audio_encoder",delivery_audio_encoder(preset)}};
     if (supported) show_presets.emplace_back(name);
   }
   const auto preset=default_show_delivery();
@@ -121,6 +128,8 @@ DeliveryVideo validate_delivery(const Project &project,DeliveryPreset preset) {
   require_delivery(preset);
   DeliveryVideo video;
   video.width=project.width; video.height=project.height;
+  if (preset==DeliveryPreset::h264 && (video.width%2 || video.height%2))
+    throw Error("unavailable_capability","/canvas","H.264 requires even dimensions");
   if (!webm_delivery(preset)) return video;
   if (video.width<2 || video.height<2 || video.width%2 || video.height%2 || video.width>1920 || video.height>1920)
     throw Error("unavailable_capability","/canvas","WebM requires even dimensions between 2 and 1920");

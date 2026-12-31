@@ -83,8 +83,9 @@ Remove-Item Env:FREEJ_GPU
 
 Use `auto`, `vulkan`, `direct3d12`, `direct3d11` or `off`. A forced driver
 that cannot draw returns `FREEJ_ERROR`. Read `freej_error()` for details.
-The driver scales and displays finished frames. Mixing, `freej_frames`,
-`freej_render` and `freej_render_project` use the CPU.
+With `FREEJ_GPU=vulkan`, the player and exporter can composite timeline
+clips on the GPU. Use the main thread for Vulkan. Titles, effects and
+Lanczos scaling use the CPU. Standalone shows draw on the CPU.
 
 ## Play or render a timeline
 
@@ -102,8 +103,37 @@ int status = freej_render_project("cut.yaml", "cut.mkv");
 The player opens a version-2 timeline. Press Space to pause, R to reload
 a saved change and Q to close. It stays open at the end. The render call
 writes a new lossless movie using the project's size, frame rate, duration
-and audio mix. Keep media paths relative to the project. To put a JavaScript
-show on a Windows timeline, render the show to a movie first.
+and audio mix. Keep media paths relative to the project.
+
+### Use a live script as a clip
+
+Run `bin\example.exe --allow-scripts live.yaml live.mkv` from the SDK
+directory. The example uses the same `show.js` as the standalone player.
+Edit its `on_show_frame` callback and press R in the timeline player to
+reload. FreeJ replays callbacks from frame zero when you seek backward.
+
+The regular project calls block JavaScript. For a trusted project, including
+any scripts it can load on reload, give permission on each call.
+
+```c
+int status = freej_play_project_ex("live.yaml", FREEJ_ALLOW_SCRIPTS);
+if (status == FREEJ_OK)
+    status = freej_render_project_ex("live.yaml", "live.mkv", FREEJ_ALLOW_SCRIPTS);
+```
+
+### Request H.264
+
+```c
+int status = freej_render_project_ex("live.yaml", "delivery.mkv",
+                                     FREEJ_ALLOW_SCRIPTS | FREEJ_H264);
+```
+
+For a standalone show, use `freej_render_ex("show.js", "show.mkv", 320, 192, 25, 100, FREEJ_H264)`.
+H.264 uses even dimensions and loses some detail. FreeJ tries Quick Sync,
+NVENC, AMF and then software x264. See [encoder selection](https://github.com/dyne/freej/blob/master/doc/windows.md#encode-h264)
+to require a specific encoder.
+
+### Create an edit from a movie
 
 Setup includes the editor. To make a four-second test project from a local
 movie, run these commands in the SDK directory.

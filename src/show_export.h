@@ -36,6 +36,7 @@ struct ShowExport {
   std::vector<int> preview;
   MonitorMode monitor = MonitorMode::off;
   bool realtime = false;
+  bool h264 = false;
 };
 
 class ShowWriter {

@@ -149,7 +149,7 @@ physical scanout remain unknown.
 | Composition and effects | Resident integer operations preserve byte semantics. Count submitted composition, transition, source, spatial and color work independently. Native Picture and WebGL retain eligible inputs and fuse eligible color runs. Arbitrary frei0r callbacks and CPU barriers retain script order. |
 | SVG and vectors | Reuse a retained SVG raster and its upload across placement changes. SVG edits and general Cairo rasterization remain CPU work. HD excludes these and arbitrary frei0r. |
 | Movies and recording | Owned NV12 staging, canvas observation and upload reuse have their own counters. Canvas draws grant no decoder, foreign-image import or encoder capability. Writer-only CPU export and GPU display are separate claims. |
-| Size and platform | Admission uses the existing payload budgets. Static and Windows builds use CPU composition. Windows can present frames with Vulkan or Direct3D. Metal and Direct3D shader files remain validation assets. Browser WebGPU and native hardware acceleration on untested adapters remain outside the verified matrix. |
+| Size and platform | Admission uses the existing payload budgets. Static builds use CPU composition. Windows supports [Vulkan timeline composition](windows.md#use-vulkan-or-direct3d) and Direct3D display. Metal and Direct3D shader files remain validation assets. Browser WebGPU and native hardware acceleration on untested adapters remain outside the verified matrix. |
 
 ### Local handoff to physical benchmarking
 
@@ -373,13 +373,10 @@ neither runs this lane nor changes any requirement above. The shipped automatic
 qualification table remains empty. A passing proposed report still needs
 independent review; it cannot change runtime eligibility by itself.
 
-Windows-lite currently has no native GPU backend. Its expected
-`compiled=none`, `used=cpu`, `draw=unverified` result stops the accelerated lane.
-Keep that valid CPU/fallback result visible. An ICD override or shipped shader
-asset cannot enable a compiled-out application. A separately reviewed native
-application integration, actual SDL draws and a completion collector are
-prerequisites. The earlier 7 × 5 direct Vulkan shader readbacks prove none of
-those conditions and provide no performance baseline.
+Windows timeline playback supports explicit Vulkan composition. The display
+probe checks presentation only. Use `--timings` to confirm timeline draws.
+The standalone Windows show mixer still uses the CPU. Timeline measurements
+cannot establish a performance baseline for that mixer.
 
 ### Freeze the native run before measuring
 

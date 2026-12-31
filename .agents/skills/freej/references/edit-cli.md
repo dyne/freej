@@ -32,8 +32,9 @@ stills if available, or capture the player window.
 
 On [Windows](../guide/windows.md#render-a-javascript-show), use
 `& $freej edit preview --show '.\show.js' --size 640 360 --fps 30 --frames '0,15,29' -o preview.png`.
-For a saved timeline, run `& $freej edit play cut.yaml`. Render a JavaScript
-show to a movie before adding it as a Windows timeline clip.
+For a saved timeline, run `& $freej edit play cut.yaml`. For a trusted timeline
+with a [JavaScript clip](../guide/windows.md#put-a-live-javascript-show-on-the-timeline),
+add `--allow-scripts`. Use `on_show_frame()` and `show_time()` in the script.
 
 ## Render a JavaScript show
 
