@@ -26,7 +26,10 @@ public:
   explicit ShowHost(LivePacing = LivePacing::deadline);
   ~ShowHost();
   ShowHost(const ShowHost &)=delete;
-  int execute(const std::string &file, const ShowExport *output, const std::filesystem::path &record);
+  using FrameSink = std::function<bool(SDL_Surface &, int)>;
+  // The caller owns SpiderMonkey initialization and shutdown across shows.
+  void execute(const std::string &file, const ShowExport *output, const std::filesystem::path &record,
+               FrameSink sink = {});
   ShowLayer *load(bool image,const std::string &file);
   freej_image::Image snapshot(ShowLayer *);
   ShowLayer *create(Artwork, int width, int height, const std::string &registration = {});
@@ -64,7 +67,7 @@ int show(const std::string &file, const ShowExport *output = nullptr, LivePacing
          const std::filesystem::path &record = {});
 // JS runs on one worker. SDL and native mutations are marshalled to the main
 // event thread, which continues receiving close events during busy JavaScript.
-int evaluate_show(ShowHost &,const std::string &file);
+void evaluate_show(ShowHost &,const std::string &file);
 ShowHost &show_owner(JSContext *);
 bool register_context(JSContext *,JS::HandleObject);
 bool register_layers(JSContext *,JS::HandleObject);

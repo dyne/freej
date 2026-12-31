@@ -1,0 +1,4 @@
+SDL_gfxPrimitives
+Copyright A. Schiffler
+Distributed under the GNU Lesser General Public License.
+FreeJ includes a modified version for SDL3 in lib/sdl_gfx.

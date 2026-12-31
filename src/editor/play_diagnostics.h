@@ -9,7 +9,9 @@
 #include <pthread.h>
 #include <signal.h>
 #include <string_view>
+#ifndef _WIN32
 #include <sys/socket.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -19,6 +21,14 @@ namespace freej_edit {
 // A dup shares O_NONBLOCK with its original, so reopen independently. The
 // caller still owns STDERR_FILENO and its existing flags.
 class PlayDiagnostics {
+#ifdef _WIN32
+public:
+  static void write(std::string_view line) {
+    std::fwrite(line.data(),1,line.size(),stderr);
+  }
+  static constexpr unsigned capacity=4096;
+#else
+  static constexpr unsigned capacity=PIPE_BUF;
   int nonblocking_=-1;
   bool fifo_=false,terminal_=false,socket_=false;
 
@@ -71,8 +81,9 @@ public:
     }
   }
 
+#endif
   class Line {
-    std::array<char,PIPE_BUF> data_{};
+    std::array<char,capacity> data_{};
     std::size_t length_=0;
 
   public:

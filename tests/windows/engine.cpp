@@ -1,6 +1,7 @@
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>
-#include <frei0r/bundle.h>
+#include <plugger.h>
+#include <frei0r_freej.h>
 #include <jsapi.h>
 #include <js/CompilationAndEvaluation.h>
 #include <js/CompileOptions.h>
@@ -17,7 +18,6 @@ extern "C" {
 #include <cstring>
 #include <iostream>
 #include <memory>
-#include <set>
 #include <string>
 
 namespace {
@@ -27,62 +27,21 @@ const JSClass global_class = {
 };
 
 bool bundle(const char *id) {
-    std::set<std::string> ids;
-    for (std::size_t i = 0; i < f0r_bundle_plugin_count(); ++i) {
-        const auto *entry = f0r_bundle_plugin_by_index(i);
-        if (!entry || entry->descriptor_size < F0R_PLUGIN_DESCRIPTOR_SIZE ||
-            entry->descriptor_version != F0R_PLUGIN_DESCRIPTOR_VERSION ||
-            !entry->id || !*entry->id || !ids.insert(entry->id).second ||
-            f0r_bundle_plugin_by_id(entry->id) != entry) {
-            std::cerr << "Invalid/duplicate embedded descriptor at index " << i << '\n';
-            return false;
-        }
-        std::cout << "embedded " << entry->id << '\n';
-    }
-    const auto *effect = f0r_bundle_plugin_by_id(id);
-    if (ids.empty() || !effect || !effect->init || !effect->deinit ||
-        !effect->get_plugin_info || !effect->get_param_info ||
-        !effect->construct || !effect->destruct || !effect->set_param_value ||
-        !effect->get_param_value || !effect->update || !effect->init()) {
-        std::cerr << "Missing parameterized filter/lifecycle callbacks: " << id << '\n';
-        return false;
-    }
-    struct Deinit {
-        const f0r_plugin_descriptor_t *effect;
-        ~Deinit() { effect->deinit(); }
-    } deinit{effect};
-    f0r_plugin_info_t info{};
-    effect->get_plugin_info(&info);
-    if (info.plugin_type != F0R_PLUGIN_TYPE_FILTER || info.num_params <= 0) {
-        std::cerr << "Expected a parameterized filter: " << id << '\n';
-        return false;
-    }
-    int parameter = -1;
-    for (int i = 0; i < info.num_params; ++i) {
-        f0r_param_info_t description{};
-        effect->get_param_info(&description, i);
-        if (description.type == F0R_PARAM_DOUBLE) { parameter = i; break; }
-    }
-    if (parameter < 0) {
-        std::cerr << "Select a filter with a numeric parameter: " << id << '\n';
-        return false;
-    }
-    const auto instance = effect->construct(16, 16);
-    if (!instance) return false;
-    struct Destruct {
-        const f0r_plugin_descriptor_t *effect;
-        f0r_instance_t instance;
-        ~Destruct() { effect->destruct(instance); }
-    } destruct{effect, instance};
-    alignas(16) std::array<std::uint32_t, 256> input, first{}, second{};
+    Plugger registry;
+    auto effect = registry.create_filter(std::string("builtin:") + id);
+    if (!effect->prepare_frame(16, 16)) return false;
+    alignas(16) std::array<std::uint32_t, 256> input, first{};
     input.fill(0xff204060);
+    Frei0rFrame frame{input.data(),16,16};
     double value = 0.25;
-    effect->set_param_value(instance, &value, parameter);
-    effect->update(instance, 0.0, input.data(), first.data());
+    if (!effect->set_parameter_value(1, &value)) return false;
+    auto pixels = effect->process_frames_at(0, &frame, 1);
+    if (!pixels) return false;
+    std::memcpy(first.data(), pixels, sizeof first);
     value = 0.75;
-    effect->set_param_value(instance, &value, parameter);
-    effect->update(instance, 0.0, input.data(), second.data());
-    if (first == second) {
+    if (!effect->set_parameter_value(1, &value)) return false;
+    pixels = effect->process_frames_at(0, &frame, 1);
+    if (!pixels || !std::memcmp(first.data(), pixels, sizeof first)) {
         std::cerr << "Numeric parameter did not change the fixture pixels: " << id << '\n';
         return false;
     }
@@ -125,6 +84,6 @@ int main(int argc, char **argv) {
     if (!JS::Evaluate(cx.get(), compile, source, &result) ||
         !result.isInt32() || result.toInt32() != 42) return 1;
     if (!bundle(argv[1])) return 1;
-    std::cout << "SpiderMonkey evaluated 42; embedded bundle processed a frame\n";
+    std::cout << "SpiderMonkey evaluated 42; packaged DLL processed a frame\n";
     return 0;
 }

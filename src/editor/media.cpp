@@ -82,7 +82,7 @@ Input open(const std::filesystem::path &path,const std::function<bool()> *cancel
       return avio_open2(io,url,flags,&ctx->interrupt_callback,opts);
     };
   }
-  int status=avformat_open_input(&raw,path.c_str(),nullptr,&options);
+  int status=avformat_open_input(&raw,path.string().c_str(),nullptr,&options);
   av_dict_free(&options);
   if (status<0) fail("open media",status);
   Input input(raw);

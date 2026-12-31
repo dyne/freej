@@ -7,6 +7,9 @@
 #include "review_notes.h"
 #include "project_yaml.h"
 #include "play_gpu.h"
+#ifdef _WIN32
+#include "../windows/presenter.h"
+#endif
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <algorithm>
@@ -102,7 +105,7 @@ struct NoteFont {
     if (!initialized) return;
     if (const auto *base=SDL_GetBasePath()) {
       const auto path=std::filesystem::path(base)/FREEJ_EDITOR_FONT;
-      font.reset(TTF_OpenFont(path.c_str(),15));
+      font.reset(TTF_OpenFont(path.string().c_str(),15));
     }
     if (!font) font.reset(TTF_OpenFont("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",15));
     if (!font && !layout.titles.empty()) font.reset(TTF_OpenFont(layout.titles.front().font.c_str(),15));
@@ -222,6 +225,12 @@ struct Devices {
                                   std::max(1,int(layout.height*scale))+footer,SDL_WINDOW_RESIZABLE));
     check(bool(window),"open review window");
     if (named) set_note_window_minimum(false);
+#ifdef _WIN32
+    renderer.reset(freej_windows::create_display(window.get(),freej_windows::selected_display()));
+    if (!renderer) renderer.reset(SDL_CreateRenderer(window.get(),"software"));
+    check(bool(renderer),"create review renderer");
+    if (!freej_windows::display_driver.empty()) std::cerr << "FreeJ display=" << SDL_GetRendererName(renderer.get()) << '\n';
+#else
     if(gpu_mode!="off") {
       if(!review_gpu_factory && gpu_mode=="vulkan")throw Error("unavailable_capability","/gpu","editor GPU vulkan compiled out");
       bool eligible=std::strcmp(sequence_preview_reason(p,layout),"none")==0;
@@ -234,6 +243,7 @@ struct Devices {
       renderer.reset(SDL_CreateRenderer(window.get(),nullptr));
       check(bool(renderer),"create renderer");
     }
+#endif
   }
   ~Devices() {
     if(PlayProfile::active)PlayDiagnostics::print("review_present full_composite_uploads=%llu",(unsigned long long)composite_uploads);
@@ -1143,6 +1153,22 @@ private:
   PreviewIndexWorker indexes_;
 };
 }
+
+#ifdef _WIN32
+// An embedding app owns its console, signal handlers and diagnostics.
+void play_project(const std::filesystem::path &path) {
+  AudioOutput output;
+  const auto verification=MediaVerification::preview;
+  auto p=load_project(path,ProjectLoadMode::regular,verification,nullptr,
+      [&](int channels,int rate) { output.stream=output.open(channels,rate); });
+  if (!p.sequence) throw Error("invalid_request","/project","play requires a version-2 sequence");
+  auto selected=p.resolve_layout(std::nullopt);
+  check(SDL_InitSubSystem(SDL_INIT_VIDEO),"initialize preview devices");
+  struct Quit { ~Quit(){SDL_QuitSubSystem(SDL_INIT_VIDEO);} } quit;
+  Devices devices(p,p.layouts[selected],false,output,"off",1);
+  Player(std::move(p),devices,selected,std::nullopt,false,verification).run(0,Clock::now());
+}
+#endif
 
 int play_command(int argc,char **argv,bool screen_preview,Clock::time_point entered) {
   if (argc<3) throw Error("invalid_request","/project","play requires a saved sequence");

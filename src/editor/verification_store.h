@@ -1,6 +1,7 @@
 #ifndef FREEJ_EDITOR_VERIFICATION_STORE_H
 #define FREEJ_EDITOR_VERIFICATION_STORE_H
 #include "json.h"
+#include "windows_io.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -30,6 +31,12 @@ public:
     std::error_code ec;
     auto directory=std::filesystem::temp_directory_path(ec);
     if (ec) fail();
+#ifdef _WIN32
+    auto path=win::reserve(directory/"verification");
+    if (path.empty()) fail();
+    FILE *f=_wfsopen(path.c_str(),L"w+bD",_SH_DENYRW);
+    if (!f) { DeleteFileW(path.c_str()); fail(); }
+#else
     auto pattern=(directory/"freej-verify-XXXXXX").string();
     std::vector<char> name(pattern.begin(),pattern.end()); name.push_back(0);
     int fd=mkstemp(name.data());
@@ -37,6 +44,7 @@ public:
     if (unlink(name.data())<0) { close(fd); fail(); }
     FILE *f=fdopen(fd,"w+b");
     if (!f) { close(fd); fail(); }
+#endif
     file_.reset(f);
     // Surface even a final short write before a report can return success.
     // The explicit read cache below supplies the bounded buffering.

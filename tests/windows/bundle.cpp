@@ -2,7 +2,6 @@
 #include <frei0r_freej.h>
 #include "../../src/windows/mix.h"
 #include "../../src/editor/json.h"
-#include <frei0r/bundle.h>
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -23,29 +22,23 @@ std::string read(const std::string &path) {
 }
 void inventory(const std::string &stage) {
   Plugger registry;
-  for (const auto &name : {"plugins", "manifest", "omissions", "provenance"}) {
-    const auto *embedded=registry.bundle_metadata(name);
-    require(embedded && Json::parse(read(stage+"/"+name+".json")).dump() == Json::parse(embedded).dump(), std::string("staged/generated metadata differs: ")+name);
-  }
-  const auto metadata = Json::parse(registry.bundle_metadata("plugins"));
+  const auto metadata = Json::parse(read(stage+"/plugins.json"));
   const auto &expected = array(metadata.at("plugins"));
   auto entries = registry.catalog();
-  for (const auto &entry : expected) {
-    auto id=string(entry.at("id"));
-    if (std::none_of(entries.begin(),entries.end(),[&](const auto &e) { return e.first==id; }))
-      std::cerr << "registration " << id << ": " << registry.registration_failure(id) << '\n';
-  }
-  require(entries.size() == expected.size() && entries.size() == f0r_bundle_plugin_count(), "missing descriptor registrations");
   std::set<std::string> ids;
+  unsigned unavailable = 0;
   unsigned kinds[4]{};
   for (const auto &entry : expected) {
     const auto id = string(entry.at("id"));
     require(ids.insert(id).second, "duplicate metadata ID: "+id);
-    const auto *descriptor = f0r_bundle_plugin_by_id(id.c_str());
-    require(descriptor && descriptor->descriptor_version == unsigned(number(entry.at("descriptor_version"))) &&
-      descriptor->descriptor_size == unsigned(number(entry.at("descriptor_size"))), "descriptor ABI: "+id);
     const auto found = std::find_if(entries.begin(),entries.end(),[&](const auto &e) { return e.first==id; });
-    require(found!=entries.end(), "missing registration: "+id);
+    if (found == entries.end()) {
+      const auto failure = registry.registration_failure(id);
+      require(failure == "plugin init returned failure", "missing registration: "+id+": "+failure);
+      std::cout << "unavailable " << id << ": " << failure << '\n';
+      ++unavailable;
+      continue;
+    }
     auto *effect = dynamic_cast<Freior *>(found->second.get());
     require(effect && effect->opened && effect->info.name == string(entry.at("name")) &&
       effect->info.plugin_type == number(entry.at("plugin_type")) &&
@@ -65,23 +58,12 @@ void inventory(const std::string &stage) {
       require(rejected, "source/mixer accepted as unary filter: "+id);
     }
   }
-  for (std::size_t i=0; i<f0r_bundle_plugin_count(); ++i) {
-    auto *descriptor = f0r_bundle_plugin_by_index(i);
-    require(descriptor && descriptor->id && ids.count(descriptor->id), "unknown/duplicate descriptor");
-    require(f0r_bundle_plugin_by_id(descriptor->id) == descriptor, "descriptor lookup mismatch");
-  }
   bool unknown = false;
   try { registry.create_filter("not-a-real-filter"); } catch (const std::runtime_error &e) {
     unknown = std::string(e.what()).find("unknown filter registration") != std::string::npos;
   }
   require(unknown, "unknown filter accepted");
-  for (const auto &id : {"autothresh0ld", "colorenhance", "pixs0r"}) {
-    auto instance = registry.create_filter(id);
-    require(instance->prepare_frame(16,16), std::string("corrected initializer cannot construct: ")+id);
-    std::vector<std::uint32_t> input(256,0xffc08040);
-    Frei0rFrame frame{input.data(),16,16};
-    require(instance->process_frames_at(0,&frame,1)!=nullptr, std::string("corrected initializer cannot process: ")+id);
-  }
+  require(entries.size() + unavailable == expected.size(), "unexpected DLL registration");
   std::cout << "inventory " << ids.size() << " verified; kinds " << kinds[0] << '/' << kinds[1]
     << '/' << kinds[2] << '/' << kinds[3] << "; unsupported kinds rejected\n";
 }

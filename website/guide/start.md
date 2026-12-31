@@ -1,5 +1,12 @@
 # Install FreeJ video mixer
 
+## Windows x64
+
+Download the Setup installer from the [latest release](https://github.com/dyne/freej/releases/latest)
+to [edit timelines](https://github.com/dyne/freej/blob/master/doc/windows.md#play-and-edit-a-timeline), play movies and run JavaScript shows. For a C or C++ app, use the separate
+[Windows SDK ZIP](/guide/windows). Both ship under GPL-3.0-or-later.
+Run `freej --gpu-info` to check Vulkan or Direct3D display support.
+
 ## One-line install for Linux x86_64
 
 Run this command in a terminal to install the latest static musl release for your user account. It works without sudo or a source checkout.

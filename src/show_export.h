@@ -12,6 +12,10 @@
 struct SDL_Surface;
 struct SDL_Window;
 
+#ifdef _WIN32
+namespace freej_windows { class Presenter; }
+#endif
+
 namespace freej_show {
 
 // Return the actual window and letterbox geometry for playback diagnostics.
@@ -55,6 +59,10 @@ public:
   Monitor &operator=(const Monitor &) = delete;
   void present(SDL_Surface &canvas, std::int64_t index);
 private:
+  void close();
+#ifdef _WIN32
+  std::unique_ptr<freej_windows::Presenter> presenter_;
+#endif
   SDL_Window *window_ = nullptr;
   std::chrono::steady_clock::time_point start_;
   double fps_ = 0;

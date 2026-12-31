@@ -1,3 +1,4 @@
+#include "windows_io.h"
 #include "review_inputs.h"
 #include "delivery.h"
 #include "local_write.h"
@@ -12,6 +13,27 @@
 #include <unistd.h>
 
 namespace freej_edit {
+#ifdef _WIN32
+// Deny writes and deletion while decoders reopen the watched file by name.
+struct ReviewInput::State {
+  std::filesystem::path original,opened;
+  std::string preview_index_digest;
+  HANDLE handle=INVALID_HANDLE_VALUE;
+  BY_HANDLE_FILE_INFORMATION initial{};
+  ~State() { if (handle!=INVALID_HANDLE_VALUE) CloseHandle(handle); }
+  [[noreturn]] void uncertain() const {
+    throw Error("unverified_review_input",win::utf8(original),"Cannot verify the open source");
+  }
+};
+ReviewInput::ReviewInput(const std::filesystem::path &path):state_(std::make_unique<State>()) {
+  auto &s=*state_;
+  s.original=path;
+  s.opened=std::filesystem::canonical(path);
+  s.handle=CreateFileW(s.opened.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+  if (s.handle==INVALID_HANDLE_VALUE || GetFileType(s.handle)!=FILE_TYPE_DISK ||
+      !GetFileInformationByHandle(s.handle,&s.initial)) s.uncertain();
+}
+#else
 namespace {
 timespec modified(const struct stat &status) {
 #ifdef __APPLE__
@@ -88,12 +110,25 @@ ReviewInput::ReviewInput(const std::filesystem::path &path):state_(std::make_uni
       reopened.st_dev!=s.initial.st_dev || reopened.st_ino!=s.initial.st_ino) s.uncertain();
 }
 
+#endif
 ReviewInput::~ReviewInput()=default;
 const std::filesystem::path &ReviewInput::opened_path() const { return state_->opened; }
 const std::filesystem::path &ReviewInput::original_path() const { return state_->original; }
 
 void ReviewInput::verify() const {
   const auto &s=*state_;
+#ifdef _WIN32
+  BY_HANDLE_FILE_INFORMATION now{};
+  const auto handle=CreateFileW(s.opened.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+  if (handle==INVALID_HANDLE_VALUE) s.uncertain();
+  const bool valid=GetFileInformationByHandle(handle,&now);
+  CloseHandle(handle);
+  if (!valid) s.uncertain();
+  const auto &old=s.initial;
+  if (old.dwVolumeSerialNumber!=now.dwVolumeSerialNumber || old.nFileIndexLow!=now.nFileIndexLow ||
+      old.nFileIndexHigh!=now.nFileIndexHigh || old.nFileSizeLow!=now.nFileSizeLow ||
+      old.nFileSizeHigh!=now.nFileSizeHigh || CompareFileTime(&old.ftLastWriteTime,&now.ftLastWriteTime))
+#else
   struct stat current{};
   if (::fstat(s.fd,&current)<0) s.uncertain();
   const auto mtime=modified(current),ctime=changed(current);
@@ -101,6 +136,7 @@ void ReviewInput::verify() const {
   if (current.st_size!=s.initial.st_size || mtime.tv_sec!=old_mtime.tv_sec ||
       mtime.tv_nsec!=old_mtime.tv_nsec || ctime.tv_sec!=old_ctime.tv_sec ||
       ctime.tv_nsec!=old_ctime.tv_nsec)
+#endif
     throw Error("changed_review_input",s.original.string(),
         s.original.filename().string()+" changed while open; reopen the project before approving");
 }
@@ -123,6 +159,9 @@ void ReviewInput::verify_digest(const std::string &expected) const {
 }
 
 std::string ReviewInput::preview_digest(const std::filesystem::path &canonical_path,std::int64_t duration) {
+#ifdef _WIN32
+  return state_->preview_index_digest=digest();
+#else
   const auto cache=video_index_cache_root();
   if (!cache) return digest();
   auto &s=*state_;
@@ -163,6 +202,7 @@ std::string ReviewInput::preview_digest(const std::filesystem::path &canonical_p
   }
   s.preview_index_digest=full;
   return full;
+#endif
 }
 
 void ReviewInput::verify_index_hit(const std::string &expected) const {

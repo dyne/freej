@@ -59,7 +59,7 @@ class SmokeControls(unittest.TestCase):
     def test_ignored_driver_option_rejected(self):
         # A binary printing plausible tokens but returning success for a forced
         # unavailable driver must fail the exact production subprocess gate.
-        output = b'GPU startup: compiled=none requested=auto used=cpu reason=off windows-profile-cpu-only draw=unverified requested=vulkan compiled-out'
+        output = b'GPU startup: presentation=vulkan,direct3d12,direct3d11 requested=auto used=cpu reason=off reason=unavailable draw=unverified requested=vulkan'
         def fake(args, **kwargs):
             return subprocess.CompletedProcess(args, 2 if '--unknown' in args else 0, output, b'')
         with patch.object(smoke.subprocess, 'run', side_effect=fake):

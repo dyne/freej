@@ -41,7 +41,7 @@
 #include <windows.h>
 #undef ERROR
 #endif
-#if !defined(FREEJ_FREI0R_BUNDLED) && defined(WITH_FREI0R)
+#if !defined(HAVE_WINDOWS) && !defined(FREEJ_FREI0R_BUNDLED) && defined(WITH_FREI0R)
 #include <dirent.h>
 #endif
 
@@ -71,6 +71,7 @@ struct Plugger::State {
 #ifdef HAVE_WINDOWS
   struct DllCandidate {
     std::string path;
+    bool packaged;
     std::shared_ptr<Freior> effect;
     std::string error;
     Freior *load() {
@@ -97,14 +98,14 @@ void Plugger::State::discover_dlls() {
     const auto bytes = path.u8string();
     return std::string(bytes.begin(), bytes.end());
   };
-  const auto scan = [&](const fs::path &root, bool optional) {
+  const auto scan = [&](const fs::path &root, bool packaged) {
     if (!root.is_absolute()) {
       warning("FREI0R_PATH entry must be an absolute directory: %s", utf8(root).c_str());
       return;
     }
     std::error_code error;
     if (!fs::is_directory(root, error)) {
-      if (!optional) warning("cannot scan frei0r DLL directory: %s", utf8(root).c_str());
+      if (!packaged) warning("cannot scan frei0r DLL directory: %s", utf8(root).c_str());
       return;
     }
     for (const auto *group : {L"", L"filter", L"generator", L"mixer2", L"mixer3"}) {
@@ -121,7 +122,7 @@ void Plugger::State::discover_dlls() {
       if (error) warning("cannot read frei0r DLL directory: %s", utf8(directory).c_str());
       std::sort(files.begin(), files.end());
       for (const auto &file : files)
-        dlls[utf8(file.stem())].push_back({utf8(file), {}, {}});
+        dlls[utf8(file.stem())].push_back({utf8(file), packaged, {}, {}});
     }
   };
 
@@ -158,6 +159,12 @@ const char *Plugger::frei0r_kind(int kind) {
   }
 }
 
+std::string Plugger::packaged_dll_path(const std::string &id) const {
+  for (const auto &candidate : state->dlls.at(id))
+    if (candidate.packaged && candidate.effect) return candidate.path;
+  throw std::runtime_error("missing packaged frei0r DLL: " + id);
+}
+
 std::vector<Plugger::DllInfo> Plugger::dll_inventory() {
   state->discover_dlls();
   std::vector<DllInfo> result;
@@ -179,15 +186,19 @@ std::shared_ptr<FilterInstance> Plugger::create_windows_effect(const std::string
   if (dll) id.erase(0, 4);
   const bool source = kind == F0R_PLUGIN_TYPE_SOURCE;
   std::string rejection;
-  if (!builtin) {
+  bool wrong_kind = false;
+  {
     state->discover_dlls();
     if (auto match = state->dlls.find(id); match != state->dlls.end()) {
       for (auto &candidate : match->second) {
+        // Legacy builtin: IDs select the packaged DLL even with custom overrides.
+        if (builtin && !candidate.packaged) continue;
         auto *effect = candidate.load();
         if (effect && effect->info.plugin_type == kind) {
           effect->registry_owner_ = candidate.effect;
           return std::make_shared<FilterInstance>(effect);
         }
+        if (effect) wrong_kind = true;
         if (!rejection.empty()) rejection += "; ";
         rejection += candidate.path + ": " +
             (effect ? std::string("expected frei0r ") + frei0r_kind(kind) + ", found " +
@@ -195,16 +206,9 @@ std::shared_ptr<FilterInstance> Plugger::create_windows_effect(const std::string
       }
     }
   }
-  if (!dll) {
-    if (state->effects.empty()) refresh(nullptr);
-    if (auto match = state->effects.find(id); match != state->effects.end()) {
-      auto *effect = static_cast<Freior *>(match->second.effect.get());
-      if (effect->info.plugin_type == kind) return std::make_shared<FilterInstance>(effect);
-      if (rejection.empty())
-        throw std::runtime_error((source ? "GeneratorLayer requires a frei0r source registration: " :
-            "registration is not a one-input layer filter: ") + identity);
-    }
-  }
+  if (!dll && wrong_kind)
+    throw std::runtime_error((source ? "GeneratorLayer requires a frei0r source registration: " :
+                              "registration is not a one-input layer filter: ") + identity);
   if (!rejection.empty()) throw std::runtime_error("cannot use frei0r DLL " + identity + ": " + rejection);
   if (dll) throw std::runtime_error("frei0r DLL not found in FREI0R_PATH: " + id);
   throw std::runtime_error((source ? "GeneratorLayer requires a frei0r source registration: " :
@@ -217,7 +221,7 @@ std::shared_ptr<FilterInstance> Plugger::create_generator(const std::string &ide
 #endif
 
 Plugger::Plugger() : state(new State) {
-#ifndef FREEJ_FREI0R_BUNDLED
+#if !defined(HAVE_WINDOWS) && !defined(FREEJ_FREI0R_BUNDLED)
   addsearchdir(PACKAGE_LIB_DIR);
 
   const char *home = getenv("HOME");
@@ -242,7 +246,7 @@ Plugger::~Plugger() {
 
 }
 
-#if !defined(FREEJ_FREI0R_BUNDLED) && defined(WITH_FREI0R)
+#if !defined(HAVE_WINDOWS) && !defined(FREEJ_FREI0R_BUNDLED) && defined(WITH_FREI0R)
 static int selector(const struct dirent *dir)
 {
   if(strstr(dir->d_name,".so")) return(1);
@@ -296,6 +300,18 @@ int Plugger::refresh(Context *env) {
     }
     if (!state->effects.count(id) && !register_builtin(env, descriptor))
       warning("cannot register built-in frei0r effect %s", id);
+  }
+  return 0;
+#elif defined(HAVE_WINDOWS)
+  state->discover_dlls();
+  for (auto &[id, candidates] : state->dlls) {
+    for (auto &candidate : candidates) {
+      if (!candidate.packaged) continue;
+      if (auto *effect = candidate.load()) {
+        effect->registry_owner_ = candidate.effect;
+        state->effects.emplace(id, State::Registration{candidate.effect, effect->info.plugin_type == F0R_PLUGIN_TYPE_SOURCE});
+      } else state->failures[id] = candidate.error;
+    }
   }
   return 0;
 #elif !defined(WITH_FREI0R)
@@ -355,7 +371,7 @@ int Plugger::refresh(Context *env) {
 
 
 void Plugger::addsearchdir(const char *dir) {
-#ifndef FREEJ_FREI0R_BUNDLED
+#if !defined(HAVE_WINDOWS) && !defined(FREEJ_FREI0R_BUNDLED)
   if (dircheck(dir)) state->directories.emplace_back(dir);
 #else
   (void)dir;

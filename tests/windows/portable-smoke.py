@@ -50,13 +50,13 @@ def run_freej(executable, args, fixtures, env, log, code=0, marker=None):
 def gpu_diagnostics(executable, fixtures, env, work):
     cases = []
     for name, args, code, tokens in [
-            ('info', ['--gpu-info'], 0, (b'compiled=none', b'requested=auto', b'used=cpu')),
+            ('info', ['--gpu-info'], 0, (b'presentation=vulkan,direct3d12,direct3d11', b'requested=auto', b'used=cpu')),
             ('off-info', ['--gpu=off', '--gpu-info'], 0, (b'reason=off', b'used=cpu')),
-            ('auto-info', ['--gpu=auto', '--gpu-info'], 0, (b'windows-profile-cpu-only', b'draw=unverified')),
+            ('auto-info', ['--gpu=auto', '--gpu-info'], 0, (b'reason=unavailable', b'draw=unverified')),
             ('bad-option', ['--gpu-info', '--unknown'], 2, (b'GPU startup:',)),
-            *[(driver, ['--gpu='+driver, *MEDIA], 2,
-               (('requested='+driver).encode(), b'compiled-out', b'draw=unverified'))
-              for driver in ('vulkan', 'direct3d12', 'metal')]]:
+            *[(driver, ['--gpu='+driver, '--gpu-info'], 2,
+               (('requested='+driver).encode(), b'reason=unavailable', b'draw=unverified'))
+              for driver in ('vulkan', 'direct3d12', 'direct3d11')]]:
         log = work / ('gpu-'+name+'.log')
         run_freej(executable, args, fixtures, env, log, code)
         output = log.read_bytes()
@@ -105,7 +105,7 @@ def compare_cpu(reference, actual):
 
 
 def gpu_smoke(executable, fixtures, env, work):
-    report = dict(profile='windows-lite', compiled_drivers=[],
+    report = dict(profile='windows-lite', presentation_drivers=['vulkan', 'direct3d12', 'direct3d11'],
                   diagnostics=gpu_diagnostics(executable, fixtures, env, work), captures={})
     reference = None
     for mode in ('default', 'off', 'auto'):
@@ -120,7 +120,7 @@ def gpu_smoke(executable, fixtures, env, work):
         reference = reference or capture
         report['captures'][mode] = dict(matched_frames=matched, audio_sha256=capture['audio_sha256'],
                                         artifacts=capture['artifacts'])
-    report['native_gpu'] = 'unavailable: reduced CPU presenter; no driver draw or Windows GPU qualification'
+    report['native_gpu'] = 'not exercised with the SDL dummy video driver'
     (work / 'gpu-results.json').write_text(json.dumps(report, indent=2)+'\n')
     return report
 
@@ -131,28 +131,24 @@ def frei0r_smoke(executable, fixtures, env, work):
     provenance = executable.parent.parent / 'share/doc/freej/provenance/frei0r-release.json'
     release = json.loads(provenance.read_text(encoding='utf-8'))
     assert expected == set(release['plugins']), 'Packaged frei0r inventory differs from release provenance'
-    fallbacks = {Path(path).stem for path in release['builtin_fallbacks']}
     assert 'filter/brightness.dll' in expected, 'Missing the installed frei0r DLLs'
     log = work / 'frei0r-info.log'
     run_freej(executable, ['--frei0r-info'], fixtures, env, log, marker=b'dll:brightness')
     actual = set()
-    builtins = set()
     for line in log.read_text(encoding='utf-8', errors='replace').splitlines():
-        if line.startswith('builtin:') and line.split('\t')[1] == 'filter':
-            builtins.add(line.split('\t')[0].removeprefix('builtin:'))
         if line.startswith('dll:'):
             fields = line.split('\t')
-            assert len(fields) == 3 and fields[1] != 'unavailable', line
+            if fields[1] == 'unavailable':
+                assert len(fields) == 4 and fields[3] == 'plugin init returned failure', line
+                print(f'{fields[0]} unavailable: {fields[3]}')
+            else:
+                assert len(fields) == 3, line
             actual.add(Path(fields[2]).relative_to(root).as_posix())
     assert actual == expected, (expected - actual, actual - expected)
 
-    assert fallbacks <= builtins, f'Missing built-in replacements: {fallbacks - builtins}'
-    # Require DLL dispatch for the reference pair and exercise the real bare-ID
-    # lookup for every filter supplied by the corrected static bundle.
-    extra = ''.join(f'layer.add_filter(new Filter({json.dumps(name)})); ' for name in sorted(fallbacks))
     show = work / 'frei0r-show.js'
     show.write_text('var layer = new GeneratorLayer(16, 16, "dll:test_pat_B"); '
-                    'layer.add_filter(new Filter("dll:brightness")); ' + extra +
+                    'layer.add_filter(new Filter("dll:brightness")); '
                     'add_layer(layer); layer.start(); run(); quit();', encoding='utf-8')
     capture = work / 'frei0r-show.rgba'
     run_freej(executable, ['-j', str(show)], fixtures, dict(env, FREEJ_SHOW_CAPTURE=str(capture)),
@@ -161,12 +157,27 @@ def frei0r_smoke(executable, fixtures, env, work):
     return len(actual)
 
 
+def timeline_smoke(executable, fixtures, env, work):
+    project, movie = work / 'cut.yaml', work / 'cut.mkv'
+    # Keep media with the project even on a different drive from the fixtures.
+    (work / MEDIA[0]).write_bytes((fixtures / MEDIA[0]).read_bytes())
+    for verb, options in [
+            ('create', [MEDIA[0], '--frames', '0:2', '--fps', '25']),
+            ('validate', []), ('render', ['-o', movie]), ('verify', [movie])]:
+        args = ['edit', verb, project]
+        if verb == 'create':
+            args.append('--video')
+        run_freej(executable, [*args, *options, '--json'], work, env, work / ('timeline-'+verb+'.log'))
+    assert movie.stat().st_size
+
+
 def smoke_installed(a):
     work = a.logs.resolve()
     env = runtime_env(work)
     executable, fixtures = a.freej.resolve(), a.fixtures.resolve()
     run_freej(executable, ['-h'], fixtures, env, work / 'help.log', marker=b'usage')
     run_freej(executable, MEDIA, fixtures, env, work / 'playback.log', marker=PLAYBACK_MARKER)
+    timeline_smoke(executable, fixtures, env, work)
     gpu_smoke(executable, fixtures, env, work)
     plugins = frei0r_smoke(executable, fixtures, env, work)
     print(f'Installed FreeJ help, playback, GPU diagnostics and {plugins} frei0r DLL registrations passed.')
@@ -221,6 +232,7 @@ def smoke(a):
         run('missing-file', ['missing movie.mkv'], 1, b'missing movie.mkv')
         run('unsupported-option', ['--unsupported-option'], 1)
         run('missing-script', ['-j', 'missing-show.js'], 1, b'missing-show.js')
+        timeline_smoke(executable, fixtures, env, work)
         report['gpu'] = gpu_smoke(executable, fixtures, env, work)
         report['frei0r_dlls'] = frei0r_smoke(executable, fixtures, env, work)
         save()

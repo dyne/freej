@@ -3,6 +3,11 @@
 Run the versioned Inno Setup installer from the release. Setup installs
 `bin/freej.exe` beside its DLLs for the current Windows user. The release
 Setup is unsigned. The portable ZIP is available as a CI artifact.
+To embed FreeJ, download the separate
+[Windows SDK](https://github.com/dyne/freej/blob/master/doc/windows-sdk/README.md)
+from the release. It includes `freej.dll`, the runtime and a C example.
+FreeJ is licensed under GPL-3.0-or-later.
+
 Windows 10/11 x64 supplies the Windows APIs and Universal CRT. No compiler,
 Python or FFmpeg executable is needed to play local inputs. Setup and the ZIP
 include the frei0r DLLs under `bin/frei0r-1`.
@@ -57,12 +62,14 @@ lossless headless show export, and loading optional frei0r DLLs with
 retained SVG parts over a procedural drawing. Live shows open an SDL window.
 Errors return 1. Normal completion and window close return 0.
 
-GPU selection is CPU-only in this package: `--gpu=off` and `--gpu=auto`
-retain playback, and `--gpu-info` reports the compiled driver set as `none`.
-Forced Vulkan/Direct3D12/Metal and malformed GPU options return 2 before
-playback. Offline shader assets do not change this boundary. GPU vendor DLLs
-and shader compilers are unnecessary. See the qualification commands and
-unavailable desktop capture matrix in `windows.md`.
+Run `& $freej edit --help` for timeline commands or
+`& $freej edit play cut.yaml` to review a saved edit. Press Space to pause
+and R to reload changes. See the [timeline example](windows.md#play-and-edit-a-timeline).
+
+FreeJ automatically tries Vulkan, Direct3D 12 and Direct3D 11 for display.
+Run `& $freej --gpu-info` to check the driver. To select one, run
+`& $freej --gpu=vulkan -j show.js`. Use `--gpu=off` for software display.
+Mixing and file export use the CPU.
 
 SpiderMonkey is statically linked with its merged Rust/support archive, with
 jemalloc disabled. It needs no external JS DLL, ICU data directory, startup
@@ -73,8 +80,8 @@ and discovers the packaged frei0r filter automatically.
 FreeJ is covered by `COPYING`; authors are in `AUTHORS`. `licenses/mozjs` contains
 Mozilla's root LICENSE, its configured readable `license.html`, original
 coverage metadata and source license texts. The LICENSE reference to
-`toolkit/content/license.html` refers to that installed HTML. `licenses/frei0r`
-contains GPL terms and retained plugin copyright/license notices. Each dynamic
+`toolkit/content/license.html` refers to that installed HTML. `licenses/frei0r-release`
+contains the upstream licence and authors. Each dynamic
 runtime package includes its supplied license texts when the SDK provides them;
 `runtime.json` identifies packages with no supplied text and retains their
 license identifiers and official source recipes. Exact source archive URLs and
@@ -89,18 +96,20 @@ Maintainer build/stage commands (native UCRT64 development environment):
 ```powershell
 cmake --build build-win --parallel 4
 ctest --test-dir build-win --output-on-failure --no-tests=error
-$env:FREEJ_WINDOWS_FREI0R_RELEASE = 'C:\Downloads\frei0r-VERSION_win64.zip'
 cmake --install build-win --prefix stage-win
-cmake --build build-win --target windows-portable-zip
+cmake --build build-win --target windows-portable-zip windows-sdk-zip
 cmake --build build-win --target win-installer
 ```
 
-For local packaging, use the latest stable frei0r Windows x64 release ZIP.
-The GitHub workflow selects and verifies the asset at packaging time.
+Before configuring a local build, download the latest stable
+[frei0r Windows x64 ZIP](https://github.com/dyne/frei0r/releases/latest).
+Set `FREEJ_WINDOWS_FREI0R_RELEASE` to its absolute path. CI verifies the
+archive against the release digest before compiling FreeJ.
 
-Both packaging targets stage the same `freej` target into
-`build-win/freej-VERSION-windows-x86_64`. The archive target creates a ZIP
-and its `.zip.sha256`. The installer target uses Inno Setup 6.4.3 to create
+All three targets share the runtime in `build-win/freej-VERSION-windows-x86_64`.
+The SDK target packages the tested DLL and runtime in
+`freej-VERSION-windows-x86_64-sdk.zip`. Each ZIP has a `.zip.sha256` file.
+The installer target uses Inno Setup 6.4.3 to create
 `freej-VERSION-windows-x86_64-setup.exe`. Set `ISCC` to the full compiler
 path if it is installed outside the default location.
 Use a fresh stage after dependency changes: staging rejects stale DLLs.
@@ -112,16 +121,19 @@ vector parity script or bolt washer SVG. New pushes to a pull request cancel
 its superseded Windows run.
 
 The Windows producer builds FreeJ and passes the complete native suite before
-packaging. It verifies an exact cache match for the locked SpiderMonkey and
-frei0r stages or builds them from source. Successful runs on `master` can seed
-the stage cache. Nightly and manual runs rebuild both stages from source.
+packaging. It can reuse a verified SpiderMonkey build from `master`.
+Nightly and manual runs rebuild SpiderMonkey. All runs use the upstream
+frei0r DLLs directly.
 A fresh runner downloads the exact artifact IDs and tests the extracted
 executable with a Windows-only PATH, including on pull requests.
-Nightly, manual and master builds (including releases) also compile Setup.
-On those runs the fresh runner checks the Setup digest,
-installs into a path with spaces and Unicode, compares installed payload hashes
-with the tested ZIP, exercises playback, and uninstalls. The release workflow
-publishes that exact Setup file with its checksum. On Linux, PRs
+It also builds a C app with MSVC against the extracted SDK and checks
+playback, RGBA callbacks and video export.
+Every Windows run builds Setup from the tested ZIP contents. The fresh
+runner checks the Setup digest, installs into a path with spaces and Unicode
+and compares every installed file with the ZIP. It uses the installed
+`freej.exe` to create, validate, render and verify a timeline before testing
+uninstall. The release workflow
+publishes the tested Setup and SDK ZIP with checksums. On Linux, PRs
 and nightly runs cover shared-library compatibility. Release candidates run
 the full CTest suite against the static musl executable in the release archive.
 Routine pull requests defer the two compatibility CTest cases labeled `nightly`.

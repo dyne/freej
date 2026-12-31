@@ -1,4 +1,4 @@
-"""Exercise dynamic and bundled frei0r selection through the Windows CLI."""
+"""Exercise override and packaged frei0r selection through the Windows CLI."""
 import argparse
 import os
 from pathlib import Path
@@ -9,7 +9,7 @@ import tempfile
 
 def main():
     parser = argparse.ArgumentParser(__doc__)
-    for name in ("freej", "ffmpeg", "filter", "source", "scratch"):
+    for name in ("freej", "ffmpeg", "filter", "source", "failure", "scratch"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     args.scratch.mkdir(parents=True, exist_ok=True)
@@ -24,8 +24,9 @@ def main():
         shutil.copyfile(args.source, grouped / "generator" / "color.dll")
         # A wrong kind in an earlier root must not shadow a later filter.
         shutil.copyfile(args.source, first / "brightness.dll")
+        shutil.copyfile(args.failure, first / "test_init_failure.dll")
         (first / "invalid.dll").write_bytes(b"not a PE file")
-        (first / "invert0r.dll").write_bytes(b"invalid override of a bundled effect")
+        (first / "invert0r.dll").write_bytes(b"invalid override of a packaged effect")
         shutil.copyfile(args.filter, work / "stray.dll")
         env = dict(os.environ, FREI0R_PATH=f"{first};{grouped}", SDL_VIDEO_DRIVER="invalid-headless-driver")
 
@@ -35,9 +36,10 @@ def main():
             return result
 
         entries = [line.split("\t") for line in run(args.freej, "--frei0r-info").stdout.decode("utf-8").splitlines()]
-        assert any(row[:2] == ["builtin:brightness", "filter"] for row in entries)
-        assert [row[1] for row in entries if row[0] == "dll:brightness"] == ["generator", "filter"]
+        assert [row[1] for row in entries if row[0] == "dll:brightness"] == ["generator", "filter", "filter"]
         assert any(row[:2] == ["dll:color", "generator"] for row in entries)
+        assert any(row[:2] == ["dll:test_init_failure", "unavailable"] and "init returned failure" in row[3]
+                   for row in entries)
         assert any(row[:2] == ["dll:invalid", "unavailable"] and "Windows error 193" in row[3] for row in entries)
         assert all(row[0] != "dll:stray" for row in entries)
 
@@ -64,7 +66,7 @@ def main():
         assert b"Windows error 193" in render("bad", "dll:color", "dll:invalid", code=1).stderr
         assert b"expected frei0r filter, found generator" in render("kind", "dll:color", "dll:color", code=1).stderr
         assert b"not found in FREI0R_PATH" in render("absent", "dll:color", "dll:stray", code=1).stderr
-        # A broken external override still allows the bundled registration by bare ID.
+        # A broken external override still allows the packaged registration by bare ID.
         render("fallback", "dll:color", "invert0r")
         render("offline", "builtin:test_pat_B", "brightness", FREI0R_PATH="")
 

@@ -1,0 +1,9 @@
+LIBRARY freej.dll
+EXPORTS
+    freej_play
+    freej_render
+    freej_play_project
+    freej_render_project
+    freej_frames
+    freej_error
+    freej_shutdown

@@ -1,4 +1,7 @@
 #include "show_export.h"
+#ifdef _WIN32
+#include "windows/presenter.h"
+#endif
 #include "preview_sheet.h"
 #include "engine/frame_diagnostics.h"
 #include <layout_fit.h>
@@ -184,12 +187,27 @@ Monitor::Monitor(MonitorMode mode, int width, int height, double fps) {
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     throw std::runtime_error(message);
   }
+#ifdef _WIN32
+  try {
+    presenter_ = std::make_unique<freej_windows::Presenter>();
+    presenter_->open(window_);
+  } catch (...) {
+    close();
+    throw;
+  }
+#endif
   if (mode == MonitorMode::live) fps_ = fps;
 }
 
-Monitor::~Monitor() {
+Monitor::~Monitor() { close(); }
+
+void Monitor::close() {
   if (!window_) return;
+#ifdef _WIN32
+  presenter_.reset();
+#endif
   SDL_DestroyWindow(window_);
+  window_ = nullptr;
   SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
@@ -203,16 +221,18 @@ void Monitor::present(SDL_Surface &canvas, std::int64_t index) {
       if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
           event.window.windowID == SDL_GetWindowID(window_))) {
         // Closing the monitor detaches just the display. Finish the file.
-        SDL_DestroyWindow(window_);
-        window_ = nullptr;
-        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        close();
         return;
       }
     }
     if (!fps_ || Clock::now() - start_ >= std::chrono::duration<double>(index / fps_)) break;
     SDL_Delay(1);
   }
+#ifdef _WIN32
+  presenter_->present(*window_, canvas, std::uint64_t(index));
+#else
   present_canvas(*window_, canvas, std::uint64_t(index));
+#endif
 }
 
 Presentation present_canvas(SDL_Window &window, SDL_Surface &canvas, std::optional<std::uint64_t> source_frame) {

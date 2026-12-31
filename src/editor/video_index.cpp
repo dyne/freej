@@ -1,3 +1,4 @@
+#include "windows_io.h"
 #include "video_index.h"
 #include "review_inputs.h"
 #include "play_profile.h"
@@ -12,7 +13,9 @@
 #include <fcntl.h>
 #include <limits>
 #include <numeric>
+#ifndef _WIN32
 #include <pwd.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 extern "C" {
@@ -94,6 +97,18 @@ struct CacheFile {
 // disposable, but source verification always runs and its errors escape.
 bool publish(const std::optional<std::filesystem::path> &entry,const std::vector<std::uint8_t> &bytes,
     const MediaInfo &source,bool full_verification) {
+#ifdef _WIN32
+  if (full_verification) source.review_input->verify_digest(source.digest);
+  else source.review_input->verify();
+  if (!entry || bytes.empty()) return false;
+  std::error_code error;
+  std::filesystem::create_directories(entry->parent_path(),error);
+  if (error) return false;
+  try { publish_local_file(*entry,{reinterpret_cast<const char *>(bytes.data()),bytes.size()},"/cache","index"); }
+  catch(const Error &) { return false; }
+  source.review_input->verify();
+  return true;
+#else
   CacheFile file;
   const bool ready=[&] {
     if (!entry || bytes.empty()) return false;
@@ -123,6 +138,7 @@ bool publish(const std::optional<std::filesystem::path> &entry,const std::vector
   if (published) file.pending.clear();
   source.review_input->verify();
   return published;
+#endif
 }
 }
 
@@ -143,6 +159,10 @@ std::optional<std::filesystem::path> video_index_cache_root() {
     if (value && *value && std::filesystem::path(value).is_absolute()) return std::filesystem::path(value);
     return std::nullopt;
   };
+#ifdef _WIN32
+  auto root=absolute_env("LOCALAPPDATA");
+  if (!root) return std::nullopt;
+#else
   auto root=absolute_env("XDG_CACHE_HOME");
   if (!root) {
     auto home=absolute_env("HOME");
@@ -155,6 +175,7 @@ std::optional<std::filesystem::path> video_index_cache_root() {
     if (!home) return std::nullopt;
     root=*home/".cache";
   }
+#endif
   return *root/"freej"/"video-index"/"v1";
 }
 std::optional<std::filesystem::path> video_index_cache_path(const VideoIndexKey &key) {
@@ -212,7 +233,12 @@ static std::optional<std::vector<std::uint8_t>> read_cache_bytes(const std::file
   try {
     // O_NONBLOCK prevents a FIFO open from waiting for a writer. Inspect the
     // opened object, not a racy pathname stat, before allocating or reading.
-    CacheFile file; file.fd=::open(entry.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    CacheFile file;
+#ifdef _WIN32
+    file.fd=win::regular(entry);
+#else
+    file.fd=::open(entry.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+#endif
     struct stat status{};
     if (file.fd<0 || ::fstat(file.fd,&status)<0 || !S_ISREG(status.st_mode) ||
         status.st_size<off_t(header_bytes+checksum_bytes) || status.st_size>off_t(max_bytes)) return std::nullopt;
