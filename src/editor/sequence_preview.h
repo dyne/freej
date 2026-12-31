@@ -49,6 +49,7 @@ freej_engine::FrameLease materialize_sequence_preview(const SequencePreview&);
 struct SequencePreviewStats {
   std::uint64_t resolutions=0,preparations=0,source_pixels=0,coordinate_pixels=0,cpu_paint_pixels=0;
   std::uint64_t cached_sources=0,cached_source_bytes=0,cached_readers=0;
+  std::uint64_t show_leases=0,show_rgb24_copies=0,show_rgb24_bytes=0;
 };
 // Private worker boundary. No device handle; admission is pure and must precede
 // preparation. Rejection lets the caller retain its complete CPU source chain.

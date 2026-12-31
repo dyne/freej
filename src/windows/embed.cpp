@@ -4,6 +4,7 @@
 #include "../editor/play.h"
 #include "../editor/render.h"
 #include "show_host.h"
+#include "../show_request.h"
 #include <js/Initialization.h>
 #include <atomic>
 #include <cstdio>
@@ -71,9 +72,9 @@ std::filesystem::path movie_path(const char *path) {
 }
 
 freej_windows::ShowExport settings(int width, int height, int fps, int frames) {
-  if (width < 1 || height < 1 || width > 4096 || height > 4096)
+  if (!freej_show::valid_canvas(width, height, 4096))
     throw std::invalid_argument("show dimensions must be in [1, 4096]");
-  if (fps < 1 || fps > 240 || frames < 1 || frames > 86400 * fps)
+  if (!freej_show::valid_cadence({fps, 1}) || frames < 1 || frames > 86400 * fps)
     throw std::invalid_argument("expected 1 to 240 fps and one frame to one day of video");
   freej_windows::ShowExport output;
   output.width = width;

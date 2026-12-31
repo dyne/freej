@@ -6,6 +6,8 @@
 #include "../windows/presenter.h"
 #endif
 #include "../engine/frame_diagnostics.h"
+#include "../engine/interrupt_watcher.h"
+#include "../show_request.h"
 #include "cue_bindings.h"
 #include "play_progress.h"
 #include "../engine/composition_tick.h"
@@ -159,13 +161,17 @@ std::filesystem::path destination(const Project &p,const std::filesystem::path &
   if (output.empty() || output.filename().empty()) throw Error("invalid_request","/output","expected an output filename");
   std::error_code ec;
   auto final=std::filesystem::absolute(output);
-  if (!std::filesystem::is_directory(final.parent_path(),ec))
+  const auto parent=std::filesystem::canonical(final.parent_path(),ec);
+  if (ec) throw Error("output_error","/output","output parent directory does not exist");
+  final=parent/final.filename();
+  const auto destination=freej_show::check_output(final,freej_show::OutputAccess::replace_regular);
+  if (destination.error==freej_show::OutputError::parent)
     throw Error("output_error","/output","output parent directory does not exist");
-  final=std::filesystem::canonical(final.parent_path())/final.filename();
-  const auto status=std::filesystem::symlink_status(final,ec);
-  if (std::filesystem::exists(status)) {
-    if (!std::filesystem::is_regular_file(status))
-      throw Error("invalid_request","/output","existing destination must be a regular file, without a symlink");
+  if (destination.error==freej_show::OutputError::lookup)
+    throw Error("output_error","/output","inspect output destination: "+destination.cause.message());
+  if (destination.error==freej_show::OutputError::file_type)
+    throw Error("invalid_request","/output","existing destination must be a regular file, without a symlink");
+  if (destination.existing) {
     if ((!p.source.path.empty() && std::filesystem::equivalent(final,p.source.path,ec)) ||
         std::filesystem::equivalent(final,p.project_path,ec))
       throw Error("invalid_request","/output","output must not replace the source asset or saved project");
@@ -305,6 +311,7 @@ private:
 
 static_assert(std::atomic<std::sig_atomic_t>::is_always_lock_free);
 std::atomic<std::sig_atomic_t> interrupted{0};
+bool render_interrupted() { return interrupted.load(std::memory_order_relaxed)!=0; }
 void interrupt(int) { interrupted.store(1,std::memory_order_relaxed); }
 struct Signals {
 #ifdef _WIN32
@@ -366,7 +373,8 @@ std::size_t delivery_pixel(const DeliveryVideo &video,int x,int y) {
 }
 static Json encode_range(const Project &p,const std::filesystem::path &output,std::int64_t first,std::int64_t end,
                          const std::function<bool()> &cancelled,DeliveryPreset preset,bool bind_identity,
-                         const DeliveryTick &show_tick={},const std::function<void()> &check_show_inputs={}) {
+                         const DeliveryTick &show_tick={},const std::function<void()> &check_show_inputs={},
+                         std::stop_token interruption={}) {
   if (first<0 || end<=first || p.output_count()<end)
     throw Error("invalid_request","/frames","render interval is outside the project");
   const auto initial=p.request(first),last=p.request(end-1);
@@ -561,6 +569,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   };
   freej_engine::CompositionOptions scheduling;
   scheduling.workers=4; scheduling.interrupted=cancelled;
+  scheduling.interruption=interruption;
   scheduling.request_at=[&](std::int64_t n,const auto &r) { return p.request(n,r.epoch); };
   cancellation(cancelled);
   std::unique_ptr<freej_engine::CompositionClock> composition;
@@ -679,6 +688,10 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   return result;
 }
 
+void check_render_destination(const Project &project,const std::filesystem::path &output) {
+  destination(project,output);
+}
+
 Json render_show_delivery(const Project &project,const std::filesystem::path &output,DeliveryPreset preset,
                           const DeliveryTick &tick,const std::function<void()> &check_inputs,
                           const std::function<bool()> &cancelled) {
@@ -689,24 +702,24 @@ Json render(const Project &p,const std::filesystem::path &output,const std::func
   return encode_range(p,output,0,p.output_count(),cancelled,preset,true);
 }
 Json render_range(const Project &p,const std::filesystem::path &output,std::int64_t first,std::int64_t end,
-                  const std::function<bool()> &cancelled) {
-  return encode_range(p,output,first,end,cancelled,DeliveryPreset::reference,false);
+                  const std::function<bool()> &cancelled,std::stop_token interruption) {
+  return encode_range(p,output,first,end,cancelled,DeliveryPreset::reference,false,{},{},interruption);
 }
 Json render_command(const Project &project,const std::filesystem::path &output) {
   return render_command(project,output,DeliveryPreset::reference);
 }
 Json render_command(const Project &project,const std::filesystem::path &output,DeliveryPreset preset) {
   Signals signals;
-  return encode_range(project,output,0,project.output_count(),
-      []{ return interrupted.load(std::memory_order_relaxed)!=0; },preset,true);
+  freej_engine::InterruptWatcher watch(project.allow_scripts,render_interrupted);
+  return encode_range(project,output,0,project.output_count(),render_interrupted,preset,true,{},{},watch.token());
 }
 Json preview_command(const Project &project,const std::filesystem::path &output,const std::string &cut,std::int64_t context) {
-  Signals signals;
-  return preview(project,output,cut,context,[]{ return interrupted.load(std::memory_order_relaxed)!=0; });
+  return preview_edge_command(project,output,cut,context,"start");
 }
 Json preview_edge_command(const Project &project,const std::filesystem::path &output,const std::string &cut,
                           std::int64_t context,const std::string &edge) {
   Signals signals;
-  return preview_edge(project,output,cut,context,[]{ return interrupted.load(std::memory_order_relaxed)!=0; },edge);
+  freej_engine::InterruptWatcher watch(project.allow_scripts,render_interrupted);
+  return preview_edge(project,output,cut,context,render_interrupted,edge,watch.token());
 }
 }

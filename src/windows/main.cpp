@@ -4,6 +4,7 @@
 #include "playback.h"
 #include "../preview_sheet.h"
 #include "show_host.h"
+#include "../show_request.h"
 #include "gpu_options.h"
 #include "presenter.h"
 #ifdef _WIN32
@@ -18,7 +19,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <iostream>
-#include <numeric>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -65,48 +66,62 @@ int export_show(int argc, wchar_t **argv) {
     freej_windows::ShowExport output;
     std::string source;
     double duration = 0;
-    bool monitor_selected = false, preset_selected = false;
+    std::optional<freej_show::Ratio> exact_duration;
+    std::set<std::wstring_view> seen;
     for (int i = 1; i < argc; ++i) {
       const std::wstring_view option(argv[i]);
       const auto next = [&]() -> std::wstring_view {
         if (++i == argc) throw std::runtime_error("missing value for " + utf8(option));
         return argv[i];
       };
-      if (option == L"--show" && source.empty()) source = utf8(next());
-      else if (option == L"--size" && !output.width) {
+      if (!seen.insert(option == L"--output" ? L"-o" : option).second)
+        throw std::runtime_error("unexpected show argument: " + utf8(option));
+      if (option == L"--show") source = utf8(next());
+      else if (option == L"--size") {
         output.width = number<int>(next(), "width");
         output.height = number<int>(next(), "height");
-        if (output.width < 1 || output.height < 1 || output.width > 4096 || output.height > 4096)
+        if (!freej_show::valid_canvas(output.width, output.height, 4096))
           throw std::runtime_error("show dimensions must be in [1, 4096]");
-      } else if (option == L"--fps" && !output.fps_num) {
+      } else if (option == L"--fps") {
         const auto rate = next();
         const auto slash = rate.find(L'/');
-        output.fps_num = number<int>(rate.substr(0, slash), "frame rate");
-        if (slash != rate.npos) output.fps_den = number<int>(rate.substr(slash + 1), "frame rate denominator");
-        if (output.fps_num < 1 || output.fps_den < 1 || output.fps_den > 10000 ||
-            double(output.fps_num) / output.fps_den < 1 || double(output.fps_num) / output.fps_den > 240)
+        freej_show::Ratio value;
+        if (slash == rate.npos && rate.find(L'.') != rate.npos) {
+          try { value = freej_show::parse_time(utf8(rate)); }
+          catch (const std::invalid_argument &) { throw std::runtime_error("invalid frame rate"); }
+        } else {
+          value.num = number<int>(rate.substr(0, slash), "frame rate");
+          if (slash != rate.npos)
+            value.den = number<int>(rate.substr(slash + 1), "frame rate denominator");
+        }
+        if (!freej_show::valid_cadence(value) || (slash != rate.npos && value.den > 10000))
           throw std::runtime_error("show frame rate must be in [1, 240]");
-        const int divisor = std::gcd(output.fps_num, output.fps_den);
-        output.fps_num /= divisor;
-        output.fps_den /= divisor;
-      } else if (option == L"--preset" && !preview && !preset_selected) {
+        value = freej_show::reduced(value);
+        output.fps_num = static_cast<int>(value.num);
+        output.fps_den = static_cast<int>(value.den);
+      } else if (option == L"--preset" && !preview) {
         const auto preset = next();
         if (preset != L"reference" && preset != L"h264") throw std::runtime_error("expected reference or h264");
         output.h264 = preset == L"h264";
-        preset_selected = true;
-      } else if (option == L"--monitor" && !preview && !monitor_selected) {
+      } else if (option == L"--monitor" && !preview) {
         output.monitor = freej_show::monitor_mode(utf8(next()));
-        monitor_selected = true;
-      } else if (option == L"--frames" && preview && output.preview.empty()) {
+      } else if (option == L"--frames" && preview) {
         output.preview = freej_preview::parse_frames(utf8(next()));
-      } else if (option == L"--duration" && !preview && duration == 0) {
+      } else if (option == L"--duration" && !preview) {
         const auto time = next();
-        const auto slash = time.find(L'/');
-        duration = number<double>(time.substr(0, slash), "duration");
-        if (slash != time.npos) duration /= number<double>(time.substr(slash + 1), "duration denominator");
+        try {
+          exact_duration = freej_show::parse_time(utf8(time));
+          duration = double(exact_duration->num) / exact_duration->den;
+        } catch (const std::invalid_argument &) {
+          // Retain the Windows CLI's floating-point duration syntax.
+          const auto slash = time.find(L'/');
+          duration = number<double>(time.substr(0, slash), "duration");
+          if (slash != time.npos)
+            duration /= number<double>(time.substr(slash + 1), "duration denominator");
+        }
         if (!std::isfinite(duration) || duration <= 0 || duration > 86400)
           throw std::runtime_error("show duration must be positive and at most one day");
-      } else if ((option == L"-o" || option == L"--output") && output.destination.empty())
+      } else if (option == L"-o" || option == L"--output")
         output.destination = next();
       else throw std::runtime_error("unexpected show argument: " + utf8(option));
     }
@@ -121,9 +136,14 @@ int export_show(int argc, wchar_t **argv) {
     if (source.empty() || !output.width || !output.fps_num || duration <= 0 ||
         (extension != L".mkv" && extension != L".MKV"))
       throw std::runtime_error("show export requires --show, --size, --fps, --duration and a .mkv output");
-    const double count = duration * output.fps_num / output.fps_den;
-    output.frames = static_cast<int>(std::ceil(count - 1e-9));
-    if (output.frames < 1) output.frames = 1;
+    if (exact_duration) {
+      const auto count = freej_show::frame_count(*exact_duration, {output.fps_num, output.fps_den});
+      if (!count) throw std::runtime_error("show exceeds the supported frame count");
+      output.frames = static_cast<int>(*count);
+    } else {
+      const double count = duration * output.fps_num / output.fps_den;
+      output.frames = std::max(1, static_cast<int>(std::ceil(count - 1e-9)));
+    }
     return freej_windows::show(source, &output);
   } catch (const std::exception &error) {
     std::cerr << "freej: " << error.what() << '\n' << show_usage;

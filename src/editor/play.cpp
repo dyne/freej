@@ -7,6 +7,7 @@
 #include "review_notes.h"
 #include "project_yaml.h"
 #include "play_gpu.h"
+#include "../engine/interrupt_watcher.h"
 #ifdef _WIN32
 #include "../windows/presenter.h"
 #include "../gpu/editor_review.h"
@@ -585,9 +586,11 @@ struct Devices {
 
 class Player {
 public:
-  Player(Project p,Devices &devices,std::size_t layout,std::optional<std::int64_t> stop,bool timings,MediaVerification verification)
+  Player(Project p,Devices &devices,std::size_t layout,std::optional<std::int64_t> stop,bool timings,
+      MediaVerification verification,std::stop_token interruption={})
     :p_(std::make_unique<Project>(std::move(p))),devices_(devices),
-      mix_(devices.audio ? std::make_unique<AudioWindow>(*p_) : nullptr),layout_(layout),clock_(picture_clock(*p_,layout_)),stop_(stop),timings_(timings),verification_(verification) {
+      mix_(devices.audio ? std::make_unique<AudioWindow>(*p_) : nullptr),layout_(layout),interruption_(interruption),
+      clock_(picture_clock(*p_,layout_)),stop_(stop),timings_(timings),verification_(verification) {
       if (auto *profile=PlayProfile::active) profile->retained_indexes=p_->video_indexes.size();
     }
 
@@ -943,6 +946,7 @@ private:
     CompositionOptions options;
     options.stall_watchdog=true;
     options.interrupted=InterruptSignal::requested;
+    options.interruption=interruption_;
     options.request_at=[&p](auto n,const auto &r){return p.request(n,r.epoch);};
     if(devices_.gpu)return sequence_preview_clock(p,layout,options);
     std::vector<std::shared_ptr<CompositionSource>> sources{review_picture_source(p,layout)};
@@ -1155,6 +1159,7 @@ private:
   Devices &devices_;
   std::unique_ptr<AudioWindow> mix_;
   std::size_t layout_;
+  std::stop_token interruption_;
   std::unique_ptr<CompositionClock> clock_;
   CompositionLease current_;
   std::optional<std::int64_t> stop_;
@@ -1306,7 +1311,8 @@ int play_command(int argc,char **argv,bool screen_preview,Clock::time_point ente
       devices.returned_note=std::move(returned);
     }
     PlayProgress::Phase picture("preparing first picture");
-    Player(std::move(p),devices,selected,pause,timings,verification).run(begin,loaded);
+    InterruptWatcher watch(allow_scripts,InterruptSignal::requested);
+    Player(std::move(p),devices,selected,pause,timings,verification,watch.token()).run(begin,loaded);
   } catch (const CompositionFailure &error) {
     if (error.code!=CompositionError::cancelled || !InterruptSignal::requested()) throw;
   } catch (const Error &error) {

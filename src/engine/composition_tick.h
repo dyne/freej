@@ -108,6 +108,9 @@ struct CompositionOptions {
   bool stall_watchdog=false;
   // Opt-in single-source offscreen preparation. Default consumers keep pixels.
   std::function<std::shared_ptr<PreparedPicture>(std::size_t,const CompositionRequest&,const SourceSnapshot&,const Preparation&)> prepare_picture;
+  // An operation owner can asynchronously stop an admitted source that is
+  // blocked between checkpoints, without polling from a composition worker.
+  std::stop_token interruption;
 };
 
 // Resolve every control before preparing anything,

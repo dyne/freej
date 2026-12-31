@@ -30,6 +30,7 @@ std::size_t delivery_pixel(const DeliveryVideo &video,int x,int y);
 // A live show supplies an already composited native viewport. The muxer takes
 // one completed tick at a time, with the same sample intervals as a saved edit.
 using DeliveryTick = std::function<freej_engine::CompletedComposition(const freej_engine::CompositionRequest &)>;
+void check_render_destination(const Project &project,const std::filesystem::path &output);
 Json render_show_delivery(const Project &project,const std::filesystem::path &output,DeliveryPreset preset,
                           const DeliveryTick &tick,const std::function<void()> &check_inputs,
                           const std::function<bool()> &cancelled);
@@ -39,12 +40,14 @@ Json render(const Project &project,const std::filesystem::path &output,
 Json render_command(const Project &project,const std::filesystem::path &output);
 Json render_command(const Project &project,const std::filesystem::path &output,DeliveryPreset preset);
 Json render_range(const Project &project,const std::filesystem::path &output,
-                  std::int64_t first,std::int64_t end,const std::function<bool()> &cancelled={});
+                  std::int64_t first,std::int64_t end,const std::function<bool()> &cancelled={},
+                  std::stop_token interruption={});
 Json preview(const Project &project,const std::filesystem::path &output,const std::string &cut,
              std::int64_t context,const std::function<bool()> &cancelled={});
 Json preview_command(const Project &project,const std::filesystem::path &output,const std::string &cut,std::int64_t context);
 Json preview_edge(const Project &project,const std::filesystem::path &output,const std::string &cut,
-                  std::int64_t context,const std::function<bool()> &cancelled,const std::string &edge);
+                  std::int64_t context,const std::function<bool()> &cancelled,const std::string &edge,
+                  std::stop_token interruption={});
 Json preview_edge_command(const Project &project,const std::filesystem::path &output,const std::string &cut,
                           std::int64_t context,const std::string &edge);
 Json patch_project(const std::filesystem::path &project,const std::filesystem::path &patch,bool dry_run);

@@ -96,6 +96,8 @@ CompositionLease CompositionClock::evaluate(const CompositionRequest &request) {
   if (request.frame<0 || request.begin<Rational() || !(request.begin<request.end) ||
       request.first_sample<0 || request.end_sample<request.first_sample)
     throw std::invalid_argument("invalid composition interval");
+  if (options_.interruption.stop_requested())
+    throw CompositionFailure(CompositionError::cancelled,"composition cancelled");
   if (completed_ && completed_->request==request && !damaged_) return completed_;
   retained_.erase(std::remove_if(retained_.begin(),retained_.end(),[](const auto &lease) { return lease.expired(); }),retained_.end());
   auto live=retained_.size();
@@ -113,6 +115,7 @@ CompositionLease CompositionClock::evaluate(const CompositionRequest &request) {
     preparation={cancellation_.get_token(),std::chrono::steady_clock::now()+options_.timeout,options_.interrupted};
     request_cancellation=cancellation_;
   }
+  std::stop_callback interrupt(options_.interruption,[&] { request_cancellation.request_stop(); });
   if (options_.stall_watchdog) {
     watchdog=std::make_unique<PreparationWatchdog>(WorkObserver::active,WorkObserver::operation,options_.timeout,request_cancellation);
     preparation.stalled=[&] { return watchdog->expired(); };

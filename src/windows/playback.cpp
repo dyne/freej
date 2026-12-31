@@ -1,6 +1,7 @@
 #include "playback.h"
 #include "presenter.h"
 #include "../engine/frame_diagnostics.h"
+#include "../engine/show_tick.h"
 #include "../engine/vector_diagnostics.h"
 #include "movie_decoder.h"
 #include "mixer.h"
@@ -19,6 +20,7 @@
 #include <optional>
 #include <stdexcept>
 #include "show_host.h"
+#include "../show_request.h"
 #include <numeric>
 extern "C" {
 #include <libavutil/mathematics.h>
@@ -485,7 +487,7 @@ struct ShowHost::State {
   std::unique_ptr<ShowWriter> writer;
   std::unique_ptr<freej_show::Monitor> monitor;
   std::unique_ptr<freej_show::LiveRecording> recording;
-  int exported = 0;
+  std::int64_t exported = 0;
   std::int64_t live_frame = 0;
   std::atomic<bool> stopped{false};
   std::mutex queue_mutex,interrupt_mutex;
@@ -578,7 +580,7 @@ struct ShowHost::State {
     if (audio) audio->start();
     if (const auto *failure=mixer.render(canvas.get(),draws)) throw std::runtime_error(failure);
     if (sink) {
-      if (!sink(*canvas, exported++)) {
+      if (!sink(*canvas, static_cast<int>(exported))) {
         cancelled = true;
         stop();
       }
@@ -587,7 +589,7 @@ struct ShowHost::State {
     if (writer) {
       monitor->present(*canvas, exported);
       freej_engine::observation::Phase writing(freej_engine::observation::Stage::writer);
-      writer->write(*canvas, exported++);
+      writer->write(*canvas, static_cast<int>(exported));
       return;
     }
     freej_engine::observation::Phase presenting(freej_engine::observation::Stage::present);
@@ -786,15 +788,18 @@ void ShowHost::run(double seconds) {
     if (seconds<0) throw std::runtime_error("Windows run duration must be nonnegative");
     if (state_->output) {
       const auto &output = *state_->output;
-      const int remaining = output.frames - state_->exported;
-      const int count = seconds == 0 ? std::min(1, remaining) :
+      const auto remaining = output.frames - state_->exported;
+      const auto count = seconds == 0 ? std::min<std::int64_t>(1, remaining) :
         static_cast<int>(std::min<double>(remaining, std::ceil(seconds * output.fps_num / output.fps_den)));
       for (int i = 0; i < count && !state_->stopped; ++i) {
-        state_->clock = av_rescale_rnd(state_->exported, million * output.fps_den, output.fps_num, AV_ROUND_DOWN);
-        state_->render();
+        freej_engine::advance_show_tick(state_->exported, output.frames, [&](auto index) {
+          state_->clock = av_rescale_rnd(index, million * output.fps_den, output.fps_num, AV_ROUND_DOWN);
+          state_->render();
+          return true;
+        });
       }
       state_->clock = av_rescale_rnd(state_->exported, million * output.fps_den, output.fps_num, AV_ROUND_DOWN);
-      if (state_->exported == output.frames) state_->stop();
+      if (!freej_engine::show_tick_pending(state_->exported, output.frames)) state_->stop();
       return;
     }
     const auto begin=state_->clock;
@@ -858,6 +863,8 @@ void ShowHost::timeline(const std::string &file, const ShowExport &output, Frame
 
 void ShowHost::execute(const std::string &file, const ShowExport *output, const std::filesystem::path &record,
                        FrameSink sink) {
+  if (!freej_show::local_script(std::filesystem::u8path(file)))
+    throw std::runtime_error("cannot open script: " + file);
   state_->output = output;
   if (output) {
     state_->size(output->width, output->height);

@@ -308,7 +308,7 @@ Json preview(const Project &p,const std::filesystem::path &output,const std::str
   return preview_edge(p,output,cut,context,stop,"start");
 }
 Json preview_edge(const Project &p,const std::filesystem::path &output,const std::string &cut,std::int64_t context,
-                  const std::function<bool()> &stop,const std::string &edge) {
+                  const std::function<bool()> &stop,const std::string &edge,std::stop_token interruption) {
   if(!p.sequence) throw Error("unavailable_capability","/around","cut previews require a version-2 sequence");
   if(edge!="start" && edge!="end") invalid("/around","expected start or end boundary");
   if(context<1 || context>250) invalid("/context_frames","expected 1..250 frames");
@@ -341,16 +341,21 @@ Json preview_edge(const Project &p,const std::filesystem::path &output,const std
   final=std::filesystem::canonical(final.parent_path())/final.filename();
   if(std::filesystem::exists(std::filesystem::symlink_status(final))) invalid("/output","preview directory already exists; choose a new A/B destination");
   cancelled(stop); Directory staging(final);
-  auto media=render_range(p,staging.path/"preview.mkv",first,end,stop);
+  auto media=render_range(p,staging.path/"preview.mkv",first,end,stop,interruption);
   std::get<Json::Object>(media.value)["output"]=(final/"preview.mkv").string();
   freej_engine::CompositionOptions options;options.interrupted=stop;
+  options.interruption=interruption;
   options.request_at=[&](std::int64_t n,const auto &r){return p.request(n,r.epoch);};
   freej_engine::CompositionClock clock({project_source(p)},{{unsigned(p.width),unsigned(p.height),{0}}},options);
   Json::Array snapshots;
   std::string html="<!doctype html><meta charset=\"utf-8\"><title>Cut preview</title><h1>"+escape(cut)+"</h1><p>Project revision "+
       std::to_string(number(p.document.at("revision"),"/revision"))+"; absolute project times in seconds.</p>";
   for(auto n:pairs) {
-    cancelled(stop);auto tick=clock.evaluate(p.request(n));
+    cancelled(stop);
+    auto tick=[&] {
+      try { return clock.evaluate(p.request(n)); }
+      catch (const freej_engine::CompositionFailure &) { cancelled(stop); throw; }
+    }();
     auto filename="frame-"+std::to_string(n)+".bmp";
     write_file(staging.path/filename,bmp(*tick->views.front()));
     auto timestamp=std::to_string(tick->request.begin.num)+"/"+std::to_string(tick->request.begin.den);
