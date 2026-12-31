@@ -13,6 +13,7 @@ public:
   virtual void poll()=0;
   virtual Present prepare(const freej_engine::CompositionLease&)=0;
   virtual Present present(SDL_Surface*,const SDL_FRect&)=0;
+  virtual const char *failure_reason() const {return "review-submit";}
 };
 
 inline std::unique_ptr<ReviewGpu> select_review_gpu(SDL_Window *window,const ReviewGpuOptions &options,

@@ -388,7 +388,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     if (webm) ineligible="editor-color-policy";
     else if (!p.sequence) ineligible="editor-not-sequence";
     else {
-      const auto *reason=sequence_preview_reason(p,p.layout());
+      const auto *reason=sequence_preview_reason(p,p.layout(),false,true);
       if (std::strcmp(reason,"none")!=0) ineligible=reason;
     }
   }
@@ -695,6 +695,10 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   fields["composition"]=gpu_frames ? "vulkan" : "cpu";
   fields["composition_gpu_frames"]=gpu_frames;
   fields["composition_gpu_draws"]=gpu ? std::int64_t(gpu->submitted_draws()) : 0;
+  if (gpu) if (const auto memory=gpu->memory()) {
+    fields["composition_gpu_peak_bytes"]=std::int64_t(memory->peak_bytes);
+    fields["composition_gpu_budget_bytes"]=std::int64_t(memory->budget_bytes);
+  }
   if (gpu_choice.reason) fields["composition_reason"]=gpu_choice.reason;
   fields["video_encoder"]=vc->codec->name;
   if (p.sequence) std::get<Json::Object>(result.value)["sources"]=sequence_report(p).at("resolved").at("sources");

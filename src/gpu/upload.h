@@ -70,13 +70,15 @@ public:
 private:
   struct Entry;
   struct Nv12Pipeline;
+  using Entries=std::vector<std::shared_ptr<Entry>>;
+  Entries::iterator reusable_rgba(const ImageKey&,const std::vector<Entry*> &claimed,bool allow_frozen);
   std::shared_ptr<Nv12Pipeline> nv12_pipeline_;
   UploadResult get_nv12(const FrozenDraw &draw);
   SDL_GPUDevice *device_;
   std::uint64_t epoch_;
   UploadCounters &counters_;
   ResourceStats *budget_;
-  std::vector<std::shared_ptr<Entry>> entries_;
+  Entries entries_;
 };
 
 }

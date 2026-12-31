@@ -165,6 +165,9 @@ if(FREEJ_GPU_VULKAN_RESOLVED AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-editor-export"
         "${FFMPEG_libavcodec_VERSION}")
     set_tests_properties(gpu-editor-export PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+    add_test(NAME gpu-editor-budget COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/gpu/editor_budget.py"
+        "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-editor-budget")
+    set_tests_properties(gpu-editor-budget PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77)
 endif()
 add_executable(gpu-layout-driver gpu/layout.cpp)
 target_include_directories(gpu-layout-driver PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/include")

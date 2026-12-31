@@ -19,7 +19,7 @@ class ResourcePool final {
 public:
   ResourcePool(SDL_GPUDevice*,std::uint64_t,ResourceStats&,std::function<void()> lost,std::function<bool()> alive);
   ~ResourcePool();
-  enum class Target { transient, history };
+  enum class Target { transient, history, editor };
   FrameAdmission begin(std::uint64_t output,unsigned width,unsigned height,bool download,
                        const std::vector<FrozenDraw>& sources,bool scratch=false,unsigned slots=2,
                        Target kind=Target::transient);

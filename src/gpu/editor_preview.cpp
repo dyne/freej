@@ -68,7 +68,8 @@ FrameAdmission render_editor_preview(DeviceOwner &owner,std::uint64_t output,con
     for(const auto &draw:preview.draws)for(const auto &frame:{draw.source,draw.coordinates}) {
       FrozenDraw frozen;frozen.frame=frame;frozen.image={frame->source_incarnation,epoch,frame->generation,frame->layout};sources.push_back(std::move(frozen));
     }
-    auto &pool=owner.resources(epoch);result=pool.begin(output,preview.width,preview.height,download,sources,true);
+    auto &pool=owner.resources(epoch);
+    result=pool.begin(output,preview.width,preview.height,download,sources,true,2,ResourcePool::Target::editor);
     if(!result.token)return;
     if(admission && !pool.retain_admission(result.token,std::move(admission))) {pool.cancel(result.token);result={{},"editor-admission"};return;}
     try {
