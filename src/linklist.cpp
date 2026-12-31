@@ -26,13 +26,54 @@
    knows which inheriting class they are (delete is done in main)
 */
 
+#include <config.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <jutils.h>
 #include <linklist.h>
 
+#if defined(WITH_JAVASCRIPT) && !defined(HAVE_WINDOWS)
+#include "script_object_lifetime.h"
+#include <atomic>
+#include <mutex>
+#include <unordered_map>
 
+namespace {
+struct NativeBindings;
+std::atomic<NativeBindings *> active_bindings{nullptr};
+
+struct NativeBindings {
+  std::mutex mutex;
+  std::unordered_map<const Entry *, std::uint64_t> generations;
+  std::uint64_t latest = 0;
+
+  NativeBindings() { active_bindings.store(this); }
+  ~NativeBindings() { active_bindings.store(nullptr); }
+};
+
+NativeBindings &native_bindings() {
+  static NativeBindings bindings;
+  return bindings;
+}
+}
+
+std::uint64_t freej_show::native_binding_generation(const Entry &entry) {
+  auto &bindings = native_bindings();
+  std::lock_guard lock(bindings.mutex);
+  const auto [generation, inserted] = bindings.generations.try_emplace(&entry, 0);
+  if (inserted)
+    generation->second = ++bindings.latest;
+  return generation->second;
+}
+
+bool freej_show::native_binding_alive(const Entry *entry, std::uint64_t generation) {
+  auto &bindings = native_bindings();
+  std::lock_guard lock(bindings.mutex);
+  const auto current = bindings.generations.find(entry);
+  return current != bindings.generations.end() && current->second == generation;
+}
+#endif
 
 Entry::Entry() {
   next = NULL;
@@ -46,6 +87,12 @@ Entry::Entry() {
 }
 
 Entry::~Entry() {
+#if defined(WITH_JAVASCRIPT) && !defined(HAVE_WINDOWS)
+  if (auto *bindings = active_bindings.load()) {
+    std::lock_guard lock(bindings->mutex);
+    bindings->generations.erase(this);
+  }
+#endif
   rem();
 }
 

@@ -26,27 +26,33 @@
 #include <js/JSON.h>
 #include "editor/layout.h"
 #include "image_analysis_js.h"
+#include "show_object_bindings.h"
 
 DECLARE_CLASS("ImageLayer", image_layer_class);
 
-////////////////////////////////
-// Image Layer methods
-static JS(image_layer_analyze) {
-  GET_LAYER(ImageLayer);
+bool freej_show::object_host::image_snapshot(
+    JSContext *cx, JS::HandleValue value, freej_image::Image &image) {
+  auto *layer = static_cast<ImageLayer *>(js_get_native(cx, value, &image_layer_class));
+  if (!layer) {
+    JS_ReportErrorASCII(cx, "Method requires an instance of ImageLayer");
+    return false;
+  }
   try {
-    return freej_image::describe(cx,lay->snapshot(),argc,argv,rval);
+    image = layer->snapshot();
+    return true;
   } catch (const std::bad_alloc &) {
     JS_ReportOutOfMemory(cx);
   } catch (const std::exception &e) {
-    JS_ReportErrorUTF8(cx,"%s",e.what());
+    JS_ReportErrorUTF8(cx, "%s", e.what());
   }
   return false;
 }
 
+////////////////////////////////
+// Image Layer methods
 JSFunctionSpec image_layer_methods[] = {
   ENTRY_METHODS(image_layer_class)  ,
   JS_FN("open", (js_method<image_layer_open, &image_layer_class>), 1, 0),
-  JS_FN("analyze", (js_method<image_layer_analyze, &image_layer_class>), 0, 0),
   JS_FN("layout", (js_method<image_layer_layout, &image_layer_class>), 1, 0),
   JS_FS_END
 };

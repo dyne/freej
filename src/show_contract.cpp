@@ -1,8 +1,13 @@
 #include "show_contract.h"
+#include "show_object_bindings.h"
+#include "image_analysis_js.h"
+#include <callbacks_js.h>
 #include <frei0r_freej.h>
 #include <js/Conversions.h>
 #include <js/PropertyAndElement.h>
 #include <cmath>
+#include <exception>
+#include <new>
 
 namespace freej_show {
 bool placement(JSContext *cx,unsigned argc,const JS::HandleValueArray &argv,Placement &out) {
@@ -38,10 +43,16 @@ bool duration(JSContext *cx,unsigned argc,const JS::HandleValueArray &argv,doubl
   if (argc && !js_get_double(cx,argv[0],seconds)) return false;
   return true;
 }
-bool unary_filter(JSContext *cx,FilterInstance *instance) {
+bool unary_filter(JSContext *cx, FilterInstance &instance, bool require_frei0r) {
 #ifdef WITH_FREI0R
-  auto *effect=instance ? dynamic_cast<Freior *>(instance->proto) : nullptr;
-  if (effect && effect->info.plugin_type==F0R_PLUGIN_TYPE_FILTER) return true;
+  auto *effect = dynamic_cast<Freior *>(instance.proto);
+  if (effect && effect->info.plugin_type == F0R_PLUGIN_TYPE_FILTER)
+    return true;
+  if (!effect && !require_frei0r)
+    return true;
+#else
+  if (!require_frei0r)
+    return true;
 #endif
   JS_ReportErrorASCII(cx,"layer.add_filter requires a one-input frei0r Filter"); return false;
 }
@@ -82,5 +93,189 @@ bool parameter(JSContext *cx,FilterInstance &instance,unsigned argc,const JS::Ha
     else error("filter parameter value is outside its supported range");
   }
   return ok || !strict;
+}
+
+namespace {
+using object_host::LayerAction;
+using object_host::Receiver;
+
+constexpr bool strict_objects() {
+  return object_host::compatibility == object_host::Compatibility::strict;
+}
+
+template<LayerAction Action>
+bool activity(JSContext *cx, unsigned argc, JS::Value *vp) {
+  auto args = JS::CallArgsFromVp(argc, vp);
+  auto *layer = object_host::layer(cx, args.thisv(), Receiver::method);
+  if (!layer || !object_host::change_activity(cx, *layer, Action))
+    return false;
+  args.rval().setUndefined();
+  return true;
+}
+
+bool layer_position(JSContext *cx, unsigned argc, JS::Value *vp) {
+  auto args = JS::CallArgsFromVp(argc, vp);
+  auto *layer = object_host::layer(cx, args.thisv(), Receiver::method);
+  if (!layer)
+    return false;
+  const bool strict = strict_objects();
+  if (!strict && argc < 2) {
+    JS_ReportErrorUTF8(cx, "in function 'layer_set_position': 'missing argument'");
+    return false;
+  }
+  const auto coordinate = [&](JS::HandleValue value, int32_t &out) {
+    if (!strict && (value.isString() || value.isBoolean())) {
+      error("position arguments must be numeric");
+      out = 0;
+      return true;
+    }
+    return js_get_int(cx, value, out);
+  };
+  int32_t x, y;
+  if ((strict && argc != 2) || !coordinate(args[0], x) || !coordinate(args[1], y) ||
+      (strict && (x < -16777216 || x > 16777216 || y < -16777216 || y > 16777216))) {
+    if (strict)
+      JS_ReportErrorUTF8(cx, "in function 'operator()': 'set_position requires two pixel coordinates'");
+    return false;
+  }
+  if (!object_host::move(cx, *layer, x, y))
+    return false;
+  args.rval().setUndefined();
+  return true;
+}
+
+bool layer_placement(JSContext *cx, unsigned argc, JS::Value *vp) {
+  auto args = JS::CallArgsFromVp(argc, vp);
+  if (!object_host::layer(cx, args.thisv(), Receiver::method))
+    return false;
+  Placement value;
+  if (!placement(cx, argc, args, value))
+    return false;
+  // Layout getters can run script. Resolve the receiver again before using it.
+  auto *layer = object_host::layer(cx, args.thisv(), Receiver::method);
+  if (!layer || !object_host::place(cx, *layer, value))
+    return false;
+  args.rval().setUndefined();
+  return true;
+}
+
+bool layer_blit(JSContext *cx, unsigned argc, JS::Value *vp) {
+  auto args = JS::CallArgsFromVp(argc, vp);
+  auto *layer = object_host::layer(cx, args.thisv(), Receiver::method);
+  if (!layer)
+    return false;
+  if (!argc) {
+    if (!strict_objects())
+      JS_ReportErrorASCII(cx, "layer_set_blit requires at least 1 arguments");
+    return false;
+  }
+  std::string operation;
+  if (!js_get_string(cx, args[0], operation) || !object_host::blit(cx, *layer, operation))
+    return false;
+  args.rval().setUndefined();
+  return true;
+}
+
+bool layer_filter(JSContext *cx, unsigned argc, JS::Value *vp) {
+  auto args = JS::CallArgsFromVp(argc, vp);
+  auto *layer = object_host::layer(cx, args.thisv(), Receiver::method);
+  if (!layer)
+    return false;
+  const bool strict = strict_objects();
+  if (!argc) {
+    JS_ReportErrorASCII(cx, "%s", strict ? "add_filter requires a Filter"
+                                        : "layer_add_filter requires at least 1 arguments");
+    return false;
+  }
+  const auto filter = object_host::filter(cx, args[0], false);
+  if (!filter || !unary_filter(cx, *filter, strict) || !object_host::attach_filter(cx, *layer, filter))
+    return false;
+  args.rval().setUndefined();
+  return true;
+}
+
+template<bool Height>
+bool layer_dimension(JSContext *cx, unsigned argc, JS::Value *vp) {
+  auto args = JS::CallArgsFromVp(argc, vp);
+  auto *layer = object_host::layer(cx, args.thisv(), Receiver::property);
+  int value;
+  if (!layer || !object_host::dimension(cx, *layer, Height, value))
+    return false;
+  args.rval().setInt32(value);
+  return true;
+}
+
+bool image_analysis(JSContext *cx, unsigned argc, JS::Value *vp) {
+  auto args = JS::CallArgsFromVp(argc, vp);
+  freej_image::Image image;
+  if (!object_host::image_snapshot(cx, args.thisv(), image))
+    return false;
+  try {
+    return freej_image::describe(cx, image, argc, args, args.rval());
+  } catch (const std::bad_alloc &) {
+    JS_ReportOutOfMemory(cx);
+  } catch (const std::exception &e) {
+    JS_ReportErrorUTF8(cx, "%s", e.what());
+  }
+  return false;
+}
+
+bool filter_parameter(JSContext *cx, unsigned argc, JS::Value *vp) {
+  auto args = JS::CallArgsFromVp(argc, vp);
+  const auto filter = object_host::filter(cx, args.thisv(), true);
+  try {
+    if (!filter || !parameter(cx, *filter, argc, args, strict_objects()))
+      return false;
+    args.rval().setUndefined();
+    return true;
+  } catch (const std::bad_alloc &) {
+    JS_ReportOutOfMemory(cx);
+  } catch (const std::exception &e) {
+    JS_ReportErrorUTF8(cx, "%s", e.what());
+  }
+  return false;
+}
+}
+
+bool register_layer_members(JSContext *cx, JS::HandleObject prototype) {
+  static const JSFunctionSpec methods[] = {
+    JS_FN("activate", activity<LayerAction::activate>, 0, 0),
+    JS_FN("deactivate", activity<LayerAction::deactivate>, 0, 0),
+    JS_FN("start", activity<LayerAction::start>, 0, 0),
+    JS_FN("stop", activity<LayerAction::stop>, 0, 0),
+    JS_FN("set_blit", layer_blit, 1, 0),
+    JS_FN("set_position", layer_position, 2, 0),
+    JS_FN("add_filter", layer_filter, 1, 0),
+    JS_FN("place", layer_placement, 1, 0),
+    JS_FS_END
+  };
+  static constexpr auto flags = JSPROP_ENUMERATE | (strict_objects() ? 0 : JSPROP_PERMANENT);
+  static const JSPropertySpec properties[] = {
+    JS_PSG("w", layer_dimension<false>, flags),
+    JS_PSG("h", layer_dimension<true>, flags),
+    JS_PS_END
+  };
+  return JS_DefineFunctions(cx, prototype, methods) && JS_DefineProperties(cx, prototype, properties);
+}
+
+const JSFunctionSpec image_analysis_methods[] = {
+  JS_FN("analyze", image_analysis, 0, 0),
+  JS_FS_END
+};
+
+const JSFunctionSpec *filter_parameter_methods() {
+  static const JSFunctionSpec methods[] = {
+    JS_FN("set_parameter", filter_parameter, (strict_objects() ? 2 : 4), 0),
+    JS_FS_END
+  };
+  return methods;
+}
+
+bool read_filter_registration(JSContext *cx, unsigned argc, const JS::HandleValueArray &argv, std::string &id) {
+  if (argc)
+    return js_get_string(cx, argv[0], id);
+  JS_ReportErrorUTF8(cx, "%s", strict_objects() ? "Filter requires a registration ID"
+                                               : "in function 'filter_constructor': 'missing argument'");
+  return false;
 }
 }

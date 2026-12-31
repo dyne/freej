@@ -1,4 +1,5 @@
 #include <config.h>
+#include "show_object_bindings.h"
 #ifdef HAVE_WINDOWS
 #include "windows/filter_bindings.inc"
 #else
@@ -48,6 +49,19 @@ $Id: $
 
 
 DECLARE_CLASS("Filter", filter_class);
+
+bool js_bind_filter(JSContext *cx, JS::HandleObject object, FilterInstance *instance) {
+  return js_set_private(object, instance) && js_track_borrowed_object(cx, object, *instance);
+}
+
+freej_show::object_host::FilterReference freej_show::object_host::filter(
+    JSContext *cx, JS::HandleValue value, bool receiver) {
+  auto *instance = static_cast<FilterInstance *>(js_get_native(cx, value, &filter_class));
+  if (!instance)
+    JS_ReportErrorUTF8(cx, "%s", receiver ? "Method requires an instance of Filter"
+                                         : "in function 'layer_add_filter': 'argument is not a Filter'");
+  return instance;
+}
 
 namespace {
 struct PicturePlacement {
@@ -408,7 +422,6 @@ JS(picture_clear) {
 }
 
 JSFunctionSpec filter_methods[] = {
-  JS_FN("set_parameter", (js_method<filter_set_parameter, &filter_class>), 4, 0),
   JS_FN("activate", (js_method<filter_activate, &filter_class>), 1, 0),
   ENTRY_METHODS(filter_class)   ,
   JS_FS_END
@@ -427,12 +440,8 @@ JS(filter_constructor) {
 
   int idx;
   std::string name;
-  FilterInstance *filter_instance = NULL;
-  if(argc < 1)
-      JS_ERROR("missing argument");
-
   Context *owner = js_get_owner(cx);
-  if (!owner || !js_get_string(cx, argv[0], name))
+  if (!owner || !freej_show::read_filter_registration(cx, argc, argv, name))
     return false;
 
   Filter *filter=nullptr;
@@ -445,16 +454,17 @@ JS(filter_constructor) {
     error("filter not found: %s",name.c_str());
     rval.set(JS::BooleanValue(false));
     return true;
-  } else {
-    filter_instance = filter->new_instance();
-    // fill with class description
-    filter_instance->jsclass = &filter_class;
   }
 
-  if(!js_set_private(obj, (void*)filter_instance))
-    JS_ERROR("internal error setting private value");
-
-  if (!owner->js->root_filter(cx,obj)) return false;
+  std::unique_ptr<FilterInstance> filter_instance(filter->new_instance());
+  if (!filter_instance) {
+    JS_ReportErrorASCII(cx, "cannot create Filter instance");
+    return false;
+  }
+  filter_instance->jsclass = &filter_class;
+  if (!js_bind_filter(cx, obj, filter_instance.get()) || !owner->js->root_filter(cx, obj))
+    return false;
+  filter_instance.release();
 
   rval.set(JS::ObjectOrNullValue(obj));
   return true;
@@ -480,12 +490,6 @@ JS(filter_activate) {
 }
 
 
-JS(filter_set_parameter) {
-  auto *instance=static_cast<FilterInstance *>(js_private(obj));
-  if (!instance) JS_ERROR("invalid Filter");
-  return freej_show::parameter(cx,*instance,argc,argv,false);
-}
-
 JSP(filter_list_parameters) {
   func("%u:%s:%s",__LINE__,__FILE__,__FUNCTION__);
   JS::RootedObject arr(cx), otmp(cx);
@@ -509,7 +513,7 @@ JSP(filter_list_parameters) {
   int c = 0;
   while(parm) {
     otmp = js_new_wrapper(cx, &parameter_class);
-    if (!otmp || !js_set_private(otmp, parm))
+    if (!otmp || !js_set_private(otmp, parm) || !js_track_borrowed_object(cx, otmp, *parm))
       return false;
     parm->jsclass = &parameter_class;
     val = JS::ObjectOrNullValue(otmp);

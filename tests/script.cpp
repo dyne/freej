@@ -1765,6 +1765,112 @@ void show_reload() {
                 "%d exact frames, runtime count 3/4/3 per cycle\n", cycles, cycles, cycles, 2 * cycles);
 }
 
+void object_binding_reload() {
+    class LifetimeFilter : public ScriptGreenFilter {
+    public:
+        int destroyed = 0;
+    protected:
+        void init_parameters(Linklist<Parameter> &parameters) override {
+            auto *parameter = new Parameter(Parameter::NUMBER);
+            parameter->set_name("strength");
+            parameters.append(parameter);
+        }
+        void destruct(FilterInstance *) override { ++destroyed; }
+    } effect_type;
+    class DeclinedFilter : public ScriptGreenFilter {
+    public:
+        DeclinedFilter() { set_name("Declined filter"); }
+        FilterInstance *new_instance() override { return nullptr; }
+    } declined;
+
+    FixtureDirectory directory;
+    Context context;
+    auto *screen = attach_screen(context);
+    auto *parser = context.js;
+    context.filters.append(&effect_type);
+    context.filters.append(&declined);
+    std::ofstream("filter-owner.js") << R"JS(
+        const attached = new Filter("Script green");
+        const unattached = new Filter("Script green");
+        new Screen().layers[0].add_filter(attached);
+    )JS";
+    std::ofstream("broken-bindings.js") << R"JS(
+        const layer = new GeometryLayer(8, 6);
+        if (!add_layer(layer)) throw Error("attach reload layer");
+        layer.add_filter(new Filter("Script green"));
+        const unattached = new Filter("Script green");
+        const detached = new Filter("Script green");
+        layer.add_filter(detached);
+        layer.rem_filter(detached);
+        layer.place({x: 0, y: 0, width: 3, height: 3, get opacity() {
+            set_fps(41);
+            throw Error("deliberate reload exception");
+        }});
+    )JS";
+
+    require(context.parse_js_cmd(R"JS(
+        var screen = new Screen(), saved, alias, ownerAlias, borrowed, parameters;
+        let failure;
+        try { new Filter("Declined filter"); } catch (error) { failure = error.message; }
+        if (failure !== "cannot create Filter instance") throw Error("missing factory failure");
+    )JS"), "initialize the surviving realm and test a declined filter factory");
+    const auto runtime_count = parser->runtime_count();
+    for (int cycle = 0; cycle < 12; ++cycle) {
+        const int before = effect_type.destroyed;
+        auto layer = std::make_unique<GeoLayer>();
+        require(layer->init(8, 6, 32) && screen->add_layer(layer.get()),
+                "attach a native layer borrowed by the surviving realm");
+        layer->jsclass = &geometry_layer_class;
+        const auto owner = parser->open_show("filter-owner.js");
+        require(owner && layer->filters.len() == 1, "attach a filter from the temporary realm");
+        require(parser->unload_show(owner) && layer->filters.len() == 1 && effect_type.destroyed == before + 1,
+                "release the unattached filter and retain the layer-owned filter");
+        require(context.parse_js_cmd(R"JS(
+            borrowed = screen.layers[0];
+            ownerAlias = borrowed.filters[0];
+            saved = new Filter("Script green");
+            borrowed.add_filter(saved);
+            alias = borrowed.filters[1];
+            parameters = [saved.parameters[0], alias.parameters[0], ownerAlias.parameters[0]];
+            set_fps(25);
+            gc();
+            if (borrowed.w !== 8 || borrowed.h !== 6 ||
+                alias.description !== saved.description || ownerAlias.description !== saved.description ||
+                parameters.some(value => value.name !== "strength" || value.type !== "Number"))
+                throw Error("live binding or parameter did not survive collection");
+        )JS"), "retain live native layer, filter and parameter wrappers across collection");
+        require(parser->open_show("broken-bindings.js") == 0 &&
+                parser->runtime_count() == runtime_count && screen->layers.len() == 1 &&
+                context.fps.fps == 41 && effect_type.destroyed == before + 4,
+                "failed placement getter rolls back attached, detached and unattached filters");
+
+        layer.reset();
+        require(screen->layers.len() == 0 && effect_type.destroyed == before + 6,
+                "native layer retirement releases filters from both realms");
+        require(context.parse_js_cmd(R"JS(
+            function rejected(action, expected) {
+                let message;
+                try { action(); } catch (error) { message = error.message; }
+                if (message !== expected) throw Error("retired wrapper remained usable: " + message);
+            }
+            gc();
+            rejected(() => borrowed.start(), "Method requires an instance of Layer");
+            rejected(() => borrowed.w, "Property requires an instance of Layer");
+            for (const handle of [saved, alias, ownerAlias])
+                rejected(() => handle.set_parameter(0, 0.5), "Method requires an instance of Filter");
+            for (const handle of parameters)
+                rejected(() => handle.name, "Property requires an instance of Parameter");
+        )JS"), "reject retired native layer, filter and parameter wrappers after collection");
+    }
+
+    context.reset();
+    require(parser->runtime_count() == 1 && parser->runtimes.len() == 0 && effect_type.destroyed == 72,
+            "release the surviving realm without retaining detached or unattached filters");
+    declined.rem();
+    effect_type.rem();
+    std::puts("PASS object binding reload: 12 failed loads rolled back, 84 retired wrappers rejected after GC, 72 filters destroyed");
+}
+
 void show_recovery_order(bool create_a_first, bool destroy_a_first) {
     std::unique_ptr<Context> a, b;
     (create_a_first ? a : b) = std::make_unique<Context>();
@@ -2636,6 +2742,10 @@ int main(int argc, char **argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "show-reload") {
             show_reload();
+            return EXIT_SUCCESS;
+        }
+        if (argc == 2 && std::string(argv[1]) == "object-binding-reload") {
+            object_binding_reload();
             return EXIT_SUCCESS;
         }
         if (argc == 2 && std::string(argv[1]) == "show-recovery") {

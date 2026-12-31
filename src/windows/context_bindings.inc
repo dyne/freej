@@ -1,36 +1,74 @@
 #include "show_host.h"
-#include "../engine/frame_diagnostics.h"
-#include <callbacks_js.h>
 #include <js/PropertyAndElement.h>
 #include <js/PropertySpec.h>
 #include <iostream>
-namespace freej_windows {
-namespace {
-bool run_binding(JSContext *cx,unsigned argc,JS::Value *vp) {
-  auto args=JS::CallArgsFromVp(argc,vp);
-  return script_call(cx,[&] {
-    double seconds;
-    if (!can_run(cx) || !freej_show::duration(cx,argc,args,seconds)) return false;
+
+namespace freej_show::global_host {
+using freej_windows::script_call;
+using freej_windows::show_owner;
+using freej_windows::layer_object;
+
+Compatibility compatibility() { return Compatibility::duration; }
+
+bool can_run(JSContext *cx) { return freej_windows::can_run(cx); }
+
+bool run(JSContext *cx, double seconds) {
+  return script_call(cx, [&] {
     {
       freej_engine::observation::Phase native(freej_engine::observation::Stage::native_callback);
       show_owner(cx).run(seconds);
     }
-    args.rval().setUndefined(); freej_engine::observation::returned();
-    show_owner(cx).released(); return true;
+    freej_engine::observation::returned();
+    show_owner(cx).released();
+    return true;
   });
 }
-bool add_binding(JSContext *cx,unsigned argc,JS::Value *vp) {
-  auto args=JS::CallArgsFromVp(argc,vp);
-  return script_call(cx,[&] {
-    if (!argc) { JS_ReportErrorASCII(cx,"add_layer requires a Layer"); return false; }
-    auto *layer=layer_object(cx,args[0]); if (!layer) return false;
-    show_owner(cx).attach(layer); args.rval().setBoolean(true); return true;
+
+bool attach_layer(JSContext *cx, JS::HandleValue value, bool &attached) {
+  return script_call(cx, [&] {
+    auto *layer = layer_object(cx, value);
+    if (!layer)
+      return false;
+    show_owner(cx).attach(layer);
+    attached = true;
+    return true;
   });
 }
-bool quit_binding(JSContext *cx,unsigned argc,JS::Value *vp) {
-  auto args=JS::CallArgsFromVp(argc,vp);
-  show_owner(cx).quit(); args.rval().setUndefined(); return true;
+
+bool quit(JSContext *cx) {
+  show_owner(cx).quit();
+  return true;
 }
+
+bool dimension(JSContext *cx, bool height, int &value) {
+  return script_call(cx, [&] {
+    value = show_owner(cx).canvas_dimension(height);
+    return true;
+  });
+}
+
+bool set_rate(JSContext *cx, double fps) {
+  return script_call(cx, [&] {
+    show_owner(cx).set_fps(fps);
+    return true;
+  });
+}
+
+bool set_clear(JSContext *cx, bool clear) {
+  return script_call(cx, [&] {
+    show_owner(cx).set_clear(clear);
+    return true;
+  });
+}
+
+void echo(JSContext *cx, const std::string &text) {
+  auto &stream = show_owner(cx).clock().end >= 0 ? std::cerr : std::cout;
+  stream << text << '\n';
+}
+}
+
+namespace freej_windows {
+namespace {
 const JSClass screen_class = {"Screen"};
 bool screen_binding(JSContext *cx, unsigned argc, JS::Value *vp) {
   auto args = JS::CallArgsFromVp(argc, vp);
@@ -39,59 +77,24 @@ bool screen_binding(JSContext *cx, unsigned argc, JS::Value *vp) {
   args.rval().setObject(*screen);
   return true;
 }
-template<bool Height>
-bool canvas_binding(JSContext *cx, unsigned argc, JS::Value *vp) {
-  auto args = JS::CallArgsFromVp(argc, vp);
-  return script_call(cx, [&] {
-    args.rval().setInt32(show_owner(cx).canvas_dimension(Height));
-    return true;
-  });
-}
-bool unavailable(JSContext *cx,unsigned,JS::Value *) {
-  JS_ReportErrorASCII(cx,"this API is unavailable in the Windows host"); return false;
-}
-bool fps_binding(JSContext *cx, unsigned argc, JS::Value *vp) {
-  auto args = JS::CallArgsFromVp(argc, vp);
-  return script_call(cx, [&] {
-    double fps;
-    if (argc != 1) JS_ERROR("set_fps requires one frame rate");
-    if (!js_get_double(cx, args[0], fps)) return false;
-    show_owner(cx).set_fps(fps);
-    args.rval().setUndefined();
-    return true;
-  });
-}
-template<bool Clear>
-bool clear_binding(JSContext *cx, unsigned argc, JS::Value *vp) {
-  auto args = JS::CallArgsFromVp(argc, vp);
-  return script_call(cx, [&] {
-    show_owner(cx).set_clear(Clear);
-    args.rval().setUndefined();
-    return true;
-  });
-}
-bool echo_binding(JSContext *cx, unsigned argc, JS::Value *vp) {
-  auto args = JS::CallArgsFromVp(argc, vp);
-  if (argc) {
-    JS::RootedString string(cx, JS::ToString(cx, args[0]));
-    std::string text;
-    if (!string || !js_get_string(cx, JS::StringValue(string), text)) return false;
-    auto &stream = show_owner(cx).clock().end >= 0 ? std::cerr : std::cout;
-    stream << text << '\n';
-  }
-  args.rval().setUndefined();
-  return true;
+bool unavailable(JSContext *cx, unsigned, JS::Value *) {
+  JS_ReportErrorASCII(cx, "this API is unavailable in the Windows host");
+  return false;
 }
 }
-bool register_context(JSContext *cx,JS::HandleObject global) {
-  static const JSFunctionSpec functions[]={JS_FN("run",run_binding,1,0),JS_FN("cafudda",run_binding,1,0),
-    JS_FN("add_layer",add_binding,1,0),JS_FN("quit",quit_binding,0,0),
-    JS_FN("get_width",canvas_binding<false>,0,0), JS_FN("get_height",canvas_binding<true>,0,0),JS_FN("CamLayer",unavailable,0,0),
-    JS_FN("set_fps",fps_binding,1,0), JS_FN("set_clear_all",clear_binding<true>,0,0),
-    JS_FN("unset_clear_all",clear_binding<false>,0,0), JS_FN("echo",echo_binding,1,0),
-    JS_FN("BlenderLayer",unavailable,0,0),JS_FN("AudioJack",unavailable,0,0),JS_FN("VideoEncoder",unavailable,0,0),JS_FS_END};
-  static const JSFunctionSpec screen_methods[] = {JS_FN("add_layer", add_binding, 1, 0), JS_FS_END};
-  return JS_DefineFunctions(cx,global,functions) &&
+
+bool register_context(JSContext *cx, JS::HandleObject global) {
+  static const JSFunctionSpec functions[] = {
+    JS_FN("CamLayer", unavailable, 0, 0),
+    JS_FN("BlenderLayer", unavailable, 0, 0),
+    JS_FN("AudioJack", unavailable, 0, 0),
+    JS_FN("VideoEncoder", unavailable, 0, 0),
+    JS_FS_END
+  };
+  static const JSFunctionSpec screen_methods[] = {
+    JS_FN("add_layer", freej_show::add_layer_binding, 1, 0), JS_FS_END
+  };
+  return JS_DefineFunctions(cx, global, functions) &&
     JS_InitClass(cx, global, &screen_class, nullptr, "Screen", screen_binding, 0,
                  nullptr, screen_methods, nullptr, nullptr);
 }

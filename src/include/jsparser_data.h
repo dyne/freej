@@ -239,24 +239,15 @@ extern JSFunctionSpec js_xgrab_methods[];
 ////////////////////////////////
 // Global Environment methods
 
-JS(cafudda);
-JS(quit);
 JS(add_screen);
 JS(rem_screen);
-JS(ctx_add_layer);
 JS(selected_screen);
 JS(debug);
 JS(js_set_debug);
 JS(pause);
 JS(fullscreen);
-JS(set_clear_all);
-JS(unset_clear_all);
-JS(set_fps);
 JS(set_resolution);
-JS(get_width);
-JS(get_height);
 JS(freej_scandir);
-JS(freej_echo);
 JS(freej_echo_func);
 JS(resolve_title_style);
 JS(register_controller);
@@ -308,7 +299,6 @@ JSP(parameter_get_type);
 ////////////////////////////////
 // Filter methods
 //JS(filter_apply);
-JS(filter_set_parameter);
 JS(filter_activate);
 JS(picture_catalog);
 JS(picture_create);
@@ -333,17 +323,10 @@ JS(js_joy_rumble);
 ////////////////////////////////
 // parent Layer methods
 
-JS(layer_activate);
-JS(layer_deactivate);
-JS(layer_start);
-JS(layer_stop);
 JS(layer_get_blit);
-JS(layer_set_blit);
 JS(layer_get_blit_value);
 JS(layer_set_blit_value);
 JS(layer_fade_blit_value);
-JS(layer_set_position);
-JS(layer_add_filter);
 JS(layer_rem_filter);
 JS(layer_rotate);
 JS(layer_zoom);
@@ -353,9 +336,7 @@ JSP(layer_get_x);
 JSP(layer_set_x);
 JSP(layer_get_y);
 JSP(layer_set_y);
-JSP(layer_get_width);
 JSP(layer_set_width);
-JSP(layer_get_height);
 JSP(layer_set_height);
 JSP(layer_get_filename);
 JSP(layer_set_name);
@@ -372,7 +353,6 @@ JSP(layer_list_parameters);
 JS(image_layer_open);
 JS(image_layer_layout);
 JS(measure_layout);
-JS(layer_place);
 
 ////////////////////////////////
 // Geometry Layer methods

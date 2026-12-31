@@ -104,6 +104,9 @@ private:
     bool init_class();
     void release_bindings_after(std::uint64_t generation);
     bool bind_layer(const std::shared_ptr<Layer> &layer, JSObject *wrapper);
+    friend bool js_track_borrowed_object(JSContext *, JS::HandleObject, const Entry &);
+    friend bool js_borrowed_object_alive(JSContext *, JS::HandleObject, void *);
+    bool borrowed_object_alive(JS::HandleObject, void *);
     bool bind_encoder(VideoEncoder *encoder, JSObject *wrapper);
     void forget_encoder(VideoEncoder *encoder);
     
@@ -124,7 +127,9 @@ private:
     std::vector<Binding<OscController>> osc_receivers_;
     std::vector<Binding<ControllerListener>> controller_listeners_;
     std::map<Layer *, LayerBinding> layers_;
-    std::vector<std::unique_ptr<JS::PersistentRootedObject>> filter_roots_;
+    // The first root is the weak map of borrowed wrappers. Remaining roots
+    // preserve the existing realm ownership of Filter constructor wrappers.
+    std::vector<std::unique_ptr<JS::PersistentRootedObject>> object_binding_roots_;
     std::map<VideoEncoder *, JS::PersistentRootedObject> encoders_;
     std::vector<std::shared_ptr<AudioCollector>> audio_collectors_;
 #ifdef WITH_AUDIO

@@ -1,5 +1,6 @@
 #include <config.h>
 #include "engine/frame_diagnostics.h"
+#include "show_global_bindings.h"
 #ifdef HAVE_WINDOWS
 #include "windows/context_bindings.inc"
 #else
@@ -29,7 +30,6 @@
 #include <js/JSON.h>
 #include <dirent.h>
 #include <cmath>
-#include "show_contract.h"
 #include "engine/surface_lock.h"
 #include "sdl_pixels.h"
 #include <filesystem>
@@ -50,26 +50,16 @@ JS(set_show_soundtrack);
 
 JSFunctionSpec global_functions[] = {
     /*    name          native			nargs    */
-    JS_FN("cafudda", js_method<cafudda>, 1, 0),
-    JS_FN("run", js_method<cafudda>, 1, 0),
     JS_FN("set_show_soundtrack", js_method<set_show_soundtrack>, 1, 0),
-    JS_FN("quit", js_method<quit>, 0, 0),
     JS_FN("add_screen", js_method<add_screen>, 1, 0),
     JS_FN("rem_screen", js_method<rem_screen>, 1, 0),
-    JS_FN("add_layer", js_method<ctx_add_layer>, 1, 0),
     //    JS_FN("selected_layer", js_method<selected_screen>, 0, 0),
     JS_FN("debug", js_method<debug>, 1, 0),
     JS_FN("set_debug", js_method<js_set_debug>, 0, 0),
     JS_FN("pause", js_method<pause>, 0, 0),
     JS_FN("fullscreen", js_method<fullscreen>, 0, 0),
-    JS_FN("set_clear_all", js_method<set_clear_all>, 0, 0),
-    JS_FN("unset_clear_all", js_method<unset_clear_all>, 0, 0),
-    JS_FN("set_fps", js_method<set_fps>, 1, 0),
-    JS_FN("get_width", js_method<get_width>, 0, 0),
-    JS_FN("get_height", js_method<get_height>, 0, 0),
     JS_FN("set_resolution", js_method<set_resolution>, 2, 0),
     JS_FN("scandir", js_method<freej_scandir>, 1, 0),
-    JS_FN("echo", js_method<freej_echo>, 1, 0),
     JS_FN("echo_func", js_method<freej_echo_func>, 1, 0),
     //    JS_FN("stream_start", js_method<stream_start>, 0, 0),
     //    JS_FN("stream_stop", js_method<stream_stop>, 0, 0),
@@ -95,15 +85,18 @@ JSFunctionSpec global_functions[] = {
     JS_FS_END
 };
 
-JS(cafudda) {
+namespace freej_show::global_host {
+
+Compatibility compatibility() { return Compatibility::frame_step; }
+
+bool can_run(JSContext *cx) { return js_get_owner(cx) != nullptr; }
+
+bool run(JSContext *cx, double seconds) {
   Context *owner = js_get_owner(cx);
-  if (!owner)
+  if (owner->show_callback_only || owner->show_in_callback) {
+    JS_ReportErrorUTF8(cx, "in function 'cafudda': 'let FreeJ advance the on_show_frame callback'");
     return false;
-  double seconds = 0;
-  if (!freej_show::duration(cx,argc,argv,seconds))
-    return false;
-  if (owner->show_callback_only || owner->show_in_callback)
-    JS_ERROR("let FreeJ advance the on_show_frame callback");
+  }
   if (owner->show_frame_output && owner->show_frame>=owner->show_end_frame) {
     owner->show_finished_run=true;
     return false;
@@ -131,11 +124,80 @@ JS(cafudda) {
       std::ofstream output(std::filesystem::u8path(path),std::ios::binary|std::ios::app);
       output.write(reinterpret_cast<const char *>(rgba.data()),rgba.size());captured=bool(output);
     });
-    if (!captured) JS_ERROR("cannot capture production show viewport");
+    if (!captured) {
+      JS_ReportErrorUTF8(cx, "in function 'cafudda': 'cannot capture production show viewport'");
+      return false;
+    }
   }
 #endif
   freej_engine::observation::returned();
   return true;
+}
+
+bool quit(JSContext *cx) {
+  Context *owner = js_get_owner(cx);
+  if (!owner)
+    return false;
+  owner->quit = true;
+  return true;
+}
+
+bool attach_layer(JSContext *cx, JS::HandleValue value, bool &attached) {
+  auto *layer = static_cast<Layer *>(js_get_native(cx, value, &layer_class));
+  if (!layer) {
+    JS_ReportErrorUTF8(cx, "in function 'ctx_add_layer': 'argument is not a Layer'");
+    return false;
+  }
+  Context *owner = js_get_owner(cx);
+  if (!owner)
+    return false;
+  attached = owner->add_layer(layer);
+  return true;
+}
+
+bool set_clear(JSContext *cx, bool clear) {
+  Context *owner = js_get_owner(cx);
+  if (!owner)
+    return false;
+  owner->clear_all = clear;
+  return true;
+}
+
+bool set_rate(JSContext *cx, double rate) {
+  Context *owner = js_get_owner(cx);
+  if (!owner)
+    return false;
+  const auto fps = static_cast<int32_t>(rate);
+  if (!owner->show_frame_output) {
+    if (owner->show_soundtrack && owner->show_frame && owner->show_fps_num != fps) {
+      JS_ReportErrorUTF8(cx, "in function 'set_fps': 'the soundtrack clock requires a fixed frame rate'");
+      return false;
+    }
+    owner->show_fps_num = fps;
+    owner->fps.set(fps);
+  }
+  return true;
+}
+
+bool dimension(JSContext *cx, bool height, int &value) {
+  Context *owner = js_get_owner(cx);
+  if (!owner)
+    return false;
+  auto *screen = owner->screens.begin();
+  if (!screen) {
+    JS_ReportErrorUTF8(cx, "in function '%s': 'no screen registered'", height ? "get_height" : "get_width");
+    return false;
+  }
+  value = height ? screen->geo.h : screen->geo.w;
+  return true;
+}
+
+void echo(JSContext *cx, const std::string &text) {
+  auto *owner = js_get_owner(cx);
+  auto *stream = owner && owner->show_frame_output ? stderr : stdout;
+  fprintf(stream, "%s\n", text.c_str());
+}
+
 }
 
 JS(set_show_soundtrack) {
@@ -178,15 +240,6 @@ JS(pause) {
   return true;
 }
 
-JS(quit) {
-  Context *owner = js_get_owner(cx);
-  if (!owner)
-    return false;
-  owner->quit = true;
-  return true;
-}
-
-
 JS(rem_screen) {
   JS_CHECK_ARGC(1);
   auto *screen = static_cast<ViewPort *>(js_get_native(cx, argv[0], &screen_class));
@@ -210,18 +263,6 @@ JS(add_screen) {
     return true;
   }
   rval.set(JS::BooleanValue(owner->add_screen(screen)));
-  return true;
-}
-
-JS(ctx_add_layer) {
-  JS_CHECK_ARGC(1);
-  auto *layer = static_cast<Layer *>(js_get_native(cx, argv[0], &layer_class));
-  if (!layer)
-    JS_ERROR("argument is not a Layer");
-  Context *owner = js_get_owner(cx);
-  if (!owner)
-    return false;
-  rval.set(JS::BooleanValue(owner->add_layer(layer)));
   return true;
 }
 
@@ -296,44 +337,6 @@ JS(fullscreen) {
   return true;
 }
 
-JS(set_clear_all) {
-  Context *owner = js_get_owner(cx);
-  if (!owner)
-    return false;
-  owner->clear_all = true;
-  return true;
-}
-
-JS(unset_clear_all) {
-  Context *owner = js_get_owner(cx);
-  if (!owner)
-    return false;
-  owner->clear_all = false;
-  return true;
-}
-
-JS(set_fps) {
-  if (argc < 1) {
-    JS_ReportErrorUTF8(cx, "set_fps requires a rate");
-    return false;
-  }
-  Context *owner = js_get_owner(cx);
-  int32_t fps;
-  if (!owner || !js_get_int(cx, argv[0], fps))
-    return false;
-  if (fps <= 0) {
-    JS_ReportErrorUTF8(cx, "set_fps requires a positive rate");
-    return false;
-  }
-  if (!owner->show_frame_output) {
-    if (owner->show_soundtrack && owner->show_frame && owner->show_fps_num!=fps)
-      JS_ERROR("the soundtrack clock requires a fixed frame rate");
-    owner->show_fps_num=fps;
-    owner->fps.set(fps);
-  }
-  return true;
-}
-
 JS(js_set_debug) {
   const int previous = get_debug();
   if (argc == 1) {
@@ -342,28 +345,6 @@ JS(js_set_debug) {
   }
   rval.setNumber(previous);
     return true;
-}
-
-JS(get_width) {
-  Context *owner = js_get_owner(cx);
-  if (!owner)
-    return false;
-  auto *screen = owner->screens.begin();
-  if (!screen)
-    JS_ERROR("no screen registered");
-  rval.set(JS::Int32Value(screen->geo.w));
-  return true;
-}
-
-JS(get_height) {
-  Context *owner = js_get_owner(cx);
-  if (!owner)
-    return false;
-  auto *screen = owner->screens.begin();
-  if (!screen)
-    JS_ERROR("no screen registered");
-  rval.set(JS::Int32Value(screen->geo.h));
-  return true;
 }
 
 JS(set_resolution) {
@@ -444,17 +425,6 @@ JS(freej_scandir) {
   free(filelist);
 
   rval.set(JS::ObjectOrNullValue( arr ));
-  return true;
-}
-
-JS(freej_echo) {
-  JS_CHECK_ARGC(1);
-  std::string message;
-  if (!js_get_string(cx, argv[0], message))
-    return false;
-  auto *owner=js_get_owner(cx);
-  auto *stream=owner && owner->show_frame_output ? stderr : stdout;
-  fprintf(stream, "%s\n", message.c_str());
   return true;
 }
 
