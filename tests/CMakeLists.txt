@@ -1175,6 +1175,30 @@ add_test(NAME edit-show-delivery COMMAND "${Python3_EXECUTABLE}"
     "$<TARGET_FILE:freej>" "$<TARGET_FILE:editor-show-rehearsal-driver>")
 set_tests_properties(edit-show-delivery PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77)
 
+add_executable(h264-selection-driver editor/h264-selection.cpp)
+target_include_directories(h264-selection-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+if(FREEJ_STRICT_STATIC)
+    freej_link_static_profile(h264-selection-driver)
+else()
+    target_link_libraries(h264-selection-driver PRIVATE libfreej)
+endif()
+add_test(NAME edit-h264-selection COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_h264_selection.py"
+    "$<TARGET_FILE:h264-selection-driver>" "$<TARGET_FILE:freej>")
+set_tests_properties(edit-h264-selection PROPERTIES TIMEOUT 40)
+
+add_executable(h264-frame-driver editor/h264-frames.cpp)
+target_include_directories(h264-frame-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+if(FREEJ_STRICT_STATIC)
+    freej_link_static_profile(h264-frame-driver)
+else()
+    target_link_libraries(h264-frame-driver PRIVATE libfreej)
+endif()
+add_test(NAME edit-h264-frames COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_h264_frames.py"
+    "$<TARGET_FILE:h264-frame-driver>" "$<TARGET_FILE:freej>")
+set_tests_properties(edit-h264-frames PROPERTIES TIMEOUT 90)
+
 add_test(NAME edit-live-interrupt COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_live_interrupt.py" "$<TARGET_FILE:freej>")
 set_tests_properties(edit-live-interrupt PROPERTIES TIMEOUT 40)

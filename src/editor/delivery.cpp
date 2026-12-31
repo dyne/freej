@@ -13,11 +13,14 @@ extern "C" {
 
 namespace freej_edit {
 namespace {
+bool h264_delivery_available() {
+  return avcodec_find_decoder(AV_CODEC_ID_H264) &&
+         avcodec_find_encoder(AV_CODEC_ID_PCM_F32LE) && av_guess_format("matroska",nullptr,nullptr);
+}
 bool available(DeliveryPreset preset) {
   const bool webm=webm_delivery(preset);
   if (preset==DeliveryPreset::h264)
-    return freej_media::first_h264_encoder() && avcodec_find_decoder(AV_CODEC_ID_H264) &&
-           avcodec_find_encoder(AV_CODEC_ID_PCM_F32LE) && av_guess_format("matroska",nullptr,nullptr);
+    return freej_media::has_registered_h264_encoder() && h264_delivery_available();
   return avcodec_find_encoder_by_name(webm ? "libvpx-vp9" : "ffv1") &&
       avcodec_find_encoder_by_name(delivery_audio_encoder(preset)) &&
       avcodec_find_decoder(webm ? AV_CODEC_ID_VP9 : AV_CODEC_ID_FFV1) &&
@@ -85,8 +88,8 @@ std::int32_t flac_sample(float sample) {
     throw Error("output_error","/audio","24-bit FLAC requires finite samples between -1 and 1; adjust the mix or use the reference preset");
   return std::min(int(std::round(double(sample)*flac_sample_scale)),flac_sample_scale-1);
 }
-void require_delivery(DeliveryPreset preset) {
-  if (!available(preset))
+void require_delivery(DeliveryPreset preset,bool check_encoder_registration) {
+  if (!(preset==DeliveryPreset::h264 && !check_encoder_registration ? h264_delivery_available() : available(preset)))
     throw Error("unavailable_capability","/preset",std::string(delivery_name(preset))+
         (webm_delivery(preset) ? " requires the WebM muxer, libvpx-vp9 and libopus encoders, and VP9/Opus decoders"
          : preset==DeliveryPreset::h264 ? " requires an H.264 encoder and Matroska support"
@@ -125,10 +128,10 @@ int delivery_channels(const Project &project) {
   return project.audio_stream>=0 ? integer(project.source.streams[project.audio_stream].at("channels")) : 0;
 }
 DeliveryVideo validate_delivery(const Project &project,DeliveryPreset preset) {
-  require_delivery(preset);
+  require_delivery(preset,false);
   DeliveryVideo video;
   video.width=project.width; video.height=project.height;
-  if (preset==DeliveryPreset::h264 && (video.width%2 || video.height%2))
+  if (preset==DeliveryPreset::h264 && !freej_media::valid_h264_dimensions(video.width,video.height))
     throw Error("unavailable_capability","/canvas","H.264 requires even dimensions");
   if (!webm_delivery(preset)) return video;
   if (video.width<2 || video.height<2 || video.width%2 || video.height%2 || video.width>1920 || video.height>1920)

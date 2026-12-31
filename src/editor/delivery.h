@@ -24,7 +24,7 @@ const char *delivery_audio_encoder(DeliveryPreset preset);
 bool webm_delivery(DeliveryPreset preset);
 DeliveryPreset default_show_delivery();
 std::int32_t flac_sample(float sample);
-void require_delivery(DeliveryPreset preset);
+void require_delivery(DeliveryPreset preset,bool check_encoder_registration=true);
 Json delivery_capabilities();
 Json delivery_preset_list();
 int delivery_channels(const Project &project);

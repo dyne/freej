@@ -352,7 +352,7 @@ Json show_command(int argc,char **argv,GpuMode gpu_mode) {
   if (options.list_presets) return delivery_preset_list();
   std::optional<freej_preview::Sheet> sheet;
   if (!options.frames.empty()) sheet.emplace(options.frames,options.width,options.height);
-  else if (!options.frame) require_delivery(options.preset);
+  else if (!options.frame) require_delivery(options.preset,false);
   else if (options.output.extension()!=".png" && options.output.extension()!=".rgba")
     invalid("/output","expected a new .png or .rgba file");
   if (options.frame && freej_show::check_output(std::filesystem::absolute(options.output),
