@@ -107,6 +107,152 @@ the installed native revision and actual draw/readback evidence. Follow
 [GPU benchmarks](gpu-benchmarks.md) for that later procedure, including clearing
 software ICD overrides and selecting a GPU-capable dynamic build.
 
+## Script and timeline baselines
+
+Run the portable contract and timeline checks from a strict static Linux
+build. The Windows drawing driver exercises the Windows show host with Linux
+SDL and the portable filter provider. Win32, the installed DLL inventory and
+audio devices require native Windows evidence.
+
+```bash
+FREEJ_SHOW_PARITY_EVIDENCE=/path/to/new/reference-run \
+  ctest --test-dir /path/to/build --no-tests=error --output-on-failure \
+  -R '^(windows-show|show-output-parity|edit-clock|edit-show-delivery|edit-play-audio-transport|freej-script-show-reload|freej-script-scheduling)$' \
+  --output-junit /path/to/focused.xml
+```
+
+Use an absent evidence path with an existing parent. The runner retains
+the fixture sources, original Matroska exports, probe JSON, decoded samples,
+command output and hashes. Use a new directory for later builds. Compare
+`timeline/{live,overlap}-1-rgba.stdout` and
+`timeline/overlap-1-pcm.stdout` against the retained baseline byte for byte,
+and compare the video timestamp lists and audio frame clocks in the probe
+JSON separately. Keep the two original runs as inputs for later comparisons.
+
+The two hosts agree on one picture for `run(0)`, rejection of a string
+duration, rejection of a zero rate, and attachment of the bundled
+`brightness` filter. Linux accepts `set_fps(241)` and ignores extra
+arguments. The portable Windows host requires one argument and a rate in
+the range 1–240. Duplicate layer attachment returns false on Linux and
+throws in the portable Windows host. An unknown filter logs a lookup error
+on Linux before attachment rejects the result. The portable Windows host
+throws during lookup. A live show that reaches `quit()` exits with status 1
+on Linux and 0 in the portable Windows driver. Script reload is a Linux
+entry point, exercised separately by `freej-script-show-reload`.
+
+The CPU export cases use the unchanged `doc/windows-sdk/live.yaml` and
+`show.js`, then two locally generated scripts and a generated mono PCM
+signal. The first export has 100 pictures at 25 fps. The second has eight
+pictures, with the upper script active on frames 2–5 and a local clock
+starting at zero. Its transparent half is flattened against black and
+covers the lower clip during the overlap. Both cases render twice and
+check the decoded RGBA against the fixture geometry. The overlap also
+checks all 15,360 float PCM samples against the generated WAV, including
+audio frame clock continuity. The comparison rejects one changed pixel and
+one shifted video timestamp in separate decoded-sample controls.
+`edit-clock` checks the same-picture backward seek at the composition
+boundary. `edit-play-audio-transport` exercises backward seek and
+transactional reload through the Linux player.
+
+The SDK example has GPL-3.0-or-later headers. The generated scripts, timeline
+and test signal come from the GPL-3.0-or-later harness under
+`tests/windows/show-outputs.py`, which generates its media locally. See
+`COPYING` for the license text.
+
+## CPU frame-boundary costs
+
+Use the strict static Release build from this checkout. The CPU runner checks
+the reported renderer, executable digest, CMake source path and bundled
+frei0r inventory. It records the current Git revision and dirty digest,
+including untracked files. The build directory and its source checkout
+establish declared provenance. Embedded commit attestation stays unknown.
+
+```bash
+python3 -B tests/gpu/rollout.py cpu-reference \
+  --freej /path/to/strict-build/src/freej --profile matrix --output /path/to/cpu-reference
+ctest --test-dir /path/to/strict-build --no-tests=error --output-on-failure \
+  -R '^(gpu-rollout-ci-controls|gpu-renderer-matrix-controls|gpu-reference-cost-counters)$' \
+  --output-junit /path/to/counter-checks.xml
+```
+
+The matrix runs all five scenes at 1920 × 1080 and 3840 × 2160 at 60 fps.
+Each cell exports 12 frames, with two opening frames excluded from writer
+percentiles and budget counts. The CI profile renders two six-frame passes
+per scene at 80 × 60, excluding one opening frame per pass from those
+statistics. The renderer writes every frame in every pass.
+
+| Scene | Generated input |
+|---|---|
+| Single | One stationary, full-canvas geometry layer |
+| Moving | Full-canvas base and two vector layers with moving rectangles |
+| Mixed | Full-canvas base and a moving vector tile with bundled brightness and Sobel filters |
+| Scripted | An indexed callback with seed 0 draws a new stroked path on a vector layer |
+| Movie | A generated RGB FFV1 test pattern placed as a video clip on the timeline |
+
+The fixture code and generated scripts, timeline and movie are licensed
+GPL-3.0-or-later. All input is generated locally. See `COPYING` for the
+license text. Each run keeps the inputs, FFV1 outputs, diagnostic traces,
+probe and RGBA frame hashes, process usage and exact commands under a new
+`cpu-reference-*` directory. The report records both tools' version output
+paths, CPU model and affinity. Archive the entire directory with the build
+and SDK identities. For a paired run, use the same scene, size, cadence,
+preset, warm-up and frame counts. Check the rendered frame hashes and
+timestamps before comparing performance.
+
+Writer p50 and p95 are nearest-rank durations from a writer call to its
+return. The budget count compares each measured writer duration with
+1/60 second. The process wall time and throughput include setup, warm-up,
+final drain, muxing and exit. The trace also records the intervals before
+the first writer call and after the last writer return. Those intervals
+include other work in their respective portions of the run. Process CPU
+time is reported as user and system time, and peak RSS is in bytes.
+
+Stage time sums observed scope durations. Nested or concurrent scopes can
+overlap. The raw traces retain attribution gaps, including the return
+intervals crossed by asynchronous writer work. The runner requires complete
+indexed writer spans and their payload counts. It records observed packing,
+composition, filter, raster, transfer and wait scopes where present.
+Uninstrumented decode, presentation, encoder colour conversion and aggregate
+host copy counts stay unknown. An observed payload byte is the size of that
+operation's input or output. The strict build reports GPU
+operations compiled out. Hardware qualification, bus traffic, device
+memory, release-to-completion latency and paced deadline misses stay unknown.
+
+The CI control rejects a missing writer frame, a missing writer byte count,
+the wrong renderer, a stale source revision and a synthetic hardware claim.
+Independent decoding checks the frame inventory, indexed timestamps and
+RGBA hashes. Both CI passes must match. The movie's exact timeline tick
+selects the last decoded source picture at or before that time. The
+independently probed source timestamps define the expected sample map,
+including holds where Matroska rounds the source timestamp up. Use the
+matched physical trials in
+[GPU benchmarks](gpu-benchmarks.md) to measure presentation on real devices.
+
+## Implementation ownership at the reference revision
+
+| Responsibility | Shared code | Host-specific code and policy |
+|---|---|---|
+| SpiderMonkey globals and arguments | `src/script_values.cpp`, `src/show_contract.cpp` | `src/context_js.cpp`, `src/layer_js.cpp`, `src/filter_js.cpp` and `src/jsparser.cpp` select Linux implementations or the Windows registration lists in `src/windows/{context_bindings,layer_bindings,filter_bindings,script_parser}.inc`. The two lists carry host differences in rate validation, attachment, error handling and shutdown. |
+| Script clocks and lifetime | `src/engine/playback.cpp` and `src/engine/frame_step.cpp` own reusable scheduling primitives | Linux context and script lifetime live in `src/context.cpp` and `src/jsparser.cpp`. The Windows host owns the event-thread handoff, BASE audio clock and live shutdown in `src/windows/playback.cpp`. |
+| Timeline script composition | `src/editor/sequence.cpp` and `src/engine/composition_tick.cpp` own sequence placement and completion | `src/editor/show.cpp` and `src/windows/timeline.cpp` supply separate `TimelineShow::frame` implementations and canvas packing. |
+| Presentation, pixel packing and copies | `src/show_export.cpp` owns the standalone writer and monitor surface transfer | `src/editor/render.cpp` packs composed words into FFmpeg frames. `src/windows/playback.cpp` and `src/windows/timeline.cpp` convert SDL surfaces at their host boundaries. `src/windows/presenter.cpp` owns the Windows presentation path. |
+| Delivery configuration and packet submission | `src/editor/delivery.cpp` handles editor presets and admission. `src/media/h264.h` provides H.264 configuration helpers. | Packet submission and drain loops appear in `src/editor/render.cpp`, `src/show_export.cpp` and `src/gpu/record_file.cpp`. The latter owns live VA-API and software recording conversion and queue admission. |
+| Decode and format conversion | `src/media/movie_decoder.cpp` owns decoded video frames and plane output. `src/media/hardware_decode.h` selects supported decode devices. | `src/gpu/record_file.cpp` and `src/editor/render.cpp` configure separate FFmpeg conversion paths. `src/gpu/color_gpu.cpp` owns the GPU colour conversion path. |
+| Optional GPU work and packaging | `src/gpu/device_policy.cpp`, `src/gpu/device_owner.cpp` and `src/gpu/resource_budget.h` own device decisions and limits | `CMakeLists.txt` and `src/CMakeLists.txt` choose build profiles. `src/editor/{play,render}.cpp` gate editor GPU code with `FREEJ_GPU_REVIEW`. The Windows entry point in `src/windows/main.cpp` owns its platform startup and dispatch. |
+
+Update the inventory at each reviewed PR tip. Record the owning file or
+symbol, the duplicate code removed, the remaining host policy and the tests
+that exercised it. Use the current owner until a replacement has passed
+review.
+
+| PR group | Ownership to recheck at review |
+|---|---|
+| L1–L3 | SpiderMonkey registration, script timing, playback and delivery policy |
+| L4–L5 | Timeline GPU composition, export admission and device budget |
+| L6–L7 | H.264 setup, submission, drain and Linux encode selection |
+| L8–L11 | Frame ownership, colour conversion, decode and device sharing |
+| L12–L15 | Mixed compositions, standalone shows and installed Windows ownership |
+
 ## Normal-show frame oracle
 
 Keep the literal generated show, the Linux ID-only control and the Linux

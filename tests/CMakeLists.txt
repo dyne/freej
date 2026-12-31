@@ -280,6 +280,22 @@ set_tests_properties(gpu-rollout-ci-controls PROPERTIES TIMEOUT 10)
 add_test(NAME gpu-renderer-matrix-controls COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/gpu/matrix-controls.py")
 set_tests_properties(gpu-renderer-matrix-controls PROPERTIES TIMEOUT 10)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FREEJ_STRICT_STATIC AND FREEJ_WITH_CAIRO AND FREEJ_FREI0R_BUNDLED
+        AND CMAKE_BUILD_TYPE STREQUAL "Release" AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
+    find_program(reference_git git NO_CACHE)
+    if(reference_git)
+        execute_process(COMMAND "${reference_git}" -C "${PROJECT_SOURCE_DIR}" rev-parse --show-toplevel
+            RESULT_VARIABLE reference_git_status OUTPUT_VARIABLE reference_git_root
+            OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        file(REAL_PATH "${PROJECT_SOURCE_DIR}" reference_source_root)
+        if(reference_git_status STREQUAL "0" AND reference_git_root STREQUAL reference_source_root)
+            add_test(NAME gpu-reference-cost-counters COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/gpu/rollout.py" cpu-reference --freej "$<TARGET_FILE:freej>"
+                --profile ci --output "${CMAKE_CURRENT_BINARY_DIR}/gpu-reference-cost-counters")
+            set_tests_properties(gpu-reference-cost-counters PROPERTIES TIMEOUT 120)
+        endif()
+    endif()
+endif()
 add_executable(gpu-editor-auto-driver gpu/editor_auto.cpp)
 target_include_directories(gpu-editor-auto-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
 if(FREEJ_STRICT_STATIC)
