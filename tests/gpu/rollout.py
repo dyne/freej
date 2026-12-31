@@ -232,4 +232,7 @@ def main():
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['cpu-reference']:
+        from reference_cost import main as cpu_reference
+        sys.exit(cpu_reference(sys.argv[2:]))
     main()
