@@ -160,6 +160,12 @@ add_test(NAME gpu-edit-offscreen COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURREN
     "$<TARGET_FILE:edit-offscreen-cpu-driver>" "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-edit-offscreen"
     "${FREEJ_FREI0R_BUNDLE}/modules" ${editor_gpu_args})
 set_tests_properties(gpu-edit-offscreen PROPERTIES TIMEOUT 240)
+if(FREEJ_GPU_VULKAN_RESOLVED AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME gpu-editor-export COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/gpu/editor_export.py"
+        "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-editor-export"
+        "${FFMPEG_libavcodec_VERSION}")
+    set_tests_properties(gpu-editor-export PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+endif()
 add_executable(gpu-layout-driver gpu/layout.cpp)
 target_include_directories(gpu-layout-driver PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/include")
 if(FREEJ_STRICT_STATIC)
@@ -497,6 +503,7 @@ if(FREEJ_GPU_VULKAN_RESOLVED)
         add_test(NAME gpu-output-isolation COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/present.py"
             "$<TARGET_FILE:gpu-output-isolation-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-output-isolation" "$<TARGET_FILE:gpu-present-window-manager>")
         set_tests_properties(gpu-output-isolation PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
             ENVIRONMENT "SDL_AUDIODRIVER=dummy;FREEJ_GPU_TEST_SCREEN=2200x1400x24")
         add_executable(gpu-observe-driver gpu/observe.cpp ${gpu_observe_sources})
         target_include_directories(gpu-observe-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -523,7 +530,8 @@ if(FREEJ_GPU_VULKAN_RESOLVED)
         endif()
         add_test(NAME gpu-fallback COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/fallback.py"
             "$<TARGET_FILE:gpu-fallback-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-fallback" "$<TARGET_FILE:gpu-present-window-manager>" "$<TARGET_FILE:freej>" ${gpu_fallback_provider})
-        set_tests_properties(gpu-fallback PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77 ENVIRONMENT "SDL_AUDIODRIVER=dummy")
+        set_tests_properties(gpu-fallback PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" ENVIRONMENT "SDL_AUDIODRIVER=dummy")
         endif()
     endif()
     add_executable(gpu-placement-driver gpu/placement.cpp
@@ -607,7 +615,8 @@ else()
     set(gpu_cli_compiled none)
 endif()
 add_test(NAME gpu-policy-cli COMMAND "${Python3_EXECUTABLE}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/gpu/policy-cli.py" "$<TARGET_FILE:freej>" "${gpu_cli_compiled}")
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpu/policy-cli.py" "$<TARGET_FILE:freej>" "${gpu_cli_compiled}"
+    "$<TARGET_FILE:gpu-editor-auto-driver>")
 add_test(NAME gpu-policy-startup COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/gpu/policy-startup.py" "$<TARGET_FILE:freej>")
 set_tests_properties(gpu-policy gpu-policy-cli gpu-policy-startup PROPERTIES TIMEOUT 30)
@@ -745,7 +754,8 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME blender-installed-show COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/blender/installed-show.py"
-        --build "${PROJECT_BINARY_DIR}" --expect "${blender_installed_expect}" --allow-unavailable-isolation)
+        --build "${PROJECT_BINARY_DIR}" --expect "${blender_installed_expect}"
+        --libdir "${CMAKE_INSTALL_LIBDIR}" --allow-unavailable-isolation)
     set_tests_properties(blender-installed-show PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
 endif()
 add_test(NAME blender-vendor-manifest COMMAND "${Python3_EXECUTABLE}"
@@ -1061,10 +1071,17 @@ else()
     set(font_snapshot_test "$<TARGET_FILE:editor-font-replacement>" preload)
 endif()
 set(editor_text_profile legacy)
+set(editor_resolve_profile legacy)
 set(editor_delivery_profile "${FREEJ_NATIVE_PROFILE}")
 if(FREEJ_STRICT_STATIC AND FREEJ_MOZJS_STAGE)
     set(editor_text_profile musl)
+    set(editor_resolve_profile musl)
     set(editor_delivery_profile musl)
+elseif(FREEJ_USE_SYSTEM_FFMPEG)
+    set(editor_resolve_profile system)
+endif()
+if(NOT FREEJ_STRICT_STATIC AND FREETYPE_VERSION_STRING VERSION_EQUAL "2.13.2")
+    set(editor_text_profile freetype-2.13.2)
 endif()
 add_test(NAME edit-text COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_text.py"
     "${PROJECT_BINARY_DIR}" "$<TARGET_FILE:editor-text-oracle>" ${font_snapshot_test} "${editor_text_profile}")
@@ -1115,7 +1132,7 @@ add_test(NAME edit-video-index-reload COMMAND "${Python3_EXECUTABLE}"
 set_tests_properties(edit-video-index-reload PROPERTIES TIMEOUT 120)
 add_test(NAME edit-resolve COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/test_resolve.py" "${PROJECT_BINARY_DIR}"
-    "$<TARGET_FILE:editor-resolve-driver>" "${editor_text_profile}")
+    "$<TARGET_FILE:editor-resolve-driver>" "${editor_resolve_profile}")
 set_tests_properties(edit-resolve PROPERTIES TIMEOUT 120)
 if(FREEJ_STRICT_STATIC)
     add_executable(editor-publication-driver editor/publication-driver.cpp editor/publication-barrier.c)

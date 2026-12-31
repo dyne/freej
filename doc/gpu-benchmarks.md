@@ -327,7 +327,8 @@ and recovery. Physical native performance remains unverified.
 An explicit WebGL 2 or Vulkan request remains available on supported builds.
 The Linux and browser `auto` paths use CPU after capability discovery.
 Browser `renderer: 'cpu'` and native `--gpu off` skip GPU discovery and use
-the same CPU renderers. Reference exports and static builds use CPU.
+the same CPU renderers. Reference exports use CPU by default. Eligible saved
+timelines can opt into Vulkan composition before encoding. Static builds use CPU.
 On Windows, [display selection](windows.md#use-vulkan-or-direct3d) is separate
 from composition. The selector uses local evidence and bounded
 reason codes. It does not collect fingerprints or run a benchmark at startup.

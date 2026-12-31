@@ -20,12 +20,14 @@
  */
 
 #include <config.h>
+#include "editor/gpu_options.h"
 #include "editor/project.h"
 #include "engine/playback.h"
 #include "engine/interrupt_signal.h"
 #include "gpu/device_policy.h"
 #if FREEJ_GPU_CLI_VULKAN
 #include "gpu/device_probe.h"
+#include "gpu/editor_export.h"
 #include "gpu/editor_review.h"
 #include "gpu/live.h"
 #endif
@@ -284,9 +286,19 @@ static bool is_script_path(const char *path) {
 // selecting GPU/recording state. Attached/clustered -j arguments and positional
 // scripts have exactly the same ownership as in cmdline(). Only enabled stats
 // use this preflight; the normal startup parser still owns command behavior.
+static int edit_argument(int argc,char **argv) {
+  for (int i=1;i<argc;++i) {
+    const std::string_view arg=argv[i];
+    if (arg=="edit") return i;
+    if (arg=="--gpu") ++i;
+    else if (!arg.starts_with("--gpu=")) break;
+  }
+  return 0;
+}
+
 static void protect_diagnostic_paths(int argc, char **argv, const std::filesystem::path &destination) {
   using namespace freej_engine::observation;
-  if (argc > 1 && std::string_view(argv[1]) == "edit") {
+  if (edit_argument(argc,argv)) {
     protect_command_paths(argc, argv, destination);
     return;
   }
@@ -714,19 +726,36 @@ static int live_main(int argc,char **argv,const std::string *rehearsal_script=nu
 }
 
 static int main_impl(int argc,char **argv) {
+  const int editor=edit_argument(argc,argv);
+  if (!editor) return live_main(argc,argv);
+  freej_edit::EditorGpuOptions gpu;
 #if FREEJ_GPU_CLI_VULKAN
-  freej_gpu::install_editor_review();
+  gpu.file.factory=freej_gpu::create_editor_export;
+  gpu.review.factory=freej_gpu::create_editor_review;
 #endif
-  if (argc>1 && strcmp(argv[1],"edit")==0)
-    return freej_edit::cli(argc-1,argv+1,[](const std::string &show) {
-      VideoEncoder::set_rehearsal_mode(true);
-      char program[]="freej";
-      char *arguments[]{program,nullptr};
-      // The new route forwards its exact validated path instead of passing
-      // through the legacy -j option's fixed-size filename buffer.
-      return live_main(1,arguments,&show);
-    });
-  return live_main(argc,argv);
+  if (editor>1) {
+    const std::string_view option=argv[1];
+    const bool separate=option=="--gpu";
+    if (editor!=(separate ? 3 : 2)) {
+      fprintf(stderr,"GPU startup: duplicate --gpu\n");
+      return 2;
+    }
+    const char *value=separate ? argv[2] : argv[1]+6;
+    try { freej_gpu::parse_mode(value); }
+    catch (const std::invalid_argument &error) {
+      fprintf(stderr,"GPU startup: %s\n",error.what());
+      return 2;
+    }
+    gpu.file.mode=*freej_edit::parse_editor_gpu(value);
+    gpu.review.mode=gpu.file.mode;
+  }
+  return freej_edit::cli(argc-editor,argv+editor,[](const std::string &show) {
+    VideoEncoder::set_rehearsal_mode(true);
+    char program[]="freej";
+    char *arguments[]{program,nullptr};
+    // Forward the validated path without the legacy -j filename buffer.
+    return live_main(1,arguments,&show);
+  },gpu);
 }
 
 int main(int argc,char **argv) {

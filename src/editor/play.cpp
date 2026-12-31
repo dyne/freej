@@ -8,10 +8,6 @@
 #include "project_yaml.h"
 #include "play_gpu.h"
 #include "../engine/interrupt_watcher.h"
-#ifdef _WIN32
-#include "../windows/presenter.h"
-#include "../gpu/editor_review.h"
-#endif
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <algorithm>
@@ -216,7 +212,8 @@ struct Devices {
   int footer,min_width;
   SDL_FRect switch_button{},note_button{},approve_button{},reload_button{},save_button{},confirm_button{},cancel_button{};
 
-  Devices(const Project &p,const SequenceLayout &layout,bool proposed,AudioOutput &audio_output,std::string gpu_mode,float ui_scale)
+  Devices(const Project &p,const SequenceLayout &layout,bool proposed,AudioOutput &audio_output,
+          const ReviewGpuOptions &options,float ui_scale)
     :output(audio_output),audio(output.stream),named(!layout.id.empty()),switchable(p.layouts.size()>1),proposal(proposed),footer((named ? 72 : 40)+(proposal ? 24 : 0)),
       min_width(switchable ? 460 : named ? 360 : 190) {
     font_scale=ui_scale;
@@ -227,38 +224,19 @@ struct Devices {
                                   std::max(1,int(layout.height*scale))+footer,SDL_WINDOW_RESIZABLE));
     check(bool(window),"open review window");
     if (named) set_note_window_minimum(false);
-#ifdef _WIN32
-    const auto display=freej_windows::selected_display();
-    gpu_mode="off";
-#ifdef FREEJ_GPU_REVIEW
-    if(display=="vulkan") {
-      freej_gpu::install_editor_review();
-      gpu_mode=display;
-    }
-#endif
-#endif
-    if(gpu_mode!="off") {
-      if(!review_gpu_factory && gpu_mode=="vulkan")throw Error("unavailable_capability","/gpu","editor GPU vulkan compiled out");
-      bool eligible=std::strcmp(sequence_preview_reason(p,layout),"none")==0;
-      gpu=select_review_gpu(window.get(),gpu_mode,eligible);
-      if(!eligible) {gpu.reset();PlayDiagnostics::print("review_gpu fallback=editor-ineligible");}
-      else if(!review_gpu_factory)PlayDiagnostics::print("review_gpu fallback=compiled-out");
-      else if(gpu_mode=="auto")PlayDiagnostics::print("review_gpu fallback=qualification-unknown");
+    if(options.mode && options.mode!=GpuMode::off) {
+      const auto *reason=sequence_preview_reason(p,layout);
+      auto choice=choose_editor_gpu(*options.mode,bool(options.factory),std::strcmp(reason,"none") ? "editor-ineligible" : nullptr);
+      gpu=select_review_gpu(window.get(),options,choice);
+      if(choice.reason) PlayDiagnostics::print("review_gpu fallback=%s",choice.reason);
     }
     if(!gpu) {
-#ifdef _WIN32
-      renderer.reset(freej_windows::create_display(window.get(),display));
-      if (!renderer) renderer.reset(SDL_CreateRenderer(window.get(),"software"));
-#else
-      renderer.reset(SDL_CreateRenderer(window.get(),nullptr));
-#endif
+      renderer.reset(options.presentation ? options.presentation(window.get()) : SDL_CreateRenderer(window.get(),nullptr));
       check(bool(renderer),"create renderer");
     }
-#ifdef _WIN32
-    if (!freej_windows::display_driver.empty())
+    if (options.report_display)
       std::cerr << "FreeJ display=" << (gpu ? "vulkan" : SDL_GetRendererName(renderer.get()))
                 << " composition=" << (gpu ? "vulkan" : "cpu") << '\n';
-#endif
   }
   ~Devices() {
     if(PlayProfile::active)PlayDiagnostics::print("review_present full_composite_uploads=%llu",(unsigned long long)composite_uploads);
@@ -1175,7 +1153,7 @@ private:
 
 #ifdef _WIN32
 // An embedding app owns its console, signal handlers and diagnostics.
-void play_project(const std::filesystem::path &path, bool allow_scripts) {
+void play_project(const std::filesystem::path &path,bool allow_scripts,const ReviewGpuOptions &gpu) {
   AudioOutput output;
   const auto verification=MediaVerification::preview;
   auto p=load_project(path,ProjectLoadMode::regular,verification,nullptr,
@@ -1185,24 +1163,25 @@ void play_project(const std::filesystem::path &path, bool allow_scripts) {
   auto selected=p.resolve_layout(std::nullopt);
   check(SDL_InitSubSystem(SDL_INIT_VIDEO),"initialize preview devices");
   struct Quit { ~Quit(){SDL_QuitSubSystem(SDL_INIT_VIDEO);} } quit;
-  Devices devices(p,p.layouts[selected],false,output,"off",1);
+  Devices devices(p,p.layouts[selected],false,output,gpu,1);
   Player(std::move(p),devices,selected,std::nullopt,false,verification).run(0,Clock::now());
 }
 #endif
 
-int play_command(int argc,char **argv,bool screen_preview,Clock::time_point entered) {
+int play_command(int argc,char **argv,bool screen_preview,Clock::time_point entered,ReviewGpuOptions gpu) {
   if (argc<3) throw Error("invalid_request","/project","play requires a saved sequence");
   std::optional<Rational> start,stop;
   std::optional<std::string> layout_id,note_id,proposal;
   std::optional<std::int64_t> frame_override;
   bool timings=false,json=false,allow_scripts=false;
-  std::optional<std::string> gpu_mode;
+  std::optional<GpuMode> gpu_mode;
   std::optional<float> font_scale;
   for (int i=3;i<argc;++i) {
     std::string arg=argv[i];
     if(arg=="--gpu" && !gpu_mode && i+1<argc) {
-      gpu_mode=argv[++i];
-      if(*gpu_mode!="off" && *gpu_mode!="auto" && *gpu_mode!="vulkan")throw Error("invalid_request","/gpu","expected off, auto or vulkan");
+      if (gpu.mode) throw Error("invalid_request","/gpu","repeated GPU selection");
+      gpu_mode=parse_editor_gpu(argv[++i]);
+      if(!gpu_mode)throw Error("invalid_request","/gpu","expected off, auto or vulkan");
     }
     else if(arg=="--font-scale" && !font_scale && i+1<argc) {
       const std::string value=argv[++i];
@@ -1302,7 +1281,8 @@ int play_command(int argc,char **argv,bool screen_preview,Clock::time_point ente
     if (timings) PlayDiagnostics::print("play_device video_driver=%s audio_driver=%s",
         SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "none",
         SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none");
-    Devices devices(p,p.layouts[selected],proposal.has_value(),output,gpu_mode.value_or("off"),font_scale.value_or(1));
+    if (gpu_mode) gpu.mode=*gpu_mode;
+    Devices devices(p,p.layouts[selected],proposal.has_value(),output,gpu,font_scale.value_or(1));
     interrupt.watch_window();
     device_timer.finish();
     opening.finish();

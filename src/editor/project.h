@@ -224,6 +224,7 @@ Json sequence_report(const Project &project);
 Json sequence_explain(const Project &project,std::int64_t index);
 Project movie_project(const std::filesystem::path &path,Rational cadence);
 int cli(int argc,char **argv);
-int cli(int argc,char **argv,int (*rehearse)(const std::string &));
+struct EditorGpuOptions;
+int cli(int argc,char **argv,int (*rehearse)(const std::string &),const EditorGpuOptions &gpu);
 }
 #endif

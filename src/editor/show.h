@@ -56,7 +56,8 @@ private:
 };
 
 Rational show_time_argument(const std::string &text,const char *field);
-Json show_command(int argc,char **argv);
+enum class GpuMode;
+Json show_command(int argc,char **argv,GpuMode gpu_mode);
 
 }
 #endif
