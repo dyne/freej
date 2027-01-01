@@ -100,7 +100,8 @@ bool HistoryCanvas::submit() {
       submitted=pool.submit_history(p.token,p.previous,[&](auto *command,auto *target,auto *scratch,auto *previous,const auto &sources) {
         std::vector<SDL_GPUTexture*> draws(sources.begin(),sources.begin()+p.plans.size());
         auto *initial=p.seed>=0?sources[p.seed]:previous;
-        copies=renderer.composite(command,target,scratch,p.input.width,p.input.height,p.plans,draws,{0,0,0,0},initial);
+        copies=renderer.composite(command,target,scratch,p.input.width,p.input.height,p.plans,draws,
+                                  {0,0,0,p.input.opaque_clear?1.f:0.f},initial);
         if(p.picture) {
           auto *copy=SDL_BeginGPUCopyPass(command);if(!copy)throw std::runtime_error(SDL_GetError());
           const SDL_GPUTextureLocation from{sources[p.picture_index],0,0,0,0,0},to{target,0,0,0,0,0};

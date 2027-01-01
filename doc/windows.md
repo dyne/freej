@@ -112,8 +112,8 @@ you plan to play the show.
 & $freej --gpu=off edit play cut.yaml
 ```
 
-`driver=vulkan draw=verified` means FreeJ uploaded a test pixel, drew it,
-read it back and presented the window. A forced driver must pass that test.
+`driver=vulkan draw=verified` means the display probe uploaded a test pixel,
+drew it, read it back and presented the window.
 If the probe exits with code 2, try `--gpu=auto` or `--gpu=off`. A remote
 session can expose different drivers from the local desktop.
 
@@ -122,6 +122,38 @@ or export. This covers placement, cropping, rotation and fades, including
 JavaScript clips. The script draws each source on the CPU. Titles, effects,
 Lanczos scaling and WebM export use CPU composition. Automatic mode and
 Direct3D accelerate display only. For playback details, add `--timings`.
+
+### Play or capture a standalone show
+
+Use a trusted `show.js` from its media directory. Use new paths for the
+diagnostic files and recordings.
+
+```powershell
+& $freej --frame-stats=show-display.jsonl --gpu=vulkan -j show.js
+& $freej --frame-stats=show-recording.jsonl --gpu=off --record-show show-take.mkv -j show.js
+& $freej --frame-stats=show-export.jsonl --gpu=off edit render --show show.js --size 320 192 --fps 25 --duration 4 -o show-indexed.mkv
+```
+
+In a Vulkan-enabled build, an eligible clear frame plays through one Vulkan
+device. FreeJ uploads the movie and script layers, composites them and shows
+the result without downloading the canvas. Scaling that requires CPU
+resampling, unsupported blends and accumulation use CPU composition. A
+minimised window can defer presentation while the show clock continues.
+Recording and indexed export use CPU composition for the pixels they deliver.
+
+In the JSONL, a `transfer` span tagged with `pixel_observer` charges its
+`counts.bytes` to that reader for the numbered `source_frame`. A CPU result
+or a lease already in memory charges zero GPU download bytes. Tagged `pack`
+spans count CPU copies or conversions. For display, a `present` span with a
+call count records a submitted presentation. These counters describe FreeJ
+operations and logical bytes. Scanout, driver overhead and device time
+require separate measurement.
+
+`freej_frames` delivers packed, top-down RGBA8 from the requested indexed
+picture. The callback may use those bytes until it returns. Copy any bytes
+needed later, and return a nonzero value to stop the request.
+Within FreeJ, readers can retain up to two observed generations. Those CPU
+leases leave the device free to present newer pictures.
 
 ### Encode H.264
 

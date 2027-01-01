@@ -6,6 +6,7 @@
 #include "show_host.h"
 #include "presenter.h"
 #include "../show_request.h"
+#include "../show_observation.h"
 #include <js/Initialization.h>
 #include <atomic>
 #include <cstdio>
@@ -160,12 +161,10 @@ int freej_frames(const char *script, int width, int height, int fps, int frames,
   return guarded([&] {
     auto output = settings(width, height, fps, frames);
     if (!receive) throw std::invalid_argument("expected a frame callback");
-    std::vector<uint8_t> pixels(size_t(width) * height * 4);
+    std::vector<uint8_t> pixels;
     bool stopped = false;
-    run(script, &output, [&](SDL_Surface &canvas, int index) {
-      if (!SDL_ConvertPixels(width, height, canvas.format, canvas.pixels, canvas.pitch,
-                             SDL_PIXELFORMAT_RGBA32, pixels.data(), width * 4))
-        throw std::runtime_error(SDL_GetError());
+    run(script, &output, [&](const freej_engine::FrameLease &frame, int index) {
+      freej_show::show_rgba(*frame,pixels,std::uint64_t(index),freej_show::PixelObserver::frames);
       stopped = receive(pixels.data(), width, height, index, user) != 0;
       return !stopped;
     });

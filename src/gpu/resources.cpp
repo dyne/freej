@@ -2,6 +2,8 @@
 #include "device_owner.h"
 #include "rgb_to_nv12.h"
 #include "shader_registry.h"
+#include "../engine/frame_diagnostics.h"
+#include "../include/layout_fit.h"
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -43,7 +45,7 @@ struct ResourcePool::Presentation {
   SDL_GPUTextureFormat format;
   SDL_GPUShader *vertex=nullptr,*fragment=nullptr;
   SDL_GPUGraphicsPipeline *pipeline=nullptr;
-  SDL_GPUGraphicsPipeline *overlay=nullptr;
+  SDL_GPUGraphicsPipeline *overlay=nullptr,*contained=nullptr;
   SDL_GPUSampler *sampler=nullptr;
   Presentation(SDL_GPUDevice *d,SDL_GPUTextureFormat f):device(d),format(f) {
     const auto assets=freej::gpu::shader_assets();
@@ -61,8 +63,8 @@ struct ResourcePool::Presentation {
       sampler=SDL_CreateGPUSampler(device,&sample);
     }
   }
-  bool prepare_review() {
-      if(overlay)return true;
+  bool prepare_texture(SDL_GPUGraphicsPipeline *&target,bool blend) {
+      if(target)return true;
       const auto assets=freej::gpu::shader_assets();
       SDL_GPUColorTargetDescription color{format,{}};
       SDL_GPUGraphicsPipelineCreateInfo info{};
@@ -71,19 +73,20 @@ struct ResourcePool::Presentation {
       auto *ui=SDL_CreateGPUShader(device,&assets[1].info);
       if(ui) {
         info.fragment_shader=ui;
-        color.blend_state.enable_blend=true;
+        color.blend_state.enable_blend=blend;
         color.blend_state.src_color_blendfactor=SDL_GPU_BLENDFACTOR_SRC_ALPHA;
         color.blend_state.dst_color_blendfactor=SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
         color.blend_state.color_blend_op=SDL_GPU_BLENDOP_ADD;
         color.blend_state.src_alpha_blendfactor=SDL_GPU_BLENDFACTOR_ONE;
         color.blend_state.dst_alpha_blendfactor=SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
         color.blend_state.alpha_blend_op=SDL_GPU_BLENDOP_ADD;
-        overlay=SDL_CreateGPUGraphicsPipeline(device,&info);
+        target=SDL_CreateGPUGraphicsPipeline(device,&info);
         SDL_ReleaseGPUShader(device,ui);
       }
-      return overlay;
+      return target;
   }
   ~Presentation() {
+    if(contained)SDL_ReleaseGPUGraphicsPipeline(device,contained);
     if(overlay)SDL_ReleaseGPUGraphicsPipeline(device,overlay);
     if(sampler)SDL_ReleaseGPUSampler(device,sampler);
     if(pipeline)SDL_ReleaseGPUGraphicsPipeline(device,pipeline);
@@ -552,6 +555,12 @@ ResourcePool::Present ResourcePool::present(FrameToken token,SDL_Window *window)
   return present(token,window,nullptr);
 }
 ResourcePool::Present ResourcePool::present(FrameToken token,SDL_Window *window,const ReviewLayer *review) {
+  return present(token,window,review,false);
+}
+ResourcePool::Present ResourcePool::present_contained(FrameToken token,SDL_Window *window) {
+  return present(token,window,nullptr,true);
+}
+ResourcePool::Present ResourcePool::present(FrameToken token,SDL_Window *window,const ReviewLayer *review,bool contain) {
   if(!DeviceOwner::is_native_thread() || encoding_)return Present::failed;
   const auto window_binding=windows_.find(token.output);
   if(window_binding==windows_.end() || window_binding->second.window!=window ||
@@ -574,7 +583,8 @@ ResourcePool::Present ResourcePool::present(FrameToken token,SDL_Window *window,
   if(!presentation_ || presentation_->format!=format)
     presentation_=std::make_unique<Presentation>(device_,format);
   if(!presentation_->valid()){presentation_.reset();return Present::failed;}
-  if(review && (!presentation_->prepare_review() || !review->overlay))return Present::failed;
+  if(review && (!presentation_->prepare_texture(presentation_->overlay,true) || !review->overlay))return Present::failed;
+  if(contain && !presentation_->prepare_texture(presentation_->contained,false))return Present::failed;
   auto *command=SDL_AcquireGPUCommandBuffer(device_);
   if(!command)return Present::failed;
   SDL_GPUTexture *swapchain=nullptr;Uint32 w=0,h=0;
@@ -593,25 +603,36 @@ ResourcePool::Present ResourcePool::present(FrameToken token,SDL_Window *window,
   if(!w || !h || w>32768 || h>32768) {
     SDL_SubmitGPUCommandBuffer(command);return Present::failed;
   }
+  namespace observation=freej_engine::observation;
+  observation::Phase presenting(observation::Stage::present,contain);
   SDL_GPUColorTargetInfo target{};target.texture=swapchain;
-  target.load_op=review?SDL_GPU_LOADOP_CLEAR:SDL_GPU_LOADOP_DONT_CARE;target.store_op=SDL_GPU_STOREOP_STORE;
+  target.load_op=(review || contain)?SDL_GPU_LOADOP_CLEAR:SDL_GPU_LOADOP_DONT_CARE;target.store_op=SDL_GPU_STOREOP_STORE;
   target.clear_color={0,0,0,1};
   auto *render=SDL_BeginGPURenderPass(command,&target,1,nullptr);
   if(!render){SDL_SubmitGPUCommandBuffer(command);return Present::failed;}
-  SDL_BindGPUGraphicsPipeline(render,presentation_->pipeline);
-  const float transform[]={2,2,-1,-1};
-  // Source extents are bounded by admission to 8192. The maximum fixed point
-  // source coordinate and every shader product fit a signed 32-bit integer.
-  const std::int32_t step[]={std::int32_t(std::uint64_t(slot->width)*65536/w),
-                             std::int32_t(std::uint64_t(slot->height)*65536/h),0,0,0,0,0,0};
-  const float image_transform[]={review?2.f*int(review->image.w)/w:2,review?-2.f*int(review->image.h)/h:2,
-      review?2.f*int(review->image.x)/w-1:-1,review?1-2.f*int(review->image.y)/h:-1};
   const float modulation[]={1,1,1,1};
-  const int rw=review?std::max(1,int(review->image.w)):1,rh=review?std::max(1,int(review->image.h)):1;
-  const std::int32_t review_scale[]={std::int32_t(std::uint64_t(slot->width)*65536/rw),std::int32_t(std::uint64_t(slot->height)*65536/rh),1,0,
-      review?int(review->image.x):0,review?int(review->image.y):0,rw,rh};
-  SDL_PushGPUVertexUniformData(command,0,review?image_transform:transform,sizeof(transform));
-  SDL_PushGPUFragmentUniformData(command,0,review?static_cast<const void*>(review_scale):static_cast<const void*>(step),review?sizeof(review_scale):sizeof(step));
+  if(contain) {
+    SDL_Rect box{0,0,int(w),int(h)};
+    contain_layout_rect(box,slot->width,slot->height);
+    const float transform[]={2.f*box.w/w,-2.f*box.h/h,2.f*box.x/w-1,1-2.f*box.y/h};
+    SDL_BindGPUGraphicsPipeline(render,presentation_->contained);
+    SDL_PushGPUVertexUniformData(command,0,transform,sizeof(transform));
+    SDL_PushGPUFragmentUniformData(command,0,modulation,sizeof(modulation));
+  } else {
+    SDL_BindGPUGraphicsPipeline(render,presentation_->pipeline);
+    const float transform[]={2,2,-1,-1};
+    // Source extents are bounded by admission to 8192. The maximum fixed point
+    // source coordinate and every shader product fit a signed 32-bit integer.
+    const std::int32_t step[]={std::int32_t(std::uint64_t(slot->width)*65536/w),
+                               std::int32_t(std::uint64_t(slot->height)*65536/h),0,0,0,0,0,0};
+    const float image_transform[]={review?2.f*int(review->image.w)/w:2,review?-2.f*int(review->image.h)/h:2,
+        review?2.f*int(review->image.x)/w-1:-1,review?1-2.f*int(review->image.y)/h:-1};
+    const int rw=review?std::max(1,int(review->image.w)):1,rh=review?std::max(1,int(review->image.h)):1;
+    const std::int32_t review_scale[]={std::int32_t(std::uint64_t(slot->width)*65536/rw),std::int32_t(std::uint64_t(slot->height)*65536/rh),1,0,
+        review?int(review->image.x):0,review?int(review->image.y):0,rw,rh};
+    SDL_PushGPUVertexUniformData(command,0,review?image_transform:transform,sizeof(transform));
+    SDL_PushGPUFragmentUniformData(command,0,review?static_cast<const void*>(review_scale):static_cast<const void*>(step),review?sizeof(review_scale):sizeof(step));
+  }
   const SDL_GPUTextureSamplerBinding binding{slot->target,presentation_->sampler};
   SDL_BindGPUFragmentSamplers(render,0,&binding,1);
   SDL_DrawGPUPrimitives(render,6,1,0,0);
@@ -631,6 +652,7 @@ ResourcePool::Present ResourcePool::present(FrameToken token,SDL_Window *window,
   if(!fence){abandon();lost_callback_();return Present::failed;}
   if(slot->fence){SDL_ReleaseGPUFence(device_,slot->fence);++stats_.fence_releases;}
   slot->fence=fence;slot->completed=false;++stats_.fences;
+  presenting.count(observation::Counter::calls,1);
   return Present::submitted;
 }
 ResourcePool::Completion ResourcePool::completion(FrameToken token) {

@@ -267,6 +267,14 @@ pictures as the encoder. A slow display can extend the time it takes to
 finish the job. The file still contains every index at the requested rate.
 The monitor shows the canvas before encoding and does not play audio.
 
+On Windows, the indexed show writer and monitor read the same immutable
+picture. Add `--frame-stats=NEW_FILE` before the command to inspect its
+`pixel_observer` spans. On this CPU route the `export` and `monitor`
+transfer records show zero GPU download bytes. The first reader packs the
+canvas once, and the monitor can reuse those pixels. The Windows SDK's
+`freej_frames` callback uses the same indexed composition path and delivers
+RGBA8 valid until the callback returns.
+
 Use `--size 1080 1920`
 for a responsive portrait show. Choose the delivery preset for the file you need.
 

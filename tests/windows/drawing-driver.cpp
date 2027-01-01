@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <vector>
 #include "windows/show_host.h"
+#include "show_observation.h"
 #include <js/Initialization.h>
 
 namespace {
@@ -158,6 +159,7 @@ int show_ticks_driver(int argc,char **argv);
 static void check_request_clients(const char *file) {
     if (!JS_Init()) throw std::runtime_error("initialize request test runtime");
     struct Shutdown { ~Shutdown() { JS_ShutDown(); } } shutdown;
+    std::vector<std::uint8_t> first_pixels;
     std::promise<void> first_at_sink, second_at_sink, first_finished;
     auto first_ready = first_at_sink.get_future();
     auto second_ready = second_at_sink.get_future();
@@ -175,17 +177,22 @@ static void check_request_clients(const char *file) {
         output.fps_den = 1001;
         output.frames = 3;
         std::vector<int> frames;
-        host.execute(file, &output, {}, [&](SDL_Surface &surface, int index) {
-            if (surface.w != 16 || surface.h != 16)
+        host.execute(file, &output, {}, [&](const freej_engine::FrameLease &frame, int index) {
+            if (frame->layout.width != 16 || frame->layout.height != 16)
                 throw std::runtime_error("request client canvas changed");
             frames.push_back(index);
-            return receive(index);
+            std::vector<std::uint8_t> rgba;
+            freej_show::show_rgba(*frame,rgba,std::uint64_t(index),freej_show::PixelObserver::frames);
+            if (rgba.size()!=16*16*4 || frame->generation!=std::uint64_t(index+1))
+                throw std::runtime_error("SDK frame generation or packing changed");
+            return receive(index,rgba);
         });
         return frames;
     };
     auto first = std::async(std::launch::async, [&] {
-        return render([&](int index) {
+        return render([&](int index,const auto &rgba) {
             if (index != 0) throw std::runtime_error("cancelled client received a second frame");
+            first_pixels=rgba;
             first_at_sink.set_value();
             wait(second_ready);
             return false;
@@ -193,8 +200,9 @@ static void check_request_clients(const char *file) {
     });
     wait(first_ready);
     auto second = std::async(std::launch::async, [&] {
-        return render([&](int index) {
+        return render([&](int index,const auto &rgba) {
             if (index == 0) {
+                if(rgba!=first_pixels)throw std::runtime_error("parallel client observed a different first frame");
                 second_at_sink.set_value();
                 wait(first_done);
             }
@@ -205,6 +213,11 @@ static void check_request_clients(const char *file) {
     first_finished.set_value();
     if (first.get() != std::vector<int>{0} || second.get() != std::vector<int>{0, 1, 2})
         throw std::runtime_error("cancellation affected the other request");
+    const auto reloaded=render([&](int index,const auto &rgba) {
+        if(index!=0 || rgba!=first_pixels)throw std::runtime_error("reloaded request did not begin at frame zero");
+        return false;
+    });
+    if(reloaded!=std::vector<int>{0})throw std::runtime_error("reload cancellation delivered an extra frame");
 }
 
 int main(int argc, char **argv) {

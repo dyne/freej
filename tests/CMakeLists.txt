@@ -588,6 +588,19 @@ if(FREEJ_GPU_VULKAN_RESOLVED)
             "$<TARGET_FILE:gpu-fallback-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-fallback" "$<TARGET_FILE:gpu-present-window-manager>" "$<TARGET_FILE:freej>" ${gpu_fallback_provider})
         set_tests_properties(gpu-fallback PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77
             WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" ENVIRONMENT "SDL_AUDIODRIVER=dummy")
+        add_executable(gpu-show-live-driver gpu/show_live.cpp ${gpu_observe_sources}
+            "${PROJECT_SOURCE_DIR}/src/gpu/show_live.cpp")
+        target_compile_definitions(gpu-show-live-driver PRIVATE FREEJ_GPU_TESTING FREEJ_NATIVE_GPU_EFFECTS=$<BOOL:${FREEJ_GPU_EFFECTS_RESOLVED}>)
+        target_include_directories(gpu-show-live-driver PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(gpu-show-live-driver PRIVATE libfreej freej_gpu freej_transition freej_mixer X11::X11)
+        if(FREEJ_USE_SYSTEM_MOZJS)
+            target_link_libraries(gpu-show-live-driver PRIVATE "-Wl,--push-state,--no-as-needed"
+                "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+        endif()
+        add_test(NAME gpu-show-live COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/present.py"
+            "$<TARGET_FILE:gpu-show-live-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-show-live"
+            "$<TARGET_FILE:gpu-present-window-manager>")
+        set_tests_properties(gpu-show-live PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
         endif()
     endif()
     add_executable(gpu-placement-driver gpu/placement.cpp

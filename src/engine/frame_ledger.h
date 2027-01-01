@@ -27,9 +27,14 @@ struct Count { std::uint64_t value = 0; bool observed = false; bool overflow = f
 using Counts = std::array<Count, unsigned(Counter::count)>;
 using Times = std::array<std::uint64_t, unsigned(Stage::count)>;
 using Lane = std::uint32_t;
+enum class PixelObserver : unsigned { none, capture, frames, export_file, monitor, recording, trace };
+inline constexpr const char *pixel_observer_names[] = {
+  "", "capture", "freej_frames", "export", "monitor", "recording", "trace"
+};
 struct FrameWork {
   std::optional<std::uint64_t> source_frame;
   std::optional<std::uint64_t> payload_bytes;
+  PixelObserver pixel_observer = PixelObserver::none;
 };
 
 /// A borrowed monotonic nanosecond clock. Its state must outlive the ledger.
@@ -59,6 +64,7 @@ struct SpanRecord {
   // belongs to the cleanup event, which may occur after the origin return.
   std::uint64_t end_frame = 0, begin_order = 0, end_order = 0;
   std::optional<std::uint64_t> source_frame{};
+  PixelObserver pixel_observer = PixelObserver::none;
 };
 struct FrameRecord {
   std::uint64_t id = 0, begin = 0, end = 0, dropped_spans = 0, invalid = 0;
@@ -133,6 +139,7 @@ public:
     spans_[id - 1] = {id, parent.id, current_.id, now, 0, lane, stage, false, {}};
     spans_[id - 1].begin_order = ++sequence_;
     spans_[id - 1].source_frame = work.source_frame;
+    spans_[id - 1].pixel_observer = work.pixel_observer;
     if (work.payload_bytes) {
       add(spans_[id - 1].counts[unsigned(Counter::calls)], 1);
       add(spans_[id - 1].counts[unsigned(Counter::bytes)], *work.payload_bytes);

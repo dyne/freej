@@ -126,6 +126,8 @@ inline void emit(Ledger &ledger, FILE *file, int status, const char *renderer, c
     if (span.ended) number(span.end_order); else std::fputs("null", file);
     std::fputs(",\"source_frame\":", file);
     if (span.source_frame) number(*span.source_frame); else std::fputs("null", file);
+    if (span.pixel_observer != PixelObserver::none)
+      std::fprintf(file, ",\"pixel_observer\":\"%s\"", pixel_observer_names[unsigned(span.pixel_observer)]);
     std::fputs(",\"counts\":", file); counts(span.counts); std::fputs("}\n", file);
   }
   std::fprintf(file, "{\"type\":\"summary\",\"version\":1,\"status\":%d,\"termination\":\"%s\",\"retained_samples\":", status, termination); number(retained);
