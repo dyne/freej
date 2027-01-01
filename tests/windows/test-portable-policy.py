@@ -318,6 +318,7 @@ set_target_properties(freej_sdk PROPERTIES IMPORTED_LOCATION "${{CMAKE_COMMAND}}
 set_target_properties(freej PROPERTIES IMPORTED_LOCATION "${{CMAKE_COMMAND}}")
 set(FREEJ_TEST_PWSH "${{CMAKE_COMMAND}}")
 set(FREEJ_FIXTURE_FFMPEG "${{CMAKE_COMMAND}}")
+set(FREEJ_FIXTURE_FFPROBE "${{CMAKE_COMMAND}}")
 add_subdirectory("{HERE.as_posix()}" windows)
 get_property(names DIRECTORY "{HERE.as_posix()}" PROPERTY TESTS)
 file(WRITE "${{CMAKE_BINARY_DIR}}/names.txt" "${{names}}")
