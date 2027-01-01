@@ -17,8 +17,10 @@ Use `freej_play_project("cut.yaml")` to review an edit from your app or
 Setup installs the `freej` skill in `%USERPROFILE%\.agents\skills\freej`.
 Agents that scan this directory can use it after refreshing their skills.
 The current-user default is `%LOCALAPPDATA%\Programs\FreeJ\bin\freej.exe`.
-Setup records the actual executable path in the current user's registry,
-including when you choose a custom directory. Read it in PowerShell.
+Setup adds the installed `bin` directory to your user PATH. Restart your
+terminal application and run `freej --help`. To use the installed copy
+in an already open PowerShell session, read its path from the registry.
+This also works for custom installation directories.
 
 ```powershell
 $freej = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Dyne\FreeJ' -Name Executable

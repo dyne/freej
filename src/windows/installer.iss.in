@@ -18,6 +18,7 @@ DefaultDirName={autopf}\FreeJ
 UninstallDisplayName=@FREEJ_WINDOWS_PRODUCT@
 UninstallDisplayIcon={app}\@CMAKE_INSTALL_BINDIR@\freej.exe
 PrivilegesRequired=lowest
+ChangesEnvironment=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -37,6 +38,53 @@ Source: "{#StageDir}\share\doc\freej\skills\freej\*"; DestDir: "{%USERPROFILE}\.
 Root: HKCU; Subkey: "Software\Dyne\FreeJ"; ValueType: string; ValueName: "Executable"; ValueData: "{app}\@CMAKE_INSTALL_BINDIR@\freej.exe"; Flags: uninsdeletevalue uninsdeletekeyifempty
 
 [Code]
+const
+  Settings = 'Software\Dyne\FreeJ';
+
+// Keep the raw user PATH so references like %USERPROFILE% survive upgrades.
+procedure UpdateUserPath(Removing: Boolean);
+var
+  Bin, Owned, Path: String;
+  Index: Integer;
+begin
+  Bin := ExpandConstant('{app}\@CMAKE_INSTALL_BINDIR@');
+  if Pos(';', Bin) <> 0 then Exit;
+  if Removing and (not RegQueryStringValue(HKCU, Settings, 'PathEntry', Owned) or
+      (CompareText(Owned, Bin) <> 0)) then Exit;
+
+  Path := '';
+  if RegValueExists(HKCU, 'Environment', 'Path') and
+     not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
+    RaiseException('Cannot read the current user PATH.');
+
+  // Match a whole directory, including at the beginning or end of PATH.
+  Index := Pos(';' + Lowercase(Bin) + ';', ';' + Lowercase(Path) + ';');
+  if Removing then begin
+    RegDeleteValue(HKCU, Settings, 'PathEntry');
+    if Index = 0 then Exit;
+    if Index = 1 then
+      Delete(Path, 1, Length(Bin) + 1)
+    else
+      Delete(Path, Index - 1, Length(Bin) + 1);
+  end else begin
+    if Index <> 0 then Exit;
+    if Path <> '' then Path := Path + ';';
+    Path := Path + Bin;
+  end;
+
+  if Path = '' then
+    RegDeleteValue(HKCU, 'Environment', 'Path')
+  else if not RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path) then
+    RaiseException('Cannot update the current user PATH.');
+  if not Removing then
+    RegWriteStringValue(HKCU, Settings, 'PathEntry', Bin);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then UpdateUserPath(False);
+end;
+
 function IsReparsePoint(Path: String): Boolean;
 var
   Entry: TFindRec;
@@ -121,6 +169,7 @@ var
   Home: String;
 begin
   if CurUninstallStep = usUninstall then begin
+    UpdateUserPath(True);
     Home := SkillPath;
     if (Home <> '') and OwnsSkill then
       CheckSkill(Home, ExpandConstant('{app}\share\doc\freej\skills\freej'), True);

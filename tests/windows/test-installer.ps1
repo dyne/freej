@@ -20,6 +20,14 @@ $entry = Join-Path $skill 'SKILL.md'
 $registry = 'HKCU:\Software\Dyne\FreeJ'
 $prefix = 'share/doc/freej/skills/freej/'
 
+function Get-RawUserPath {
+    (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+}
+
+$originalPath = Get-RawUserPath
+$bin = [IO.Path]::GetFullPath((Join-Path $destination 'bin'))
+$installedPath = if ($originalPath) { "$originalPath;$bin" } else { $bin }
+
 function Invoke-SetupProcess($Executable, $Arguments) {
     $process = Start-Process -FilePath $Executable -ArgumentList $Arguments -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "$Executable exited with $($process.ExitCode)." }
@@ -56,6 +64,9 @@ try {
         }
     }
     $binary = Join-Path $destination $manifest.executable
+    if ((Get-RawUserPath) -cne $installedPath) {
+        throw 'Setup must append the installed bin directory without rewriting existing PATH entries.'
+    }
     if ((Get-FileHash -LiteralPath $binary).Hash -ne $deliveryInfo.executable_sha256) {
         throw 'Setup installed a different executable from the full Windows CTest suite.'
     }
@@ -85,6 +96,7 @@ foreach ($file in $manifest.files.Keys) {
     if (Test-Path -LiteralPath (Join-Path $destination $file)) { throw "Uninstall left $file behind." }
 }
 if (Test-Path -LiteralPath $registration[0].PSPath) { throw 'Uninstall left the Installed Apps entry behind.' }
+if ((Get-RawUserPath) -cne $originalPath) { throw 'Uninstall changed the original user PATH.' }
 if ((Test-Path -LiteralPath $skill) -or (Test-Path -LiteralPath $registry)) {
     throw 'Uninstall left an unmodified skill or executable registration behind.'
 }
@@ -95,6 +107,7 @@ Invoke-SetupProcess $setupPath "$installArgs /LOG=`"$logs/second-install.log`""
 try {
     Remove-Item -LiteralPath $entry
     Invoke-SetupProcess $setupPath "$installArgs /LOG=`"$logs/repair.log`""
+    if ((Get-RawUserPath) -cne $installedPath) { throw 'Repair changed the installed user PATH.' }
     if ((Get-FileHash -LiteralPath $entry).Hash -ne $manifest.files[$prefix + 'SKILL.md']) {
         throw 'Reinstallation did not restore the skill.'
     }
