@@ -61,7 +61,7 @@ struct ResourceStats {
   std::uint64_t limit = default_resource_budget, bytes = 0, peak_bytes = 0;
   std::uint64_t allocations = 0, releases = 0, fences = 0, fence_releases = 0;
   std::uint64_t inflight = 0, peak_inflight = 0, submitted = 0, cancelled = 0;
-  std::uint64_t completion_queries = 0, held_signals = 0;
+  std::uint64_t completion_queries = 0, held_signals = 0, drains = 0;
   std::uint64_t downloads = 0, download_bytes = 0;
 };
 inline bool fits(const ResourceStats &stats, std::uint64_t bytes) {

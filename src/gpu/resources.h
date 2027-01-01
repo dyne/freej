@@ -41,6 +41,8 @@ public:
   bool cancel(FrameToken);
   bool release(FrameToken);
   bool retain_admission(FrameToken,std::shared_ptr<const void>);
+  enum class Completion { failed, pending, ready };
+  Completion completion(FrameToken);
   bool read(FrameToken,std::vector<unsigned char>&);
   bool materialize(FrameToken,std::vector<unsigned char>&); // Explicit CPU consumer, may wait.
   enum class Present { failed, deferred, submitted };
@@ -68,6 +70,7 @@ public:
   void throw_present_for_test() { throw_present_=true; }
   void throw_read_for_test() { throw_read_=true; }
   bool held_for_test() const { return hold_; }
+  bool hold_frame_for_test(FrameToken,bool);
   void hold_output_for_test(std::uint64_t output,bool value) {
     if(value)held_outputs_.insert(output);else held_outputs_.erase(output);
   }

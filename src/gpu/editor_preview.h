@@ -3,7 +3,10 @@
 #include "resources.h"
 #include "../editor/sequence_preview.h"
 namespace freej_gpu {
-FrameAdmission render_editor_preview(DeviceOwner&,std::uint64_t output,const freej_edit::SequencePreview&,bool download=false,std::shared_ptr<const void> admission={});
+FrameAdmission render_editor_preview(DeviceOwner&,std::uint64_t output,const freej_edit::SequencePreview&,bool download=false,
+                                    std::shared_ptr<const void> admission={},unsigned slots=2);
+FrameAdmission submit_editor_picture(DeviceOwner&,std::uint64_t output,const freej_engine::CompositionLease&,
+                                    bool download,unsigned slots=2);
 struct EditorPreviewOutput {
   freej_engine::CompositionRequest request;
   FrameToken token;

@@ -16,12 +16,21 @@ class Usable final:public ReviewGpu {
 };
 std::unique_ptr<ReviewGpu> usable(SDL_Window*){++constructions;return std::make_unique<Usable>();}
 class SolidExport final : public ExportGpu {
-  std::vector<unsigned char> rgba_;
-  std::uint64_t submitted_draws() const override { return 0; }
-  const unsigned char *compose(const freej_engine::CompositionLease &,std::size_t bytes) override {
-    rgba_.assign(bytes,0);
-    return rgba_.data();
+  freej_engine::CompositionLease tick_;
+  bool can_submit() const override { return !tick_; }
+  bool submit(const freej_engine::CompositionLease &tick) override {
+    if (!can_submit()) return false;
+    tick_=tick;
+    return true;
   }
+  freej_engine::CompositionLease receive(std::vector<unsigned char> &bytes,bool,const std::function<bool()> &) override {
+    if (!tick_) return {};
+    const auto &layout=tick_->prepared_views.front()->layout;
+    bytes.assign(std::size_t(layout.width)*layout.height*4,0);
+    auto tick=std::move(tick_);
+    return tick;
+  }
+  std::uint64_t submitted_draws() const override { return 0; }
 };
 std::atomic<unsigned> file_constructions=0;
 std::unique_ptr<ExportGpu> solid_export() {

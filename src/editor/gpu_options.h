@@ -36,11 +36,22 @@ inline GpuChoice choose_editor_gpu(GpuMode mode,bool compiled,const char *inelig
 
 class ExportGpu {
 public:
-  struct Memory { std::uint64_t peak_bytes, budget_bytes; };
+  static constexpr unsigned max_in_flight=3;
+  struct Stats {
+    std::uint64_t peak_bytes, budget_bytes, peak_in_flight;
+    std::uint64_t completion_stalls, admission_stalls;
+  };
   virtual ~ExportGpu()=default;
-  virtual const unsigned char *compose(const freej_engine::CompositionLease &,std::size_t bytes)=0;
+  virtual bool can_submit() const=0;
+  // False means admission pressure. The caller retains the prepared tick
+  // while it consumes an older picture, then retries without evaluating it.
+  virtual bool submit(const freej_engine::CompositionLease &)=0;
+  // Only the oldest picture can be taken. Nonblocking calls leave a pending
+  // picture queued. The caller owns the copied bytes until encoding finishes.
+  virtual freej_engine::CompositionLease receive(std::vector<unsigned char>&,bool wait=true,
+                                                 const std::function<bool()> &cancelled={})=0;
   virtual std::uint64_t submitted_draws() const=0;
-  virtual std::optional<Memory> memory() const { return std::nullopt; }
+  virtual std::optional<Stats> stats() const { return std::nullopt; }
 };
 using ExportGpuFactory=std::unique_ptr<ExportGpu>(*)();
 

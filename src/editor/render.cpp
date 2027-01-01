@@ -370,9 +370,12 @@ std::size_t delivery_pixel(const DeliveryVideo &video,int x,int y) {
   }
 }
 static Json encode_range(const Project &p,const std::filesystem::path &output,std::int64_t first,std::int64_t end,
-                         const std::function<bool()> &cancelled,DeliveryPreset preset,bool bind_identity,
+                         const std::function<bool()> &requested,DeliveryPreset preset,bool bind_identity,
                          const DeliveryTick &show_tick={},const std::function<void()> &check_show_inputs={},
                          std::stop_token interruption={},const ExportGpuOptions &gpu_options={}) {
+  const std::function<bool()> cancelled=[&] {
+    return interruption.stop_requested() || (requested && requested());
+  };
   if (first<0 || end<=first || p.output_count()<end)
     throw Error("invalid_request","/frames","render interval is outside the project");
   const auto initial=p.request(first),last=p.request(end-1);
@@ -609,7 +612,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   cancellation(cancelled);
   std::unique_ptr<freej_engine::CompositionClock> composition;
   if (gpu) {
-    composition=sequence_preview_clock(p,p.layout(),scheduling,false,true);
+    composition=sequence_preview_clock(p,p.layout(),scheduling,false,true,true,ExportGpu::max_in_flight);
   }
   if (!show_tick && !composition) {
     if (p.audio_stream>=0) audio=read_audio(p.source.path,p.audio_stream,p.begin,p.finish);
@@ -617,14 +620,31 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
         std::vector{source_with_audio(p,std::make_shared<const AudioData>(std::move(audio)),webm)},
         std::vector<freej_engine::CompositionView>{{unsigned(p.width),unsigned(p.height),{0}}},scheduling);
   }
-  std::int64_t gpu_frames=0;
+  std::int64_t gpu_frames=0,next_submit=first;
+  freej_engine::CompositionLease waiting;
+  std::vector<unsigned char> gpu_pixels;
+  const auto rgb_bytes=std::uint64_t(settings.width)*settings.height*4;
   for (std::int64_t n=first;n<end;++n) {
     cancellation(cancelled);
     freej_engine::CompositionLease saved_edit;
     freej_engine::CompletedComposition show;
     try {
       if (show_tick) show=show_tick(p.request(n));
-      else saved_edit=composition->evaluate(p.request(n));
+      else if (gpu) {
+        while (next_submit<end && gpu->can_submit()) {
+          cancellation(cancelled);
+          if (!waiting) waiting=composition->evaluate(p.request(next_submit));
+          cancellation(cancelled);
+          if (!gpu->submit(waiting)) break;
+          waiting.reset();
+          ++next_submit;
+        }
+        cancellation(cancelled);
+        saved_edit=gpu->receive(gpu_pixels,true,cancelled);
+        if (!saved_edit || saved_edit->request!=p.request(n) || gpu_pixels.size()!=rgb_bytes)
+          throw Error("output_error","/gpu","unexpected Vulkan export picture");
+        ++gpu_frames;
+      } else saved_edit=composition->evaluate(p.request(n));
     } catch (const freej_engine::CompositionFailure &failure) {
       throw Error(failure.code==freej_engine::CompositionError::cancelled ? "interrupted" : "output_error","/output",failure.what());
     }
@@ -636,7 +656,6 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     const auto duration=(tick.end-tick.begin)*Rational(clock.den);
     if (pts.den!=1 || duration.den!=1)
       throw Error("unavailable_capability","/cadence","encoder clock cannot represent this output interval");
-    const auto rgb_bytes = std::uint64_t(settings.width)*settings.height*4;
     if (h264_writer) {
       namespace observation = freej_engine::observation;
       try {
@@ -646,8 +665,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
           H264Picture picture{H264PixelFormat::rgba,H264Color::bt709_full_rgb,
                               settings.width,settings.height,{}};
           if (gpu) {
-            picture.planes[0]={{gpu->compose(saved_edit,rgb_bytes),std::size_t(rgb_bytes)},settings.width*4};
-            ++gpu_frames;
+            picture.planes[0]={{gpu_pixels.data(),gpu_pixels.size()},settings.width*4};
           } else {
             // Composed pixels are 0xAARRGGBB words. Alpha is ignored by H.264.
             const auto &view=*completed.views.front();
@@ -665,6 +683,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
         h264_writer->write(pts.num,duration.num);
       } catch (const Error &) { throw; }
       catch (const std::exception &error) { throw Error("output_error","/output",error.what()); }
+      cancellation(cancelled);
       emit_audio(completed);
       continue;
     }
@@ -675,8 +694,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
       freej_engine::observation::Phase packing(freej_engine::observation::Stage::pack,
         {std::uint64_t(n), rgb_bytes});
       if (gpu) {
-        const auto *rgba=gpu->compose(saved_edit,rgb_bytes);
-        ++gpu_frames;
+        const auto *rgba=gpu_pixels.data();
         for (int y=0;y<settings.height;++y) {
           auto *out=pixels->data[0]+y*pixels->linesize[0];
           for (int x=0;x<settings.width;++x,rgba+=4,out+=4) {
@@ -694,6 +712,7 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     if (webm && sws_scale(scaler.get(),rgb->data,rgb->linesize,0,rgb->height,frame->data,frame->linesize)!=vc->height)
       throw Error("output_error","/video/color","RGB conversion did not produce the complete delivery picture");
     frame->pts=pts.num; frame->duration=duration.num;
+    cancellation(cancelled);
     {
       namespace observation = freej_engine::observation;
       const bool measured = observation::active.load() != nullptr;
@@ -704,19 +723,37 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
       if (bytes < 0) writing.count(observation::Counter::calls, 1);
       video.write(mux.context,frame.get());
     }
+    cancellation(cancelled);
     emit_audio(completed);
   }
+  cancellation(cancelled);
+  const auto gpu_stats=gpu ? gpu->stats() : std::nullopt;
+  const auto gpu_draws=gpu ? gpu->submitted_draws() : 0;
+  if (gpu) {
+    if (next_submit!=end || waiting)
+      throw Error("output_error","/gpu","Vulkan export did not submit the complete range");
+    composition.reset();
+    gpu.reset();
+  }
+  cancellation(cancelled);
   if (h264_writer) {
     try { h264_writer->finish(); }
     catch (const std::exception &error) { throw Error("output_error","/output",error.what()); }
   } else video.write(mux.context,nullptr);
+  cancellation(cancelled);
   if (sound.context) {
     if (next_sample!=last.end_sample) throw Error("output_error","/audio","composition omitted final PCM samples");
-    if (!pending_audio.empty()) write_pcm(pending_audio.data(),int(pending_audio.size()/channels));
+    if (!pending_audio.empty()) {
+      write_pcm(pending_audio.data(),int(pending_audio.size()/channels));
+      cancellation(cancelled);
+    }
     sound.write(mux.context,nullptr);
   }
   cancellation(cancelled);
   checked(av_write_trailer(mux.context),"drain reference muxer");
+  cancellation(cancelled);
+  avio_flush(mux.context->pb);
+  checked(mux.context->pb->error,"flush reference output");
   checked(avio_closep(&mux.context->pb),"close reference output");
   if (check_show_inputs) check_show_inputs();
   else if (bind_identity) {
@@ -744,10 +781,13 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   auto &fields=std::get<Json::Object>(result.value);
   fields["composition"]=gpu_frames ? "vulkan" : "cpu";
   fields["composition_gpu_frames"]=gpu_frames;
-  fields["composition_gpu_draws"]=gpu ? std::int64_t(gpu->submitted_draws()) : 0;
-  if (gpu) if (const auto memory=gpu->memory()) {
-    fields["composition_gpu_peak_bytes"]=std::int64_t(memory->peak_bytes);
-    fields["composition_gpu_budget_bytes"]=std::int64_t(memory->budget_bytes);
+  fields["composition_gpu_draws"]=std::int64_t(gpu_draws);
+  if (gpu_stats) {
+    fields["composition_gpu_peak_bytes"]=std::int64_t(gpu_stats->peak_bytes);
+    fields["composition_gpu_budget_bytes"]=std::int64_t(gpu_stats->budget_bytes);
+    fields["composition_gpu_peak_in_flight"]=std::int64_t(gpu_stats->peak_in_flight);
+    fields["composition_gpu_completion_stalls"]=std::int64_t(gpu_stats->completion_stalls);
+    fields["composition_gpu_admission_stalls"]=std::int64_t(gpu_stats->admission_stalls);
   }
   if (gpu_choice.reason) fields["composition_reason"]=gpu_choice.reason;
   fields["video_encoder"]=h264_writer ? h264_writer->name() : vc->codec->name;
