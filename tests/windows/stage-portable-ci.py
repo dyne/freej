@@ -15,6 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 EXPECTED_TESTS = {
     'mixer-portable', 'windows-libraries', 'windows-decoder', 'windows-engine-probe', 'windows-embed', 'windows-editor',
     'windows-playback', 'windows-mix', 'windows-bundle', 'windows-show', 'windows-frei0r-dll',
+    'show-requests',
     'gpu-platforms-windows', 'gpu-platforms-windows-smoke', 'windows-powershell-help',
     'windows-artwork', 'image-analysis', 'windows-live-cli',
     'frame-diagnostics-disabled', 'frame-diagnostics-wide', 'frame-diagnostics-paths',
