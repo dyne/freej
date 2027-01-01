@@ -20,7 +20,9 @@ Playback diagnostics report the decoded format, device type from the frame
 context when available, staging count at the reported observation and reason.
 Unsupported policy values fail when opening playback input. D3D11VA requires
 a codec configuration with FFmpeg's D3D11 format and device-context support.
-The portable Windows test exercises configuration and fallback with doubles.
+The Windows CI decoder-policy test exercises configuration, seek, staging
+and fallback with doubles. Hardware decode on a physical Windows device
+remains unverified.
 
 Hardware frames pass through counted `av_hwframe_transfer_data` staging.
 With an attached native GPU display, the private MovieLayer worker publishes
@@ -124,11 +126,11 @@ The two boundaries have independent decisions:
 | Decoder → SDL Renderer on Windows | The separate `SDL_render.h` API in the audited SDL SDK can wrap renderer-specific textures. Its D3D11 texture property has no decoder array-slice argument. Its Vulkan image and layout properties and per-frame semaphore hook do not bridge a D3D11 decoder allocation to the Vulkan renderer or supply FFmpeg's per-image timeline values and ownership exchange. The presenter creates a streaming NV12 texture and updates it with CPU planes. |
 | SDL GPU compositor → FFmpeg H.264 encoder | The compositor owns the RGBA texture. The NV12 conversion packs both planes into a GPU storage buffer, then a copy pass moves the bytes into a host transfer buffer. An encoder pool has its own device, accepted allocation type, usage and format. The audited SDL GPU API exposes neither an exportable allocation and layout nor a foreign completion signal with which to transfer ownership to that pool. Vulkan H.264 export reports `video_encoder_surface_share_reason=sdl-gpu-public-export-unavailable`. |
 
-The audit used the selected SDL 3.4.20 public headers and the FFmpeg headers for
-Ubuntu dynamic (libavutil 58.29.100), compatibility (59.39.100) and strict
-static (61.19.100). The Windows comparison used those portable headers and
-the checked-in UCRT64 package selection. The installed UCRT64 header versions
-and Windows device behavior are pending qualification.
+The interface audit used the selected SDL 3.4.20 public headers and the
+FFmpeg headers for Ubuntu dynamic (libavutil 58.29.100), compatibility
+(59.39.100) and strict static (61.19.100). Matched Windows CI builds resolved
+SDL 3.4.22 and libavutil 61.19.100 from UCRT64. A physical staged Windows
+decode trial was skipped. Direct sharing remains disabled.
 
 ### Staging costs and lifetime
 
@@ -171,7 +173,20 @@ the controlled FFmpeg hardware-format/transfer doubles. The doubles use real
 software demux, decode and seek. They label the received frame as VAAPI or
 D3D11 and return a retained reference to the software frame when the decoder
 requests a transfer. They check timeline, transfer accounting, error handling
-and delayed AVFrame release. On this host the prepared full SDK lacks
-hardware backends, and the system FFmpeg exposes VAAPI configurations without
-an available render device. Physical hardware and direct sharing remain
-unqualified.
+and delayed AVFrame release.
+
+An offscreen Linux check on Intel ADL GT2 exercised real staged VA-API
+decode on a 320 × 192 H.264 fixture with 24 frames, two keyframes and
+14 B-frames. All 31 sequential and nonmonotone selections matched the
+software NV12 samples. The test recorded 101 transfers, including 70
+during seek preroll. A separate set of 12 selected frames also matched
+after CPU materialisation and Vulkan readback. This covers one codec,
+device and seek fixture.
+
+Separate offscreen Linux checks on the same adapter exercised VA-API
+H.264 encoding of an edit and a standalone show. In a matched 17-picture
+export, Vulkan readback moved 104,448 logical NV12 bytes instead of 278,528
+RGBA bytes. The VA-API upload staged 104,448 active bytes. These counts
+cover the application's transfers for that fixture. They cannot establish
+driver-internal costs, hardware decode, or presentation performance.
+See the [benchmark results](gpu-benchmarks.md#cross-platform-checks).

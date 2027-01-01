@@ -1,16 +1,18 @@
 # Native GPU benchmark method
 
-Native Vulkan hardware performance qualification remains unknown on x86_64 and ARM64.
+Native Vulkan display qualification remains open on x86_64 and ARM64.
+The [Linux offscreen export results](#linux-offscreen-export) cover one
+separate delivery workload.
 Software Vulkan observations do not establish hardware benefit or eligibility.
 Keep automatic selection conservative until a class has measured pixel,
 recovery, memory and deadline evidence.
 
-The Plan B composition proposal keeps one existing device and bounded resources.
-The current 64 MiB payload budget cannot hold three full-size 1920 × 1200 source
+The original Plan B composition proposal keeps one device and bounded resources.
+The 64 MiB payload budget cannot hold three full-size 1920 × 1200 source
 generations, their upload buffers and two targets, even before scratch storage.
-The proposed initial lane keeps accumulating history and known CPU consumers on
-CPU. Direct Vulkan offscreen checks verify two existing shaders. They establish
-no SDL composition, native Windows delivery or hardware benefit.
+The initial lane calls for CPU composition of accumulating history and
+known CPU consumers. Small direct Vulkan checks validate two shaders.
+The native SDL and file-delivery checks below have their own results.
 
 The source checkout contains ownership and recovery details in
 `doc/plan-b-composition.md` and shader reproduction and integration limits in
@@ -79,6 +81,57 @@ and range across repetitions, nearest-rank p50/p95/p99, misses and changes from
 off. Requested Vulkan with CPU fallback and zero GPU draws is CPU work; a
 presentation count alone never qualifies GPU acceleration. Preserve failures
 and unknown hardware alongside successful software checks.
+
+## Cross-platform checks
+
+The pinned Windows base and shared-engine candidate used matching toolchain
+and dependency inputs. All 49 common tests passed both runs. The candidate
+also passed the show-request and decoder-policy tests. Both builds matched
+100 reference show samples against Linux at the same timestamps. Windows
+CI checked isolated Setup, the external SDK client, software x264 and
+forced encoder errors.
+[Base Windows CI](https://github.com/dyne/freej/actions/runs/53133800550)
+· [Candidate Windows CI](https://github.com/dyne/freej/actions/runs/53142977615)
+
+The matching candidate portable binaries also ran in a headless Windows
+session with Intel Iris Xe. A Vulkan probe recorded a draw. The Direct3D 11
+and 12 probes could not create a swap chain in that session. CPU and Vulkan
+renders matched on the standalone show, live clip and saved edit. Linux
+CPU reference renders matched their 100 decoded FFV1 pictures and video
+timestamps for each output, including PCM and audio packet timing for the
+saved edit. The SDK and editor checks covered script denial, seek, reload,
+teardown and reopening.
+
+The remaining paired physical Windows trials were skipped. Physical
+presentation, staged hardware decoding, hardware encoding including
+Quick Sync, AMF and NVENC, and Windows performance remain unverified.
+
+Linux and Windows share script bindings, show and timeline composition,
+Vulkan admission and H.264 frame preparation. The Windows CLI and DLL
+still own SDL display selection and the embedding lifecycle. VA-API and
+D3D11VA use their own device setup and staged transfer paths.
+
+### Linux offscreen export
+
+An offscreen run on Devuan 6 used an extracted Ubuntu dynamic FreeJ CLI
+with private compatibility libraries, Intel ADL GT2 (`8086:46a6`), i915
+and Mesa 25.0.7. It compared explicit CPU and Vulkan composition for one
+native-size moving clip with audio at 60 fps. Each size used a separate
+60-frame warmup and three alternating pairs of fresh 600-frame lossless
+FFV1 exports. Process wall time includes load, readback, drain, mux and
+exit. Decoded pixels, PCM and packet timing matched within each pair.
+The compositor used a 512 MiB payload budget for this run.
+
+| Canvas | CPU median wall time | Vulkan median wall time | Reduction across pairs |
+| --- | ---: | ---: | ---: |
+| 1920 × 1080 | 22.27 s | 16.53 s | 24.06–25.76% |
+| 3840 × 2160 | 96.89 s | 64.17 s | 30.90–33.77% |
+
+Offscreen correctness checks on that adapter also exercised mixed
+CPU/Vulkan layers, explicit native effects and picture fades, staged NV12
+readback and VA-API H.264. The timings above apply only to the single-layer
+FFV1 export. Display, mixed-layer performance and automatic qualification
+require their own measurements.
 
 ## Local software matrix
 
@@ -295,9 +348,10 @@ control retains its 5% regression limit.
 | All except 3 | Across all six modes, 111 process CPU observations are missing across 53 cohorts |
 
 Across all controls, 102 mode/cohort comparisons disagreed in p95 direction.
-Native Vulkan is outside this table because the tested Windows target lacks a
-GPU-enabled FreeJ install. The existing native software runs leave physical
-Vulkan benefit unknown.
+The Windows machine used for these historical browser trials had no
+GPU-enabled FreeJ installation at the time. This table covers the browser
+route. The later [Linux offscreen export results](#linux-offscreen-export)
+cover native Vulkan file delivery separately.
 
 To reproduce the table, build a private JSON inventory with a `receipts` list.
 Each entry has a zero-based `index`, `raw` and `host` file references, and
@@ -322,12 +376,15 @@ verified host memory stability. The browser results above
 record additional exclusions for export, incomplete controls, deadline misses
 and inconsistent repetitions. The measured Windows browser route supplies no
 native Vulkan result. Native Vulkan's software checks establish exact output
-and recovery. Physical native performance remains unverified.
+and recovery. The [Linux offscreen export results](#linux-offscreen-export)
+measure file delivery on one physical adapter. Native display performance
+still requires the qualification measurements below.
 
 An explicit WebGL 2 or Vulkan request remains available on supported builds.
 The Linux and browser `auto` paths use CPU after capability discovery.
-Browser `renderer: 'cpu'` and native `--gpu off` skip GPU discovery and use
-the same CPU renderers. Reference exports use CPU by default. Eligible saved
+Browser `renderer: 'cpu'` and native `--gpu=off` select CPU composition.
+SDL presentation follows the platform's display policy. Reference exports
+use CPU by default. Eligible saved
 timelines can opt into Vulkan composition before encoding. Static builds use CPU.
 On Windows, [display selection](windows.md#use-vulkan-or-direct3d) is separate
 from composition. The selector uses local evidence and bounded
@@ -363,7 +420,8 @@ forced p95 completion regressed all twelve scene/size pairs. Only 1080p single,
 tiles and history had measured GPU draws; the other forced workloads performed
 CPU composition, including all 4K cases. Vulkan stress payload/RSS medians were
 stable, while CPU/auto showed small resident growth requiring investigation
-before qualification. Physical x86_64/ARM64 benefit remains unknown.
+before qualification. That software matrix supplies no physical display
+result on either x86_64 or ARM64.
 
 ## Plan B native acceptance lane
 
@@ -374,10 +432,12 @@ neither runs this lane nor changes any requirement above. The shipped automatic
 qualification table remains empty. A passing proposed report still needs
 independent review; it cannot change runtime eligibility by itself.
 
-Windows timeline playback supports explicit Vulkan composition. The display
-probe checks presentation only. Use `--timings` to confirm timeline draws.
-The standalone Windows show mixer still uses the CPU. Timeline measurements
-cannot establish a performance baseline for that mixer.
+Windows timeline playback supports explicit Vulkan composition. Use
+`--timings` for timeline draws and `--gpu-info` for the display probe.
+With explicit Vulkan, an eligible standalone show can composite and
+present clear frames on one device. The Windows indexed export and DLL
+frame callbacks still produce CPU-composed pixels. Keep timeline,
+standalone live display and indexed delivery as separate measurements.
 
 ### Freeze the native run before measuring
 
@@ -436,8 +496,8 @@ implemented and reviewed.
 |---|---|
 | Existing native qualification | Run the unchanged moving multilayer, single-layer control, size, mixed-effect, recovery and two-output gates above. The Plan B show does not replace them. |
 | Matched CPU changes | Pair the exact earlier and candidate native builds at the same full-quality inputs and pacing policy. Isolate deadline versus explicit legacy pacing, ordinary versus eligible still handling, and eager versus clear-first drawing where separately reviewed controls exist. Current Windows still archives remain unaudited; do not label them cached. |
-| Presentation only | Retain CPU raster/filter/composition work, count the completed-canvas upload and actual presents. This is not device composition or vector acceleration. |
-| Composition / vectors / effects | Admit each separately only when implemented, whole-frame supported, bounded, and exact recovery is available before GPU recording. Preserve retained inputs/tape for CPU fallback without rerunning JS or stateful effects. Current Plan B designs remain proposed. |
+| Presentation only | Retain CPU raster/filter/composition work, count the completed-canvas upload and actual presents. Record device composition and vector acceleration in their own lanes. |
+| Composition / vectors / effects | Treat eligible clear-frame live composition as its own path. Admit vector or effect acceleration separately when implemented, bounded and exact recovery is available. Preserve retained inputs for CPU fallback without rerunning JS or stateful effects. |
 | Combined | Use the same quality, inputs, clock and physical device as the individual lanes. Include all uploads, temporary targets, source generations, synchronization and fallback reasons. No attribution from unrelated machines. |
 | Pixel validation | Compare separately at matched native sample times against independently retained CPU frames. Preserve all 300/600 frame indices, cue sheets, native absolute differences, maximum/mean channel errors, counts and worst coordinates. No validation download belongs in display measurements. |
 | Paced display / uncapped throughput / completion | Separate cohorts. Service time excludes intentional wait; release-to-return and release-to-completion include debt. Completion uses a real resource drain without readback. A present return cannot stand for completion or scanout. |

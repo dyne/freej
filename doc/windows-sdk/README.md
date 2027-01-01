@@ -66,9 +66,11 @@ Return zero for the next frame or nonzero to end with `FREEJ_STOPPED`.
 Your app controls presentation timing. Frame `index` starts at zero and
 its time in seconds is `index / (double)fps`.
 
-Both render calls accept dimensions from 1 to 4096, integer rates from
-1 to 240 fps and up to one day of frames. Each `run(0)` emits one frame.
-Rendering stops at the requested count and fails if the show ends early.
+Standalone render and frame requests accept dimensions from 1 to 4096,
+integer rates from 1 to 240 fps and up to one day of frames. Each `run(0)`
+emits one frame. Rendering stops at the requested count and fails if the
+show ends early. Saved-project export takes dimensions and timing from the
+project.
 
 ## Use Vulkan for playback
 
@@ -81,11 +83,17 @@ $env:FREEJ_GPU = 'vulkan'
 Remove-Item Env:FREEJ_GPU
 ```
 
-Use `auto`, `vulkan`, `direct3d12`, `direct3d11` or `off`. A forced driver
-that cannot draw returns `FREEJ_ERROR`. Read `freej_error()` for details.
-With `FREEJ_GPU=vulkan`, the player and exporter can composite timeline
-clips on the GPU. Use the main thread for Vulkan. Titles, effects and
-Lanczos scaling use the CPU. Standalone shows draw on the CPU.
+Use `auto`, `vulkan`, `direct3d12`, `direct3d11` or `off`. If playback
+cannot open a forced driver, read `freej_error()`. Set `FREEJ_GPU=off` for
+software playback and composition.
+
+With `FREEJ_GPU=vulkan`, an eligible standalone show can composite and
+present clear frames on one Vulkan device. `freej_render` and
+`freej_frames` use CPU composition for the indexed pixels they return.
+Eligible saved-project playback and export can use Vulkan composition
+when explicitly requested. CPU-rasterised titles and scripts can contribute
+layers to that composition. See the [Windows GPU guide](https://github.com/dyne/freej/blob/master/doc/windows.md#use-vulkan-or-direct3d)
+for eligibility, the 64 MiB editor budget and fallback diagnostics.
 
 ## Play or render a timeline
 
@@ -130,8 +138,10 @@ int status = freej_render_project_ex("live.yaml", "delivery.mkv",
 
 For a standalone show, use `freej_render_ex("show.js", "show.mkv", 320, 192, 25, 100, FREEJ_H264)`.
 H.264 uses even dimensions and loses some detail. FreeJ tries Quick Sync,
-NVENC, AMF and then software x264. See [encoder selection](https://github.com/dyne/freej/blob/master/doc/windows.md#encode-h264)
-to require a specific encoder.
+NVENC, AMF and then software x264. Set `FREEJ_H264_ENCODER=libx264` to
+require software encoding. A forced encoder failure is available through
+`freej_error()`. See [encoder selection](https://github.com/dyne/freej/blob/master/doc/windows.md#encode-h264)
+for the hardware encoder names and optional NV12 readback.
 
 ### Create an edit from a movie
 
@@ -172,5 +182,8 @@ Keep `share` beside `bin` for the review font and its licence. Include the
 notices in `licenses`, `btrack`, `lunasvg` (when included) and `provenance`.
 The latter contains source pins, build patches, plugin records
 and `runtime.json` with DLL owners, licences and MSYS2 source recipes.
+Check `license_text_status` in that inventory. When the source package
+provided no licence text, the inventory records the licence identifiers
+and source recipe for that component.
 The [source repository](https://github.com/dyne/freej) contains the build
 scripts. Use the revision for your release.
