@@ -267,9 +267,10 @@ class VersionWorkflow(unittest.TestCase):
             "group": "freej-website-${{ github.event.pull_request.number || github.run_id }}",
             "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
         })
-        steps = website["jobs"]["build"]["steps"]
+        web = load_yaml(SOURCE / ".github/workflows/wasi-web.yml")
+        steps = web["jobs"]["build"]["steps"]
         cache, = [s for s in steps if s.get("uses", "").startswith("actions/cache@")]
-        build, = [s for s in steps if s.get("id") == "web_wasi"]
+        build, = [s for s in steps if "scripts/prepare-wasi-web.sh" in s.get("run", "")]
         self.assertLess(steps.index(cache), steps.index(build))
         self.assertEqual(cache["with"]["path"], build["env"]["FREEJ_MOZJS_DOWNLOAD_CACHE"])
         self.assertNotIn("restore-keys", cache["with"])
@@ -301,6 +302,13 @@ class VersionWorkflow(unittest.TestCase):
         bump = "contains(fromJSON('[\"patch\",\"minor\",\"major\"]'), needs.version.outputs.bump)"
         master_push = "github.event_name == 'push' && github.ref == 'refs/heads/master'"
         self.assertEqual(build["if"], master_push + " && " + bump)
+        web_permissions = {"contents": "read", "attestations": "read", "pages": "read"}
+        self.assertEqual(workflow["jobs"]["wasi-web"], {
+            "if": build["if"],
+            "needs": "version",
+            "uses": "./.github/workflows/wasi-web.yml",
+            "permissions": web_permissions,
+        })
         self.assertEqual(workflow["jobs"]["windows"], {
             "if": master_push + " && !" + bump,
             "needs": "version",
@@ -308,9 +316,11 @@ class VersionWorkflow(unittest.TestCase):
             "with": {"version": ""},
         })
         publish = workflow["jobs"]["publish"]
-        self.assertEqual(set(publish["needs"]), {"version", "build"})
+        self.assertEqual(set(publish["needs"]), {"version", "build", "wasi-web"})
         self.assertNotIn("if", publish)
-        self.assertEqual(publish["permissions"], {"contents": "write"})
+        self.assertEqual(publish["permissions"], {
+            "contents": "write", "attestations": "write", "id-token": "write",
+        })
         self.assertEqual(native["on"]["push"], {"tags-ignore": ["mozjs-sdk-*"]})
         self.assertEqual(native["concurrency"], {
             "group": "freej-linux-native-${{ github.event.pull_request.number || github.run_id }}",
@@ -432,11 +442,31 @@ class VersionWorkflow(unittest.TestCase):
             {"name": asset, "path": "${{ runner.temp }}/packages"}
             for asset in ["release-musl", "release-windows"]
         ])
-        self.assertEqual(downloads[2:], [{
+        self.assertEqual(downloads[2], {
             "pattern": "release-ubuntu-dynamic-*",
             "merge-multiple": "true",
             "path": "${{ runner.temp }}/packages",
+        })
+        self.assertEqual(downloads[3:], [{
+            "name": "freej-wasi-web", "path": "${{ runner.temp }}/packages",
         }])
+
+        website = load_yaml(SOURCE / ".github/workflows/website.yml")
+        self.assertEqual(set(website["jobs"]), {"build", "deploy"})
+        self.assertEqual(website["jobs"]["deploy"]["needs"], "build")
+        site_build = website["jobs"]["build"]
+        self.assertEqual(site_build["uses"], workflow["jobs"]["wasi-web"]["uses"])
+        self.assertEqual(site_build["permissions"], web_permissions)
+        self.assertEqual(site_build["with"], {"use_pages_path": "${{ github.event_name != 'pull_request' }}"})
+        web = load_yaml(SOURCE / ".github/workflows/wasi-web.yml")
+        self.assertEqual(web["on"]["workflow_call"]["inputs"]["use_pages_path"]["default"], "false")
+        web_steps = web["jobs"]["build"]["steps"]
+        self.assertEqual(web_steps[0]["with"]["ref"], "${{ github.sha }}")
+        browser, = [step for step in web_steps if "--webgl-required" in step.get("run", "")]
+        archive, = [step for step in web_steps if "tar -czf web-release/freej-wasi-web.tar.gz" in step.get("run", "")]
+        upload, = [step for step in web_steps if step.get("with", {}).get("name") == "freej-wasi-web"]
+        self.assertLess(web_steps.index(browser), web_steps.index(archive))
+        self.assertLess(web_steps.index(archive), web_steps.index(upload))
 
         producer = load_yaml(SOURCE / '.github/workflows/mozjs-sdk.yml')
         self.assertEqual(set(producer['on']), {'schedule', 'workflow_dispatch'})

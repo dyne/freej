@@ -54,7 +54,7 @@ Removing the element stops playback.
 ### Host a specific build
 
 The hosted module follows the current site build. To pin a version, download
-`freej-wasi-web.tar.gz` from a [FreeJ WASI web bundle](https://github.com/dyne/freej/releases?q=freej-wasi-web).
+`freej-wasi-web.tar.gz` from a [FreeJ release](https://github.com/dyne/freej/releases/latest).
 Extract it beside your page and change the module URL to
 `./freej-wasi-web/embed.mjs`. Keep the three modules and `freej-web.wasm`
 together. The [hosting notes](https://github.com/dyne/freej/blob/master/website/live/README.md#hosting)

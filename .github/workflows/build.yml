@@ -290,6 +290,10 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+      - name: Trust the musl job checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD
       - name: Install pinned target SDK
         id: musl
         uses: dyne/musl-action@abc4ba007dfe8305b78ca772445db4418090e64f

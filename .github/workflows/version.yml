@@ -88,6 +88,15 @@ jobs:
     with:
       version: ${{ needs.version.outputs.nextStrict }}
 
+  wasi-web:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && contains(fromJSON('["patch","minor","major"]'), needs.version.outputs.bump)
+    needs: version
+    uses: ./.github/workflows/wasi-web.yml
+    permissions:
+      contents: read
+      attestations: read
+      pages: read
+
   windows:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master' && !contains(fromJSON('["patch","minor","major"]'), needs.version.outputs.bump)
     needs: version
@@ -96,11 +105,13 @@ jobs:
       version: ''
 
   publish:
-    needs: [version, build]
+    needs: [version, build, wasi-web]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+      attestations: write
+      id-token: write
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -120,7 +131,19 @@ jobs:
           pattern: release-ubuntu-dynamic-*
           merge-multiple: true
           path: ${{ runner.temp }}/packages
-      - name: Publish the verified Linux and Windows packages and release notes
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: freej-wasi-web
+          path: ${{ runner.temp }}/packages
+      - name: Verify the tested WASI archive
+        working-directory: ${{ runner.temp }}/packages
+        shell: bash
+        run: sha256sum -- freej-wasi-web.tar.gz | cmp - freej-wasi-web.tar.gz.sha256
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        if: github.repository == 'dyne/freej'
+        with:
+          subject-path: ${{ runner.temp }}/packages/freej-wasi-web.tar.gz
+      - name: Publish the verified Linux, Windows and WASI packages and release notes
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.nextStrict }}

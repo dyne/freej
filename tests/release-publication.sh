@@ -319,12 +319,17 @@ case "$1 $2" in
     'api repos/test/freej/releases/latest') echo v2.0.0 ;;
     'api --paginate') if [[ -f $FIXTURE/draft ]]; then printf 'true\t%s\n' "$GITHUB_SHA"; fi ;;
     'api --method') echo 'Changes by @contributor in #42' ;;
-    'release create') test ! -f "$FIXTURE/draft"; touch "$FIXTURE/draft" ;;
+    'release create')
+        [[ $# == 10 && $3 == v2.0.1 && $4 == --draft ]]
+        test ! -f "$FIXTURE/draft"
+        touch "$FIXTURE/draft"
+        ;;
     'release upload')
-        [[ $# == 12 && $4 == freej-linux-amd64-static.tar.gz && $5 == freej-2.0.1-windows-x86_64-setup.exe &&
+        [[ $# == 13 && $4 == freej-linux-amd64-static.tar.gz && $5 == freej-2.0.1-windows-x86_64-setup.exe &&
            $6 == freej-2.0.1-windows-x86_64-sdk.zip &&
            $7 == freej-ubuntu-24.04-amd64-dynamic.deb && $8 == freej-ubuntu-24.04-arm64-dynamic.deb &&
-           $9 == SHA256SUMS && ${10} == --clobber && ${11} == --repo && ${12} == "$GITHUB_REPOSITORY" ]] || exit 1
+           $9 == freej-wasi-web.tar.gz && ${10} == SHA256SUMS &&
+           ${11} == --clobber && ${12} == --repo && ${13} == "$GITHUB_REPOSITORY" ]] || exit 1
         sha256sum -c SHA256SUMS
         test ! -f "$FIXTURE/fail-upload"
         ;;
@@ -339,6 +344,11 @@ printf 'tested Windows Setup\n' > "packages/$windows_setup"
 windows_sdk=freej-2.0.1-windows-x86_64-sdk.zip
 printf 'tested Windows SDK\n' > "packages/$windows_sdk"
 (cd packages && sha256sum -- "$windows_sdk" > "$windows_sdk.sha256")
+wasi_asset=freej-wasi-web.tar.gz
+mkdir -p fixture-web/freej-wasi-web
+printf 'tested WASI module\n' > fixture-web/freej-wasi-web/freej-web.wasm
+tar -C fixture-web -czf "packages/$wasi_asset" freej-wasi-web
+(cd packages && sha256sum -- "$wasi_asset" > "$wasi_asset.sha256")
 mkdir -p fixture-deb/DEBIAN
 for arch in amd64 arm64; do
     asset="freej-ubuntu-24.04-$arch-dynamic.deb"
@@ -378,6 +388,13 @@ printf 'different SDK\n' > "packages/$windows_sdk"
 if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
 test ! -f draft
 mv sdk.saved "packages/$windows_sdk"
+mv "packages/$wasi_asset" wasi.saved
+if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
+test ! -f draft
+printf 'different WASI bundle\n' > "packages/$wasi_asset"
+if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
+test ! -f draft
+mv wasi.saved "packages/$wasi_asset"
 touch fail-upload
 if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
 test -f draft
@@ -389,12 +406,14 @@ grep -Fq 'fix: preserve frames' notes
 grep -Fq 'Changes by @contributor in #42' notes
 if grep -Eq '## Downloads|static musl package' notes; then exit 1; fi
 grep -Fq 'Build and test results' notes
-test "$(wc -l < packages/SHA256SUMS)" -eq 5
+grep -Fq 'Run FreeJ in the browser' notes
+test "$(wc -l < packages/SHA256SUMS)" -eq 6
 grep -Fq "  $windows_sdk" packages/SHA256SUMS
 grep -Fq '  freej-linux-amd64-static.tar.gz' packages/SHA256SUMS
 grep -Fq "  $windows_setup" packages/SHA256SUMS
 grep -Fq '  freej-ubuntu-24.04-amd64-dynamic.deb' packages/SHA256SUMS
 grep -Fq '  freej-ubuntu-24.04-arm64-dynamic.deb' packages/SHA256SUMS
+grep -Fq "  $wasi_asset" packages/SHA256SUMS
 git tag v2.0.1 HEAD^
 if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
-echo 'Passed archive layout, Windows and Ubuntu asset integrity, release version, notes, draft recovery, and conflicting tag checks.'
+echo 'Passed archive layout, Windows, Ubuntu and WASI asset integrity, release version, notes, draft recovery, and conflicting tag checks.'

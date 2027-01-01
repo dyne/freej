@@ -85,13 +85,16 @@ ends after version selection. Manual dispatch of the release workflow previews
 the version.
 
 The musl job runs the full CTest suite against the calculated release version.
-After the release builds and checks pass, the publish job downloads the
-tested binary packages from that run, generates their SHA-256 checksums, and
-publishes a release tagged at the tested SHA. GitHub provides source archives
-for the tag.
+The WASI job builds the browser bundle at the same commit and runs the same
+Node and Chrome checks as the Pages build. After the release builds and
+checks pass, the publish job downloads the tested packages from that run,
+generates their SHA-256 checksums, and publishes a release tagged at the tested
+SHA. GitHub provides source archives for the tag.
 The static release asset, `freej-linux-amd64-static.tar.gz`, packages the
 tested CLI, script examples and licenses under `freej/`. Its `VERSION` file
 and compiled CLI report the release version.
+The `freej-wasi-web.tar.gz` asset includes the WebAssembly runtime, browser
+modules, examples and licenses under `freej-wasi-web/`.
 
 GitHub generates the PR and contributor notes from the previous tag. The
 release also lists commits made directly on master and links the CI results.

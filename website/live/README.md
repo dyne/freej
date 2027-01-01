@@ -44,11 +44,12 @@ The hosted player follows the current [FreeJ site](https://dyne.org/freej/).
 It fetches the [WASI module](https://dyne.org/freej/freej-live/freej-web.wasm)
 automatically. The binary alone needs a WASI host.
 
-To pin a build, pick a [WASI web release](https://github.com/dyne/freej/releases?q=freej-wasi-web).
-Extract `freej-wasi-web.tar.gz` beside your page and use
+To pin a build, download `freej-wasi-web.tar.gz` from a
+[FreeJ release](https://github.com/dyne/freej/releases/latest).
+Extract it beside your page and use
 `src="./freej-wasi-web/embed.mjs"` on the module script. The
 <a href="./examples/embed.html">standalone example</a> uses local files.
-For a minimal deployment, copy these four assets from the same release.
+For a minimal deployment, copy these four files from the archive.
 
 | File | Serve as | Purpose |
 | --- | --- | --- |
@@ -58,8 +59,8 @@ For a minimal deployment, copy these four assets from the same release.
 | `freej-web.wasm` | `application/wasm` | FreeJ, SpiderMonkey and the effects |
 
 Keep all four files together. For scripted downloads, replace `TAG` in
-`https://github.com/dyne/freej/releases/download/TAG/freej-web.wasm`
-with the full `freej-wasi-web-…` tag. The GitHub release redirect can
+`https://github.com/dyne/freej/releases/download/TAG/freej-wasi-web.tar.gz`
+with the FreeJ version tag. The GitHub release redirect can
 block browser requests across origins. Use the Pages URL above for embeds.
 
 To serve a pinned copy through [jsDelivr](https://www.jsdelivr.com/?docs=gh),

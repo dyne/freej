@@ -26,6 +26,7 @@ fi
 linux_asset=freej-linux-amd64-static.tar.gz
 windows_setup="freej-$version-windows-x86_64-setup.exe"
 windows_sdk="freej-$version-windows-x86_64-sdk.zip"
+wasi_asset=freej-wasi-web.tar.gz
 assets=("$linux_asset" "$windows_setup" "$windows_sdk")
 for arch in amd64 arm64; do
     asset="freej-ubuntu-24.04-$arch-dynamic.deb"
@@ -35,6 +36,7 @@ for arch in amd64 arm64; do
     (cd "$packages" && sha256sum -- "$asset" | cmp - "$asset.sha256")
     assets+=("$asset")
 done
+assets+=("$wasi_asset")
 static_version=$(tar -xOzf "$packages/$linux_asset" freej/VERSION)
 [[ $static_version == "$version" ]]
 (
@@ -44,6 +46,8 @@ static_version=$(tar -xOzf "$packages/$linux_asset" freej/VERSION)
     sha256sum -- "$windows_setup" | cmp - windows-setup.sha256
     test -s "$windows_sdk"
     sha256sum -- "$windows_sdk" | cmp - "$windows_sdk.sha256"
+    test -s "$wasi_asset"
+    sha256sum -- "$wasi_asset" | cmp - "$wasi_asset.sha256"
     sha256sum -- "${assets[@]}" > SHA256SUMS
 )
 
@@ -62,6 +66,8 @@ notes=$(mktemp)
         -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
         -f previous_tag_name="$previous" --jq .body
     printf '\n[Embed FreeJ in a Windows app](%s/%s/blob/%s/doc/windows-sdk/README.md) with the x64 SDK ZIP. FreeJ is licensed under GPL-3.0-or-later.\n' \
+        "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+    printf "\n[Run FreeJ in the browser](%s/%s/blob/%s/website/live/README.md) with \`freej-wasi-web.tar.gz\`.\n" \
         "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
     printf '\n<details><summary>Commits since %s</summary>\n\n' "$previous"
     git log --no-merges --reverse --format='- %s (%h)' "$previous..$GITHUB_SHA"

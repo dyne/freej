@@ -44,6 +44,7 @@ on:
       - tests/show-replay/liquid-emblem*.js
       - .github/workflows/mozjs-wasi-sdk.yml
       - .github/workflows/website.yml
+      - .github/workflows/wasi-web.yml
   push:
     branches: [master]
     paths:
@@ -89,6 +90,7 @@ on:
       - tests/show-replay/liquid-emblem*.js
       - .github/workflows/mozjs-wasi-sdk.yml
       - .github/workflows/website.yml
+      - .github/workflows/wasi-web.yml
   workflow_dispatch:
 
 permissions:
@@ -100,121 +102,13 @@ concurrency:
 
 jobs:
   build:
+    uses: ./.github/workflows/wasi-web.yml
     permissions:
       contents: read
       attestations: read
       pages: read
-    outputs:
-      tag: ${{ steps.web_wasi.outputs.tag }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: website/package-lock.json
-      - name: Read Pages URL
-        if: github.event_name != 'pull_request'
-        id: pages
-        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
-      - run: npm ci
-        working-directory: website
-      - name: Cache locked WASI toolchain and source downloads
-        id: wasi-inputs
-        uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        with:
-          path: ${{ runner.temp }}/wasi-inputs
-          key: freej-wasi-inputs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/mozjs-probe/wasi.lock', 'tests/native-ci.lock', 'tests/wasi-graphics.lock') }}
-      - name: Build the verified FreeJ WASI web package
-        id: web_wasi
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FREEJ_CI_JOBS: '4'
-          FREEJ_MOZJS_DOWNLOAD_CACHE: ${{ runner.temp }}/wasi-inputs
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends autotools-dev clang lld llvm m4 meson ninja-build patch pkgconf
-          bash scripts/prepare-wasi-web.sh "$RUNNER_TEMP/wasi-build" "$RUNNER_TEMP/freej-wasi-web"
-          cp -R "$RUNNER_TEMP/freej-wasi-web" website/public/freej-live
-          tag=$({
-            sha256sum "$RUNNER_TEMP/freej-wasi-web/deployment.json" | cut -d' ' -f1
-            git ls-files -z -- COPYING website/live website/package-lock.json scripts/*-wasi-web.sh \
-            .agents/skills/freej/references/svg.md \
-            src/wasm src/vector_painter.* src/geo_path.cpp src/include/geo_path.h src/rgba_pixels.h src/frei0r_pixels.h \
-            src/engine/frei0r_effect_audit.h src/engine/still_effect_audit.h src/engine/linear_blend.h \
-            src/engine/portable_operations.h src/gpu/shaders tools/gpu/shader-operations.mjs \
-            src/svg_raster_js.h src/svg_raster_placement.h \
-            tests/gpu/color.py tests/gpu/transition.py tests/gpu/spatial.py tests/gpu/fusion.py tests/gpu/shader-checker.json \
-            src/svg_document.* src/svg_pixels.h cmake/LunaSVG.cmake lib/lunasvg \
-            .github/workflows/website.yml .github/workflows/mozjs-wasi-sdk.yml \
-            tests/*wasi* tests/mozjs-probe/*.lock tests/mozjs-probe/lean.options tests/mozjs-probe/no-wasm.patch tests/mozjs-inputs.sh tests/mozjs_sdk.py \
-            tests/native-ci.lock tests/svg/renderer-contract.svg tests/show-replay/*wasi* \
-            tests/show-replay/liquid-emblem*.js | xargs -0 sha256sum
-          } | sha256sum | cut -c1-24)
-          echo "tag=freej-wasi-web-$tag" >> "$GITHUB_OUTPUT"
-      - name: Save only the SHA256-checked input archives
-        if: steps.wasi-inputs.outputs.cache-hit != 'true'
-        run: |
-          work="$RUNNER_TEMP/wasi-build"
-          # A source bootstrap downloads the same toolchain in the producer tree.
-          sdk="$work/inputs"
-          if [[ -d "$work/producer" ]]; then sdk="$work/producer/inputs"; fi
-          mkdir -p "$RUNNER_TEMP/wasi-inputs"
-          cp "$sdk"/wasi-sdk-*.tar.gz "$work"/smoke/inputs/* "$work"/smoke/graphics/inputs/* "$RUNNER_TEMP/wasi-inputs/"
-      - run: npm run build
-        working-directory: website
-        env:
-          BASE_PATH: ${{ github.event_name == 'pull_request' && '/freej/' || format('{0}/', steps.pages.outputs.base_path) }}
-      - name: Test the Node ABI, deployed assets and CPU browser
-        working-directory: website
-        env:
-          BASE_PATH: ${{ github.event_name == 'pull_request' && '/freej/' || format('{0}/', steps.pages.outputs.base_path) }}
-        run: |
-          node --disable-warning=ExperimentalWarning live/tests/runtime.mjs "$RUNNER_TEMP/freej-wasi-web"
-          node live/tests/shader-operations.mjs "$RUNNER_TEMP/freej-wasi-web"
-          FREEJ_TEST_WASM="$RUNNER_TEMP/freej-wasi-web/freej-web.wasm" \
-            node --test live/tests/renderer-selection.mjs live/tests/frame-view.mjs live/tests/frame-graph.mjs
-          node live/tests/deployment.mjs .vitepress/dist/freej-live
-          FREEJ_BROWSER_RENDERER_SELECTION=1 node live/tests/browser.mjs .vitepress/dist "$BASE_PATH"
-      - name: Require actual WebGL 2 presentation in Chrome
-        working-directory: website
-        env:
-          BASE_PATH: ${{ github.event_name == 'pull_request' && '/freej/' || format('{0}/', steps.pages.outputs.base_path) }}
-        run: |
-          node live/tests/browser.mjs .vitepress/dist "$BASE_PATH" --webgl-required
-          for control in break-presentation-shader disable-webgl; do
-            case "$control" in
-              break-presentation-shader) code=webgl2-shader ;;
-              disable-webgl) code=webgl2-unavailable ;;
-            esac
-            log="$RUNNER_TEMP/browser-$control.log"
-            if node live/tests/browser.mjs .vitepress/dist "$BASE_PATH" --webgl-required "--$control" >"$log" 2>&1 ||
-                ! grep -Fq "WebGL-required presentation failed [$code]" "$log"; then
-              cat "$log"
-              exit 1
-            fi
-            grep -F "WebGL-required presentation failed [$code]" "$log"
-          done
-      - name: Package the tested archive and standalone browser files
-        run: |
-          cd "$RUNNER_TEMP"
-          mkdir web-release
-          tar -czf web-release/freej-wasi-web.tar.gz freej-wasi-web
-          cp freej-wasi-web/{embed.mjs,player.mjs,worker.mjs,freej-web.wasm} web-release/
-          cd web-release
-          sha256sum -- freej-wasi-web.tar.gz *.mjs freej-web.wasm > SHA256SUMS
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: freej-wasi-web
-          path: ${{ runner.temp }}/web-release/
-          if-no-files-found: error
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
-        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
-        with:
-          path: website/.vitepress/dist
+    with:
+      use_pages_path: ${{ github.event_name != 'pull_request' }}
 
   deploy:
     needs: build
@@ -232,57 +126,3 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
-
-  publish-web-wasi:
-    needs: build
-    if: github.repository == 'dyne/freej' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      attestations: write
-      id-token: write
-    concurrency:
-      group: freej-wasi-web-release
-      cancel-in-progress: false
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ needs.build.outputs.tag }}
-    steps:
-      - name: Find an unpublished web package
-        id: candidate
-        run: |
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo 'publish=true' >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        if: steps.candidate.outputs.publish == 'true'
-        with:
-          name: freej-wasi-web
-          path: ${{ runner.temp }}/web-release
-      - name: Check release files against the tested package
-        if: steps.candidate.outputs.publish == 'true'
-        run: |
-          cd "$RUNNER_TEMP/web-release"
-          sha256sum --check SHA256SUMS
-          for file in embed.mjs player.mjs worker.mjs freej-web.wasm; do
-            tar -xOzf freej-wasi-web.tar.gz "freej-wasi-web/$file" | cmp - "$file"
-          done
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
-        if: steps.candidate.outputs.publish == 'true'
-        with:
-          subject-path: ${{ runner.temp }}/web-release/*
-      - name: Publish the tested WASI web bundle
-        if: steps.candidate.outputs.publish == 'true'
-        run: |
-          gh release create "$TAG" "$RUNNER_TEMP"/web-release/* --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --prerelease --latest=false --title "FreeJ WASI web bundle" \
-            --notes-file - <<'NOTES'
-          [Embed FreeJ in a page](https://dyne.org/freej/guide/browser.html#embed-freej-in-your-page)
-          or [try the example](https://dyne.org/freej/freej-live/examples/embed.html).
-
-          To pin this build, serve `embed.mjs`, `player.mjs`, `worker.mjs` and
-          `freej-web.wasm` together. Use the hosted player for a direct browser import.
-
-          `freej-wasi-web.tar.gz` includes the same files, browser and Node examples,
-          licences and the API reference for all 172 CPU frei0r effects.
-          NOTES
