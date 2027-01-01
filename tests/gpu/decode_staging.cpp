@@ -27,6 +27,18 @@ std::vector<AVFrame*> held;
 void check(bool value,const char *label){if(!value)throw std::runtime_error(label);}
 void release_marker(void *,std::uint8_t *data){++released;av_free(data);}
 void clear_pending(){av_frame_free(&pending);}
+void expect_direct_denial(MovieDecoder &movie,freej_media::DecodeBackend backend,const char *device) {
+  const auto opened=input_opens,devices=device_creates,copies=transfers;
+  MovieDecoder::DecodeOptions options;
+  options.backend=backend;
+  options.direct_import=true;
+  options.device=device;
+  check(!movie.open("/unopened/input",options),"direct request accepted");
+  check(movie.last_error()==freej_media::decode_import_reason,"missing import boundary");
+  check(input_opens==opened && device_creates==devices && transfers==copies,
+        "direct request performed input, device or transfer work");
+  check(!movie.decode_report().imported_frames,"failed import counter");
+}
 }
 extern "C" int __wrap_avformat_open_input(AVFormatContext **out,const char *url,const AVInputFormat *format,AVDictionary **options) {
   ++input_opens;return __real_avformat_open_input(out,url,format,options);
@@ -78,16 +90,14 @@ int main(int argc,char **argv)try {
   check(argc==4,"clip prefix software|staged|delayed|error|receive-error|direct");
   const std::string mode=argv[3],prefix=argv[2];
   if(mode=="direct") {
-    check(!freej_media::decode_direct_import_supported,"unsupported import admitted");
-    for(const char *device:{"/freej-unverifiable-device","/freej-incompatible-device"}) {
-      MovieDecoder movie;MovieDecoder::DecodeOptions options;
-      options.backend=freej_media::DecodeBackend::vaapi;options.direct_import=true;options.device=device;
-      check(!movie.open("/unopened/input",options),"direct request accepted");
-      check(movie.last_error()==freej_media::decode_import_reason,"missing import boundary");
-      check(!input_opens && !device_creates,"direct request performed input/device work");
-      check(!movie.decode_report().imported_frames,"failed import counter");
-    }
-    std::cout<<"PASS private direct requests rejected before input; device identity unavailable; "
+    MovieDecoder movie;
+    using Backend=freej_media::DecodeBackend;
+    expect_direct_denial(movie,Backend::vaapi,"/dev/dri/renderD128");
+    expect_direct_denial(movie,Backend::vaapi,"/dev/dri/renderD129");
+    expect_direct_denial(movie,Backend::vaapi,"same-adapter-name");
+    expect_direct_denial(movie,Backend::d3d11va,"same-adapter-name");
+    expect_direct_denial(movie,Backend::d3d11va,"0");
+    std::cout<<"PASS direct requests rejected before input or device work across backend/device hints; "
              <<freej_media::decode_import_reason<<'\n';return 0;
   }
   check(mode=="software" || mode=="staged" || mode=="delayed" || mode=="error" || mode=="receive-error","mode");
@@ -134,6 +144,12 @@ int main(int argc,char **argv)try {
       check(report.pixel_format==(delayed ? "d3d11" : synthetic ? "vaapi" : "nv12"),"actual decoded frame format");
       ++count;
       check(delayed ? released==0 : released==created,"reference release timing");
+      if(delayed && count==1) {
+        // A denied reopen must leave the active decoder and its retained
+        // AVFrames alone while it continues down the staging path.
+        expect_direct_denial(movie,freej_media::DecodeBackend::d3d11va,"0");
+        check(released==0 && created==1,"denied reopen released the outstanding source");
+      }
       trace<<"frame="<<count<<" pts="<<frame.timestamp<<" transfers="<<transfers
            <<" staged="<<report.staged_frames<<" imported="<<report.imported_frames
            <<" created="<<created<<" released="<<released<<"\n";

@@ -170,10 +170,13 @@ def compare_nv12(name, project, width, height, frames, samples, *, eligible=True
         assert report["video_encoder_nv12_input_copy_bytes"] == (logical if chosen else 0), report
         assert report["video_encoder_vaapi_uploads"] == report["video_encoder_vaapi_upload_bytes"] == 0, report
         if mode == "vulkan":
+            assert report["video_encoder_surface_share_reason"] == "sdl-gpu-public-export-unavailable", report
             assert report["composition_gpu_frames"] == frames, report
             assert report["composition_gpu_nv12_frames"] == (frames if chosen else 0), report
             assert report["composition_gpu_readback_logical_bytes"] == (logical if chosen else rgb), report
             assert report["composition_gpu_readback_bytes"] == report["composition_gpu_readback_copy_bytes"] == (actual if chosen else rgb), report
+        else:
+            assert "video_encoder_surface_share_reason" not in report, report
         captured[label] = tap.read_bytes()
         assert len(captured[label]) == logical, (label, len(captured[label]), logical)
     for label, preencode in captured.items():
