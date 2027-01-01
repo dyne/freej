@@ -10,7 +10,9 @@
 #include <mixer.h>
 #include <parameter.h>
 #include <blitter.h>
+#ifndef FREEJ_WINDOWS_SHOW_HOST
 #include "../../lib/sdl_gfx/SDL_imageFilter.h"
+#endif
 
 namespace freej_gpu {
 namespace {
@@ -39,6 +41,12 @@ const LinearMode *linear_mode(const std::string &name) {
 // Bind admission to the actual registered function, not a caller-controlled
 // name. Builds with different historical SIMD arithmetic remain on CPU.
 bool qualified_linear(const LinearMode &mode,blit_f *callback) {
+#ifdef FREEJ_WINDOWS_SHOW_HOST
+  // The standalone mixer has no registered legacy linear callbacks.
+  (void)mode;
+  (void)callback;
+  return false;
+#else
   if(SDL_imageFilterMMXdetect())return false;
   static const auto profiles=[] {
     std::array<blit_f*,6> result{};Blitter builtins;setup_linear_blits(&builtins);
@@ -50,6 +58,7 @@ bool qualified_linear(const LinearMode &mode,blit_f *callback) {
   }();
   const auto &profile=profiles[&mode-linear_modes];
   return callback && callback==profile;
+#endif
 }
 int qualify_blend() {
   bool scalar=true,simd=true;

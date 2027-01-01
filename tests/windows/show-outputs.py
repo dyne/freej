@@ -109,13 +109,21 @@ def check(exe, root, size):
         stats = root / (mode + '.jsonl')
         visible = mode in ('render', 'live')
         options = [] if mode == 'default' else ['--monitor', mode]
-        run('--frame-stats=' + str(stats), *export, *options, '-o', path,
+        run('--frame-stats=' + str(stats), '--gpu=off', *export, *options, '-o', path,
             SDL_VIDEO_DRIVER='dummy' if visible else 'no-such-display')
         pixels, pts = decode(path)
         assert pixels == expected and pts == [0, .033, .067, .100], (exe, mode, pts)
         frames = [json.loads(line) for line in stats.read_text().splitlines()]
         presented = [f for f in frames if f['type'] == 'frame' and f['inclusive_ns']['present']]
         assert len(presented) == (4 if visible else 0), (exe, mode, len(presented))
+        if not size:
+            reads = [(f['pixel_observer'], f['source_frame'], f['counts']['bytes'])
+                     for f in frames if f.get('pixel_observer') and f['stage'] == 'transfer']
+            observers = ('export', 'monitor') if visible else ('export',)
+            assert reads == [(observer, n, 0) for n in range(4) for observer in observers], reads
+            packed = [(f['pixel_observer'], f['source_frame'], f['counts']['bytes'])
+                      for f in frames if f.get('pixel_observer') and f['stage'] == 'pack']
+            assert packed == [('export', n, 16 * 16 * 4) for n in range(4)], packed
 
     if not size:  # The portable Windows driver queues a close just after picture zero.
         stats = root / 'closed.jsonl'
@@ -125,14 +133,46 @@ def check(exe, root, size):
         frames = [json.loads(line) for line in stats.read_text().splitlines()]
         assert sum(bool(f['inclusive_ns']['present']) for f in frames if f['type'] == 'frame') == 1
 
+        # Exercise the actual movie decoder and JS drawing layer through the
+        # standalone host's ordered sampling and filtering boundary.
+        movie_color = bytes.fromhex('174b95ff')
+        subprocess.run([ffmpeg, '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgba',
+                        '-s', '16x16', '-r', '25', '-i', 'pipe:0', '-c:v', 'ffv1',
+                        '-pix_fmt', 'bgra', 'mixed-movie.mkv'], cwd=root,
+                       input=movie_color * (16 * 16 * 3), check=True, timeout=9)
+        (root / 'mixed.js').write_text('''
+            const movie = new MovieLayer("mixed-movie.mkv");
+            const artwork = new VectorLayer(8, 8);
+            add_layer(movie); add_layer(artwork);
+            movie.start(); artwork.start();
+            artwork.place({x: 2, y: 3, width: 8, height: 8, opacity: 0.5});
+            let calls = 0;
+            artwork.draw(g => { ++calls; g.clear(0xb81249ff); });
+            run(0);
+            if (calls !== 1) throw Error("artwork callback count");
+            quit();
+        ''', encoding='utf-8')
+        mixed = root / 'mixed.rgba'
+        run('-j', 'mixed.js', FREEJ_SHOW_CAPTURE=str(mixed))
+        overlay_color = bytes((104, 46, 111, 255))
+        row = movie_color * 2 + overlay_color * 8 + movie_color * 6
+        assert mixed.read_bytes() == movie_color * (16 * 3) + row * 8 + movie_color * (16 * 5)
+
     for pacing in ('legacy', 'deadline'):
         path = root / ('capture-' + pacing + '.mkv')
         tap = path.with_suffix('.rgba')
-        run(*size, '--pacing=' + pacing, '--record-show', path, '-j', 'show.js', FREEJ_SHOW_CAPTURE=str(tap))
+        stats = path.with_suffix('.jsonl')
+        run('--frame-stats=' + str(stats), '--gpu=off', *size, '--pacing=' + pacing, '--record-show', path,
+            '-j', 'show.js', FREEJ_SHOW_CAPTURE=str(tap))
         pixels, pts = decode(path)
         # Live layers can lag. Compare this exact run with the canvas delivered to SDL.
         assert pixels == tap.read_bytes() and len(pixels) == len(expected), (exe, pacing, pts)
         assert len(pts) == 4 and pts[0] == 0 and all(a < b for a, b in zip(pts, pts[1:])), pts
+        if not size:
+            spans = [json.loads(line) for line in stats.read_text().splitlines()]
+            reads = [(f['pixel_observer'], f['source_frame'], f['counts']['bytes'])
+                     for f in spans if f.get('pixel_observer') and f['stage'] == 'transfer']
+            assert reads == [(observer, n, 0) for n in range(4) for observer in ('recording', 'capture')], reads
         before = path.read_bytes()
         run(*size, '--record-show', path, '-j', 'show.js', ok=False)
         assert path.read_bytes() == before

@@ -1,5 +1,8 @@
 #include "playback.h"
 #include "presenter.h"
+#ifdef FREEJ_GPU_SHOW
+#include "../gpu/show_live.h"
+#endif
 #include "../engine/frame_diagnostics.h"
 #include "../engine/show_tick.h"
 #include "../engine/vector_diagnostics.h"
@@ -23,6 +26,7 @@
 #include <stdexcept>
 #include "show_host.h"
 #include "../show_request.h"
+#include "../show_observation.h"
 #include <numeric>
 extern "C" {
 #include <libavutil/mathematics.h>
@@ -46,6 +50,13 @@ constexpr std::int64_t million = 1000000;
 void check(bool success, const char *what) {
   if (!success) throw std::runtime_error(std::string(what) + ": " + SDL_GetError());
 }
+#ifdef FREEJ_GPU_SHOW
+bool allows_software_framebuffer() {
+  const auto *hint = SDL_GetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION);
+  return !hint || !*hint || !SDL_strcmp(hint,"0") ||
+      !SDL_strcasecmp(hint,"false") || !SDL_strcasecmp(hint,"software");
+}
+#endif
 template<class T, auto Destroy> using Handle = std::unique_ptr<T, decltype(Destroy)>;
 std::int64_t elapsed(Clock::time_point from) {
   return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-from).count();
@@ -509,6 +520,9 @@ struct ShowHost::State {
   Subsystem video;
   Handle<SDL_Window,SDL_DestroyWindow> window{nullptr,SDL_DestroyWindow};
   Presenter presenter;
+#ifdef FREEJ_GPU_SHOW
+  std::unique_ptr<freej_gpu::LiveShow> gpu_show;
+#endif
   freej_mixer::Surface canvas{nullptr,SDL_DestroySurface};
   freej_mixer::Renderer mixer;
   std::unique_ptr<Capture> capture;
@@ -521,6 +535,8 @@ struct ShowHost::State {
   double fps = 25;
   const ShowExport *output = nullptr;
   FrameSink sink;
+  TimelineSink timeline_sink;
+  freej_show::ShowObservation pixels;
   bool cancelled = false;
   std::unique_ptr<ShowWriter> writer;
   std::unique_ptr<freej_show::Monitor> monitor;
@@ -567,10 +583,17 @@ struct ShowHost::State {
           audio->device && event.adevice.which==audio->device)
         throw std::runtime_error("primary audio device was removed during show");
     }
+#ifdef FREEJ_GPU_SHOW
+    if(gpu_show && !stopped)gpu_show->retry(Clock::now());
+#endif
   }
   void size(int width, int height) {
     canvas.reset(SDL_CreateSurface(width, height, freej_mixer::pixel_format()));
     check(bool(canvas), "create show canvas");
+    pixels.reset();
+#ifdef FREEJ_GPU_SHOW
+    if(gpu_show)gpu_show->resize();
+#endif
     if (window) check(SDL_SetWindowSize(window.get(), width, height), "size show window");
     check(SDL_ClearSurface(canvas.get(), 0, 0, 0, 1), "initialize show surface");
   }
@@ -583,8 +606,7 @@ struct ShowHost::State {
     layers.push_back(std::move(layer));
     return result;
   }
-  void render() {
-    if (clear) check(SDL_ClearSurface(canvas.get(),0,0,0,1),"clear show surface");
+  std::vector<freej_mixer::Draw> sample() {
     std::vector<freej_mixer::Draw> draws;
     for (auto *layer : stack) {
       if (!layer->started) continue;
@@ -615,24 +637,78 @@ struct ShowHost::State {
       draws.push_back({frame,layer->placement.box.value_or(box),
         layer->placement.fit,layer->placement.opacity,layer->operation});
     }
-    if (audio) audio->start();
-    if (const auto *failure=mixer.render(canvas.get(),draws)) throw std::runtime_error(failure);
+    return draws;
+  }
+  freej_engine::FrameLease observe_pixels(freej_show::PixelObserver observer) {
+    return pixels.read(observer,[&] {
+      const auto timestamp=std::chrono::microseconds(clock);
+#ifdef FREEJ_GPU_SHOW
+      if(gpu_show)return gpu_show->observe(*canvas,pixels.index(),timestamp,observer);
+#endif
+      return freej_show::ObservedPixels{freej_show::copy_show_pixels(*canvas,pixels.index(),timestamp,observer)};
+    });
+  }
+  void render() {
+    std::optional<freej_show::Presentation> display;
+#ifdef FREEJ_GPU_SHOW
+    if(gpu_show) {
+      const auto result=gpu_show->render(*canvas,[&] {
+        auto draws=sample();
+        if(audio)audio->start();
+        return draws;
+      },clear,capture && capture->trace.is_open(),std::chrono::microseconds(clock));
+      if(result==freej_gpu::LiveShow::Display::presented) {
+        int width=0,height=0;
+        check(SDL_GetWindowSizeInPixels(window.get(),&width,&height),"size Vulkan display");
+        SDL_Rect box{0,0,width,height};
+        if(width>0 && height>0)contain_layout_rect(box,canvas->w,canvas->h);
+        display=freej_show::Presentation{width,height,box};
+      } else if(result==freej_gpu::LiveShow::Display::deferred)display=freej_show::Presentation{};
+      else gpu_show.reset();
+    } else
+#endif
+    {
+      if (clear) check(SDL_ClearSurface(canvas.get(),0,0,0,1),"clear show surface");
+      const auto draws=sample();
+      if (audio) audio->start();
+      if (const auto *failure=mixer.render(canvas.get(),draws)) throw std::runtime_error(failure);
+    }
+    if(timeline_sink) {
+      if(!timeline_sink(*canvas,static_cast<int>(exported))) {
+        cancelled=true;
+        stop();
+      }
+      return;
+    }
+    using freej_show::PixelObserver;
+    pixels.publish(std::uint64_t(output?exported:live_frame));
     if (sink) {
-      if (!sink(*canvas, static_cast<int>(exported))) {
+      if (!sink(observe_pixels(PixelObserver::frames), static_cast<int>(exported))) {
         cancelled = true;
         stop();
       }
       return;
     }
     if (writer) {
-      monitor->present(*canvas, exported);
+      const auto frame=observe_pixels(PixelObserver::export_file);
+      const auto view=freej_show::show_pixel_surface(*frame);
+      if(monitor->active()) {
+        const auto displayed=observe_pixels(PixelObserver::monitor);
+        auto display_view=freej_show::show_pixel_surface(*displayed);
+        monitor->present(*display_view,exported);
+      }
       freej_engine::observation::Phase writing(freej_engine::observation::Stage::writer);
-      writer->write(*canvas, static_cast<int>(exported));
+      writer->write(*view, static_cast<int>(exported));
       return;
     }
-    freej_engine::observation::Phase presenting(freej_engine::observation::Stage::present);
-    const auto [width, height, destination] = presenter.present(*window, *canvas);
-    if (recording) recording->capture(*canvas, fps);
+    freej_engine::observation::Phase presenting(freej_engine::observation::Stage::present,!display);
+    if(!display)display=presenter.present(*window,*canvas);
+    const auto [width, height, destination] = *display;
+    if(recording) {
+      const auto frame=observe_pixels(PixelObserver::recording);
+      auto view=freej_show::show_pixel_surface(*frame);
+      recording->capture(*view,fps);
+    }
     if (capture && capture->trace && primary) {
       const auto &picture=primary->movie->current;
       Source *second=nullptr;
@@ -644,20 +720,20 @@ struct ShowHost::State {
         << (!second || second->current.pixels.empty() ? 0 : second->current.pixels[0]) << ','
         << width << ',' << height << ',' << destination.x << ',' << destination.y << ','
         << destination.w << ',' << destination.h << '\n';
-      std::vector<unsigned char> pixels(std::size_t(canvas->w)*canvas->h*4);
-      check(SDL_ConvertPixels(canvas->w,canvas->h,canvas->format,canvas->pixels,canvas->pitch,
-        SDL_PIXELFORMAT_RGBA32,pixels.data(),canvas->w*4),"capture scripted playback");
-      capture->frames.write(reinterpret_cast<const char *>(pixels.data()),pixels.size());
+      const auto frame=observe_pixels(PixelObserver::trace);
+      std::vector<std::uint8_t> rgba;
+      freej_show::show_rgba(*frame,rgba,pixels.index(),PixelObserver::trace);
+      capture->frames.write(reinterpret_cast<const char *>(rgba.data()),rgba.size());
     }
   }
   void snapshot() {
 #ifdef FREEJ_PLAYBACK_TESTING
     if (const auto *path=SDL_getenv("FREEJ_SHOW_CAPTURE")) {
       std::ofstream output(std::filesystem::u8path(path),std::ios::binary|std::ios::app);
-      std::vector<unsigned char> pixels(std::size_t(canvas->w)*canvas->h*4);
-      check(SDL_ConvertPixels(canvas->w,canvas->h,canvas->format,canvas->pixels,canvas->pitch,
-        SDL_PIXELFORMAT_RGBA32,pixels.data(),canvas->w*4),"capture show pixels");
-      output.write(reinterpret_cast<const char *>(pixels.data()),pixels.size());
+      const auto frame=observe_pixels(freej_show::PixelObserver::capture);
+      std::vector<std::uint8_t> rgba;
+      freej_show::show_rgba(*frame,rgba,pixels.index(),freej_show::PixelObserver::capture);
+      output.write(reinterpret_cast<const char *>(rgba.data()),rgba.size());
       check(bool(output),"write show capture");
     }
 #endif
@@ -891,11 +967,11 @@ freej_show::Clock ShowHost::clock() const {
   return {state_->live_frame, fps / divisor, 1000000 / divisor, -1};
 }
 
-void ShowHost::timeline(const std::string &file, const ShowExport &output, FrameSink sink) {
+void ShowHost::timeline(const std::string &file, const ShowExport &output, TimelineSink sink) {
   state_->output = &output;
   state_->size(output.width, output.height);
   state_->sized = true;
-  state_->sink = std::move(sink);
+  state_->timeline_sink = std::move(sink);
   evaluate_show(*this, file, true);
 }
 
@@ -918,6 +994,13 @@ void ShowHost::execute(const std::string &file, const ShowExport *output, const 
     if (!record.empty()) state_->recording = std::make_unique<freej_show::LiveRecording>(record);
     state_->window.reset(SDL_CreateWindow("FreeJ",640,360,SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY));
     check(bool(state_->window), "create show window");
+#ifdef FREEJ_GPU_SHOW
+    if(!state_->recording && selected_display()=="vulkan" && allows_software_framebuffer() &&
+        freej_gpu::DeviceOwner::is_native_thread()) {
+        state_->gpu_show=std::make_unique<freej_gpu::LiveShow>(*state_->window);
+        if(!display_driver.empty())std::cerr << "FreeJ display=vulkan\n";
+      } else
+#endif
     state_->presenter.open(state_->window.get());
     state_->size(640, 360);
   }

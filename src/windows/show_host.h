@@ -4,6 +4,7 @@
 #include <image_analysis.h>
 #include "../show_export.h"
 #include "../engine/live_pacing.h"
+#include "../engine/frame_storage.h"
 #include <functional>
 #include <exception>
 #include <memory>
@@ -27,12 +28,13 @@ public:
   explicit ShowHost(LivePacing = LivePacing::deadline);
   ~ShowHost();
   ShowHost(const ShowHost &)=delete;
-  using FrameSink = std::function<bool(SDL_Surface &, int)>;
+  using FrameSink = std::function<bool(const freej_engine::FrameLease &, int)>;
+  using TimelineSink = std::function<bool(SDL_Surface &, int)>;
   // The caller owns SpiderMonkey initialization and shutdown across shows.
   void execute(const std::string &file, const ShowExport *output, const std::filesystem::path &record,
                FrameSink sink = {});
   // A timeline worker owns both the realm and its offscreen canvas.
-  void timeline(const std::string &file, const ShowExport &output, FrameSink sink);
+  void timeline(const std::string &file, const ShowExport &output, TimelineSink sink);
   freej_show::Clock clock() const;
   ShowLayer *load(bool image,const std::string &file);
   freej_image::Image snapshot(ShowLayer *);

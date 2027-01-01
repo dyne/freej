@@ -8,6 +8,7 @@ namespace freej_gpu {
 struct CanvasInput {
   unsigned width=0,height=0;
   bool clear=false; // Context's ordinary default is no clear.
+  bool opaque_clear=false; // The standalone show mixer clears to opaque black.
   bool presentation_seed=false; // Re-upload an already committed CPU canvas, preserving Picture state.
   std::chrono::nanoseconds timestamp{};
   std::vector<FrozenDraw> draws;

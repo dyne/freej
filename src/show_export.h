@@ -58,6 +58,7 @@ public:
   ~Monitor();
   Monitor(const Monitor &) = delete;
   Monitor &operator=(const Monitor &) = delete;
+  bool active() const { return window_ != nullptr; }
   void present(SDL_Surface &canvas, std::int64_t index);
 private:
   void close();
