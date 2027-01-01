@@ -15,10 +15,15 @@ include the frei0r DLLs under `bin/frei0r-1`.
 under this documentation directory records DLL imports, package versions,
 licenses, static engine identities, patches and plugin inventory.
 
+Setup adds the installed `bin` directory to your user PATH. Close and reopen
+Windows Terminal or PowerShell, then run `Get-Command freej.exe` and
+`freej --help`. Uninstall removes the entry only if Setup added it.
+The portable ZIP leaves PATH unchanged.
+
 Setup also installs the FreeJ agent skill by default. Its entry point is
 `%USERPROFILE%\.agents\skills\freej\SKILL.md`. Refresh your agent's skill
 list or start a new session. The [Windows guide](windows.md) shows how the
-agent can locate `freej.exe` without changing PATH.
+agent can locate `freej.exe` directly through the registry.
 
 Setup updates an unmodified skill in place. Move a manually installed or
 customized `freej` directory aside before installing again. Uninstall keeps
