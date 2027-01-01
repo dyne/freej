@@ -173,6 +173,11 @@ add_test(NAME gpu-edit-offscreen COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURREN
     "$<TARGET_FILE:edit-offscreen-cpu-driver>" "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-edit-offscreen"
     "${FREEJ_FREI0R_BUNDLE}/modules" ${editor_gpu_args})
 set_tests_properties(gpu-edit-offscreen PROPERTIES TIMEOUT 240)
+set(editor_effects_expected "$<AND:$<BOOL:${FREEJ_GPU_VULKAN_RESOLVED}>,$<BOOL:${FREEJ_GPU_EFFECTS}>>")
+set_property(TEST gpu-edit-offscreen APPEND PROPERTY ENVIRONMENT "FREEJ_EDITOR_TEST_EFFECTS=${editor_effects_expected}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_property(TEST gpu-edit-offscreen APPEND PROPERTY ENVIRONMENT "FREEJ_EDITOR_TEST_SHARED_ENGINE=$<NOT:$<BOOL:${FREEJ_STRICT_STATIC}>>")
+endif()
 if(FREEJ_GPU_VULKAN_RESOLVED AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(gpu-editor-decode-driver gpu/editor_decode.cpp
         "${PROJECT_SOURCE_DIR}/src/gpu/editor_preview.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp"
@@ -208,6 +213,7 @@ if(FREEJ_GPU_VULKAN_RESOLVED AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-editor-export"
         "${FFMPEG_libavcodec_VERSION}" "$<TARGET_FILE:gpu-editor-export-fault>")
     set_tests_properties(gpu-editor-export PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+    set_property(TEST gpu-editor-export APPEND PROPERTY ENVIRONMENT "FREEJ_EDITOR_TEST_EFFECTS=${editor_effects_expected}")
     add_test(NAME gpu-editor-nv12-export COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/gpu/editor_export.py"
         "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-editor-nv12-export"
         "${FFMPEG_libavcodec_VERSION}" "$<TARGET_FILE:gpu-editor-export-fault>" --nv12)

@@ -4,7 +4,7 @@ layout(set=2,binding=1) uniform sampler2D previous_image;
 layout(set=2,binding=2) uniform sampler2D coordinates;
 layout(std140,set=3,binding=0) uniform Editor {
     uvec4 alpha; // little-endian 64-bit numerator, denominator
-    uvec4 geometry; // exchange axes, reserved
+    uvec4 geometry; // exchange axes, normalize hidden RGB, fade completed picture, reserved
 } operation;
 layout(location=0) out vec4 result;
 
@@ -36,11 +36,17 @@ void publish(uvec4 value) {
 }
 void main() {
     ivec2 pixel=ivec2(gl_FragCoord.xy);
-    uvec4 old=bytes(previous_image,pixel),mx=bytes(coordinates,ivec2(pixel.x,0)),my=bytes(coordinates,ivec2(pixel.y,1));
+    uvec4 old=bytes(previous_image,pixel);
+    uvec3 n=uvec3(operation.alpha.xy,0u),d=uvec3(operation.alpha.zw,0u);
+    if(operation.geometry.z!=0u) {
+        for(int channel=0;channel<3;++channel)
+            old[channel]=roundedByte(mul96(n,old[channel]),d);
+        publish(old);return;
+    }
+    uvec4 mx=bytes(coordinates,ivec2(pixel.x,0)),my=bytes(coordinates,ivec2(pixel.y,1));
     if(mx.b==0u || my.b==0u || all(equal(operation.alpha.xy,uvec2(0)))) {publish(old);return;}
     ivec2 pos=ivec2(mx.r+256u*mx.g,my.r+256u*my.g);if(operation.geometry.x!=0u)pos=pos.yx;
     uvec4 src=bytes(source_image,pos);
-    uvec3 n=uvec3(operation.alpha.xy,0u),d=uvec3(operation.alpha.zw,0u);
     uvec2 rest=operation.alpha.zw-operation.alpha.xy;
     if(operation.alpha.z<operation.alpha.x)rest.y-=1u;
     if(all(equal(operation.alpha.xy,operation.alpha.zw))) {publish(uvec4(src.rgb,255u));return;}

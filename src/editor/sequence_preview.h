@@ -1,6 +1,7 @@
 #pragma once
 #include "sequence_placement.h"
 #include "render.h"
+#include "../engine/portable_operations.h"
 #include "../gpu/resource_budget.h"
 #include <cstring>
 
@@ -25,7 +26,16 @@ inline const char *sequence_preview_reason(const Project &p,const SequenceLayout
   if(layout.width<=0 || layout.height<=0 || layout.width>8192 || layout.height>8192)return "editor-output-extent";
   if(!p.geometry_cues.empty())return "editor-artwork";
   if(!p.mixers.empty())return "editor-mixer";
-  if(!p.effects.empty() || !p.before_titles.empty() || !p.after_titles.empty() || !p.track_effects.empty() || p.picture_fade_out.num)return "editor-effects";
+  if(!p.before_titles.empty() || !p.track_effects.empty())return "editor-effects";
+  const auto plugin=[](const Effect &effect){return effect.native==freej_ops::Operation{};};
+  if(std::any_of(p.after_titles.begin(),p.after_titles.end(),plugin) ||
+     std::any_of(p.effects.begin(),p.effects.end(),plugin))return "editor-effects";
+  const auto enabled=[](const Effect &effect){return !effect.bypass;};
+  if(std::any_of(p.after_titles.begin(),p.after_titles.end(),enabled) ||
+     std::any_of(p.effects.begin(),p.effects.end(),enabled)) {
+    if(!editor_gpu_effects_enabled())return "editor-effects-disabled";
+    if(!freej_ops::packed_extent(layout.width,layout.height))return "editor-effect-extent";
+  }
   using namespace freej_gpu;
   std::uint64_t canvas=0,coordinates=0,bytes=0;
   if (!rgba_resource_bytes(layout.width,layout.height,canvas) ||
@@ -127,6 +137,8 @@ struct SequencePreview {
   bool normalize_hidden=false;
   freej_engine::FrameLease cpu_frame;
   freej_engine::FrameLease background;
+  Rational picture_gain{1};
+  std::vector<NativeEffect> effects;
 };
 #if defined(__GNUC__)
 __attribute__((visibility("hidden")))

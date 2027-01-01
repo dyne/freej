@@ -60,6 +60,8 @@ public:
     FusionStats fusion_stats() const;
     std::uint64_t editor_pipeline_builds() const {return editor_pipeline_builds_;}
     std::uint64_t editor_draws() const {return editor_draws_;}
+    std::uint64_t editor_color_draws() const {return editor_color_draws_;}
+    std::uint64_t editor_spatial_draws() const {return editor_spatial_draws_;}
     std::uint64_t editor_source_upload_bytes() const;
     DeviceState state() const noexcept {
         const auto value=state_.load();
@@ -109,6 +111,7 @@ private:
     std::shared_ptr<EditorRenderer> editor_renderer_;
     std::uint64_t editor_pipeline_builds_=0;
     std::uint64_t editor_draws_=0;
+    std::uint64_t editor_color_draws_=0,editor_spatial_draws_=0;
     SDL_Window *window_=nullptr;
     std::set<SDL_Window*> borrowed_windows_;
     bool owns_window_=false;

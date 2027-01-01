@@ -1,5 +1,6 @@
 #include "picture_operation.h"
 #include "color_gpu.h"
+#include "native_effect_pass.h"
 #include "shader_registry.h"
 #include "picture_render.h"
 #include <stdexcept>
@@ -35,14 +36,8 @@ public:
   ~ColorRenderer(){clear();}
   void encode(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,const ColorPlan &plan,const std::vector<SDL_GPUTexture*> &sources) {
     if(!plan || sources.size()!=1 || !sources[0] || sources[0]==target)throw std::runtime_error("color bindings");
-    SDL_GPUColorTargetInfo color{};color.texture=target;color.load_op=SDL_GPU_LOADOP_DONT_CARE;color.store_op=SDL_GPU_STOREOP_STORE;
-    auto *pass=SDL_BeginGPURenderPass(command,&color,1,nullptr);check(pass);
-    SDL_BindGPUGraphicsPipeline(pass,pipeline);
-    const float vertexUniform[]={2,-2,-1,1};
-    SDL_PushGPUVertexUniformData(command,0,vertexUniform,sizeof(vertexUniform));
-    SDL_PushGPUFragmentUniformData(command,0,plan.uniform.data(),sizeof(plan.uniform));
     const SDL_GPUTextureSamplerBinding binding{sources[0],sampler};
-    SDL_BindGPUFragmentSamplers(pass,0,&binding,1);SDL_DrawGPUPrimitives(pass,6,1,0,0);SDL_EndGPURenderPass(pass);
+    draw_effect_pass(command,pipeline,target,plan.uniform.data(),sizeof(plan.uniform),{&binding,1});
   }
 };
 bool encode_picture_color(DeviceOwner &owner,FrameToken token,const ColorPlan &plan,const std::vector<GraphTextureInput> &inputs) {

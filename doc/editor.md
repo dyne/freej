@@ -1094,7 +1094,8 @@ beside `live.yaml`.
 
 The report lists `composition` and `video_encoder`.
 `composition_gpu_frames` counts pictures read back for delivery and
-`composition_gpu_draws` counts submitted layer draws. Vulkan delivery also
+`composition_gpu_draws` counts submitted composition draws, including native
+effects and the final picture fade. Vulkan delivery also
 reports `composition_gpu_peak_bytes` and `composition_gpu_budget_bytes`
 for the compositor's payload allocations. An empty timeline
 interval can produce a GPU picture with zero layer draws. To inspect draws
@@ -1106,8 +1107,10 @@ The CPU rasterizes titles, subtitles and layout artwork. Vulkan composes
 these rasters with the video in timeline order and reuses their uploads
 while the raster and its placement remain current. The report counts
 total source and coordinate-map uploads in `composition_gpu_source_upload_bytes`.
-WebM, version-1 extraction, standalone shows, geometry cues, mixers, and
-track or master effects use CPU composition. The report's
+WebM, version-1 extraction, standalone shows, geometry cues, mixers, track
+effects and before-title effects use CPU composition. An eligible post-title
+chain of explicit native effects can run on Vulkan with `FREEJ_GPU_EFFECTS=ON`.
+The report's
 `composition_reason` identifies the fallback. In a timeline with eligible
 GPU layers, the CPU can apply a clip effect or Lanczos scaling to an
 isolated layer at full opacity. Frames that use those operations with
@@ -1900,6 +1903,28 @@ that picture; titles/captions follow; then the master after-title chain, the
 existing top-level `effects` array in its original order, and `picture_fade_out`.
 This keeps a clip grade from changing the incoming clip or overlaid text.
 Filters can change alpha; the compositor uses their straight-alpha output.
+
+`edit capabilities` lists the editor's built-in picture filters under
+`native_effects`. Use the ID in the existing `plugin` field and the usual
+`value`, `interpolation` and `keys` control object.
+
+| ID | Control | Default |
+| --- | --- | --- |
+| `native:brightness` | `amount` from −1 to 1 | 0 |
+| `native:contrast` | `amount` from 0 to 2 | 1 |
+| `native:saturation` | `amount` from 0 to 2 | 1 |
+| `native:gaussian-blur` | Integer `radius` from 0 to 8, with `hold` interpolation | 0 |
+
+Colour filters preserve alpha and use encoded RGB bytes. Gaussian blur clamps
+samples at the image edge, filters all four straight channels and rounds after
+each axis. Radius zero leaves the picture unchanged. The CPU path supports
+these IDs in every saved filter placement. In an eligible Vulkan timeline,
+native after-title and legacy filters run in order on the completed canvas,
+before the picture fade. A frei0r filter in either of those chains keeps the
+completed-picture chain on the CPU, so the plugin sees its original input and
+runs at its saved position. Effects-disabled builds also evaluate native filters on
+the CPU. An isolated clip filter can still coexist with Vulkan composition
+under the clip-layer rules above.
 
 Clip filter entries accept `clock:"local"` (the default) or `clock:"project"`.
 Local key times and plugin time start at zero at that occurrence's saved `at`,

@@ -8,7 +8,7 @@
 #include <iterator>
 #include <limits>
 #include <string_view>
-#include "rgba_pixels.h"
+#include "../rgba_pixels.h"
 
 namespace freej_ops {
 
@@ -319,10 +319,12 @@ inline constexpr std::array<std::array<int, 9>, 9> gaussian_weights{{
   {1926,1851,1638,1336,1004,695,444,261,0}, {1690,1638,1491,1276,1025,774,549,365,229}
 }};
 
+template<class Check>
 inline void gaussian_axis(const std::uint32_t *source, std::uint32_t *target,
-                          int width, int height, unsigned radius, bool vertical) {
+                          int width, int height, unsigned radius, bool vertical, Check check) {
   const auto &weights = gaussian_weights[radius];
   for (int y = 0; y < height; ++y) {
+    check();
     for (int x = 0; x < width; ++x) {
       std::array<int, 4> sums{};
       for (int d = -int(radius); d <= int(radius); ++d) {
@@ -339,6 +341,11 @@ inline void gaussian_axis(const std::uint32_t *source, std::uint32_t *target,
       target[std::size_t(y) * width + x] = word;
     }
   }
+}
+
+inline void gaussian_axis(const std::uint32_t *source, std::uint32_t *target,
+                          int width, int height, unsigned radius, bool vertical) {
+  gaussian_axis(source,target,width,height,radius,vertical,[]{});
 }
 
 struct Convolution {

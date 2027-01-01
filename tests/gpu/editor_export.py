@@ -297,6 +297,32 @@ decorated["clips"][1]["asset"] = "upper-asset"
 overlays(root, decorated, "video", "lower-clip")
 decorated_path = save("overlays", decorated)
 compare("overlays", decorated_path, 64, 48, [2, 4, 5, 5, 3, 2, 2, 1, 0], 9 * rate // 25)
+faded = copy.deepcopy(decorated)
+faded["picture_fade_out"] = q(6, 25)
+compare("picture-fade", save("picture-fade", faded), 64, 48, [2, 4, 5, 5, 4, 3, 3, 2, 1], 9 * rate // 25)
+graded = copy.deepcopy(faded)
+graded["effects"] = [
+    dict(id="export-grade", plugin="native:brightness", bypass=False, parameters=dict(amount=control(.2))),
+    dict(id="export-blur", plugin="native:gaussian-blur", bypass=False,
+         parameters=dict(radius=dict(value=2, interpolation="hold", keys=[]))),
+]
+graded_path = save("native-effects", graded)
+graded_cpu, _, _ = export("native-effects-cpu", graded_path, "off")
+graded_vulkan, graded_report, _ = export("native-effects-vulkan", graded_path, "vulkan")
+effects_expected = os.environ.get("FREEJ_EDITOR_TEST_EFFECTS")
+if effects_expected is not None:
+    assert graded_report["composition"] == ("vulkan" if effects_expected == "1" else "cpu"), graded_report
+if graded_report["composition"] == "vulkan":
+    # One colour and two spatial draws per frame. Opaque export still
+    # publishes the completed effect view once, with or without picture gain.
+    assert graded_report["composition_gpu_draws"] == 24 + 4 * 9, graded_report
+    assert graded_report["composition_gpu_frames"] == 9, graded_report
+else:
+    assert graded_report["composition_gpu_draws"] == 0, graded_report
+    assert graded_report["composition_reason"] == "editor-effects-disabled", graded_report
+size, audio_samples = 64 * 48 * 4 * 9, 9 * rate // 25
+assert capture("native-effects-cpu", graded_cpu, size, audio_samples) == capture(
+    "native-effects-vulkan", graded_vulkan, size, audio_samples)
 plain = copy.deepcopy(decorated)
 for key in ("titles", "design", "subtitle_style", "subtitle_attachments"):
     del plain[key]

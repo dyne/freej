@@ -603,21 +603,34 @@ public:
       } else native|=alpha.num!=0;
       draws.push_back({n,c.source_time(r.begin),alpha,false,std::move(placement),cpu_raster});
     }
-    SequencePreview result{r,unsigned(layout_.width),unsigned(layout_.height),transparent_,{},normalize_hidden,{},{}};
+    SequencePreview result;
+    result.request=r;result.width=layout_.width;result.height=layout_.height;
+    result.transparent=transparent_;result.normalize_hidden=normalize_hidden;
+    const auto gain=p_.picture_gain(r.begin);
+    // Match EffectSource: after-title filters, legacy filters, then picture gain.
+    for(const auto *chain:{&p_.after_titles,&p_.effects})for(const auto &effect:*chain)if(!effect.bypass) {
+      check();
+      if(auto plan=prepare_native_effect(effect,r.begin))result.effects.push_back(*plan);
+    }
     if(!text_)text_=sequence_text(p_,layout_,transparent_);
     if(cpu && (!native || unsafe_gain)) {
       auto frame=picture(r,check,control.stop,std::move(draws));
       if(text_)for(const auto &layer:text_->freeze(r.begin,check,preview_stats_.overlay_pixels))
         blend_frame(*frame,*layer);
+      for(const auto &effect:result.effects)process_native_effect(effect,*frame,check);
+      result.effects.clear();
+      fade_picture(*frame,gain,check);
       if(normalize_hidden)for(auto &pixel:frame->pixels)if(!(pixel>>24))pixel=0;
       result.cpu_frame=freeze_sequence_raster(std::move(frame));
       return result;
     }
+    result.picture_gain=gain;
     if(artwork_visible(r.begin)) {
-      auto &background=artwork_[normalize_hidden];
+      const bool normalize_background=normalize_hidden && result.effects.empty();
+      auto &background=artwork_[normalize_background];
       if(!background) {
         auto pixels=canvas(r.begin);
-        if(normalize_hidden)for(auto &pixel:pixels->pixels)if(!(pixel>>24))pixel=0;
+        if(normalize_background)for(auto &pixel:pixels->pixels)if(!(pixel>>24))pixel=0;
         preview_stats_.overlay_pixels+=pixels->pixels.size();
         background=freeze_sequence_raster(std::move(pixels));
       }
@@ -1066,6 +1079,8 @@ freej_engine::FrameLease materialize_sequence_preview(const SequencePreview &pre
       }
     }
   }
+  for(const auto &effect:preview.effects)process_native_effect(effect,*frame,check_preview_interrupt);
+  fade_picture(*frame,preview.picture_gain,check_preview_interrupt);
   if(preview.normalize_hidden)for(auto &pixel:frame->pixels)if(!(pixel>>24))pixel=0;
   return frame;
 }

@@ -103,9 +103,9 @@
       "stage": "fragment",
       "samplers": 3,
       "uniform_buffers": 1,
-      "source_sha256": "240b24ed2ea93282cd05913a45399b2393f7d56f84a7cfada393683c5ed4b7f8",
-      "artifact_sha256": "0408900594c0092465d57fa6b6e71f8980553e8061aa2f02ec2bef57d39779bc"
+      "source_sha256": "e19e68bcf44bf3162fb2fc0d9d521bb305c3fbbb03a0b1c8b06523eb3030fca1",
+      "artifact_sha256": "429fb025163a7e2f242b720b4f23a94bd777ede5ca1538288a186ceb4c1069ac"
     }
   ],
-  "portable_sha256": "67fa6cd1c63fea738455a5d483289a820ce9d856135a555f79bfd0a433d61fba"
+  "portable_sha256": "e85a7834281e9fd643322fbf7882bcd2aeb3672d46a6216b72befe97c35b9788"
 }

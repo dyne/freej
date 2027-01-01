@@ -30,7 +30,7 @@ forced=env.get("FREEJ_GPU_TEST_ICD")
 if forced:env.update(VK_DRIVER_FILES=forced,VK_ICD_FILENAMES=forced)
 sha=lambda b:hashlib.sha256(b).hexdigest()
 records=[]
-def run(name,argv,data=None,ffmpeg=False,effect_trace=None):
+def run(name,argv,data=None,ffmpeg=False,effect_trace=None,status=0):
     e=env.copy()
     if effect_trace is not None:e["FREEJ_EFFECT_TRACE"]=str(effect_trace)
     if ffmpeg:e.pop("LD_LIBRARY_PATH",None)
@@ -40,7 +40,7 @@ def run(name,argv,data=None,ffmpeg=False,effect_trace=None):
     records.append(dict(name=name,command=list(map(str,argv)),exit=r.returncode,observedAt=started,
                         completedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),stdout=sha(r.stdout),stderr=sha(r.stderr)))
     (root/"commands.json").write_text(json.dumps(records,indent=2)+"\n")
-    assert r.returncode==0,(name,r.returncode,r.stdout[-500:],r.stderr[-500:])
+    assert r.returncode==status,(name,r.returncode,r.stdout[-500:],r.stderr[-500:])
     return r.stdout
 q=lambda n,d=1:dict(num=n,den=d)
 for n,rate in enumerate((25,15)):
@@ -118,6 +118,24 @@ doc["clips"][0]["transform"]["controls"]["opacity"]=control(1)
 doc["clips"][0]["fade_in"]=doc["clips"][0]["fade_out"]=q(0)
 compare("lanczos",doc,"opaque",hybrid=True)
 catalog=json.loads(run("capabilities",[cli,"edit","capabilities","--json"]))
+native_ids={"native:brightness","native:contrast","native:saturation","native:gaussian-blur"}
+assert not native_ids.intersection(effect["id"] for effect in catalog["effects"])
+assert native_ids=={effect["id"] for effect in catalog["native_effects"]}
+effects_expected=os.environ.get("FREEJ_EDITOR_TEST_EFFECTS")
+module_kind=os.environ.get("FREEJ_EDITOR_TEST_SHARED_ENGINE")
+if module_kind is not None:
+    module=cli
+    if module_kind=="1":
+        loaded=run("native-module-loader",["ldd",cli]).decode().splitlines()
+        shared,=[line.partition(" => ")[2].rpartition(" (")[0] for line in loaded
+                 if line.lstrip().startswith("libfreej.so.")]
+        module=Path(shared).resolve(strict=True)
+        assert module!=cli and catalog["executable_sha256"]!=sha(module.read_bytes()),loaded
+    module_digest=sha(module.read_bytes())
+    assert {effect["build_sha256"] for effect in catalog["native_effects"]}=={module_digest},module
+def native_effect(effect_id,kind,**parameters):
+    return dict(id=effect_id,plugin="native:"+kind,bypass=False,parameters=parameters)
+
 plugin=next(x for x in catalog["effects"]if x["display_name"].lower()=="brightness")
 doc=copy.deepcopy(base);doc["canvas"]=dict(width=32,height=24)
 doc["clips"][0]["transform"]["controls"]["opacity"]=control(1)
@@ -153,12 +171,156 @@ if gpu:
     assert any((observed/f"frame-{i}.rgba").read_bytes()!=(gpu_result/f"frame-{i}.rgba").read_bytes() for i in range(len(times)))
     doc["effects"]=doc["clips"][0].pop("effects")
     compare("destination-reader",doc,"transparent","editor-effects",trace=True)
+    mixed=copy.deepcopy(doc)
+    mixed.pop("effects")
+    mixed["clips"][0]["effects"]=copy.deepcopy(doc["effects"])
+    mixed["master_effects"]=dict(after_titles=[native_effect("mixed-blur","gaussian-blur",
+        radius=dict(value=1,interpolation="hold",keys=[]))])
+    enabled=json.loads((root/"plugin-gpu"/"report.json").read_bytes())["gpu_effects"]
+    _,mixed_gpu=compare("native-clip-barrier",mixed,"transparent",
+                        "none" if enabled else "editor-effects-disabled",trace=True,hybrid=enabled)
+    mixed_report=json.loads((mixed_gpu/"report.json").read_bytes())
+    assert sum(frame["spatial_draws"] for frame in mixed_report["frames"])==(
+        2*(len(times)-mixed_report["cpu_frames"]) if enabled else 0)
+    for mode in ("cpu","gpu"):
+        calls=(root/f"native-clip-barrier-{mode}.trace").read_text().splitlines()
+        assert calls.count("hybrid-temporal update")==2*expected_updates,calls
+    observer=copy.deepcopy(doc)
+    for clip in observer["clips"]:
+        clip.pop("effects",None)
+    blur=native_effect("observer-blur","gaussian-blur",radius=dict(value=2,interpolation="hold",keys=[]))
+    observer["effects"].insert(0,blur)
+    _,observed=compare("native-observed",observer,"transparent","editor-effects",trace=True)
+    observer["effects"].reverse()
+    reversed_cpu,_=compare("native-observed-reversed",observer,"transparent","editor-effects",trace=True)
+    assert any((reversed_cpu/f"frame-{i}.rgba").read_bytes()!=(observed/f"frame-{i}.rgba").read_bytes()
+               for i in range(len(times))),"the plugin observer did not distinguish blur order"
+    for mode in ("cpu","gpu"):
+        calls=(root/f"native-observed-{mode}.trace").read_text().splitlines()
+        assert calls.count("hybrid-temporal update")==len(times),calls
 font=Path(__file__).parents[1]/"editor/fonts/DejaVuSans.ttf";shutil.copyfile(font,root/"font.ttf")
 doc=copy.deepcopy(base);doc["titles"]=[dict(id="title",text="T",begin=q(0),end=q(1,5),
     font=dict(path="font.ttf",sha256=sha(font.read_bytes())),size=8,wrap_width=16,align="left",padding=0,
     foreground="#ffffffff",background="#00000000",outline=dict(width=0,color="#00000000"),
     safe=dict(left=0,right=0,top=0,bottom=0),transform=dict(x=1,y=1,scale=q(1),rotation=0))]
 compare("title",doc,"transparent",cache=True)
+
+def gaussian_oracle(source,width,height):
+    weights=(893,4001,6596,4001,893)
+    for vertical in (False,True):
+        rounded=bytearray()
+        for y in range(height):
+            for x in range(width):
+                samples=[]
+                for d in range(-2,3):
+                    sx=x if vertical else min(width-1,max(0,x+d))
+                    sy=min(height-1,max(0,y+d)) if vertical else y
+                    samples.append(source[4*(sy*width+sx):4*(sy*width+sx)+4])
+                for channel in zip(*samples):
+                    rounded.append((sum(v*w for v,w in zip(channel,weights))+8192)//16384)
+        source=bytes(rounded)
+    return source
+
+def grade_oracle(source,width,height,tick):
+    clamp=lambda v:max(0,min(255,v))
+    brightness=102 if tick>=Fraction(1,25) else 51
+    source=bytes(value if i%4==3 else clamp(128+((clamp(value+brightness)-128)*128+128)//256)
+                 for i,value in enumerate(source))
+    if tick<Fraction(2,25):
+        source=gaussian_oracle(source,width,height)
+    result=bytearray()
+    for r,g,b,a in zip(source[::4],source[1::4],source[2::4],source[3::4]):
+        luma=(77*r+150*g+29*b+128)//256
+        result.extend([*(clamp(luma+((v-luma)*128+128)//256) for v in (r,g,b)),a])
+    return bytes(result)
+
+def check_native_grade(width,height):
+    name=f"native-grade-{width}x{height}"
+    ticks=["0","1/25","3/25","1/50","6/25"]
+    original=copy.deepcopy(base)
+    original["canvas"]=dict(width=width,height=height)
+    normal,_=capture(name+"-original",original,cpu,"cpu","transparent",ticks=ticks)
+    graded=copy.deepcopy(original)
+    graded["master_effects"]=dict(after_titles=[
+        native_effect("raise","brightness",amount=dict(value=.2,interpolation="hold",keys=[dict(at=q(1,25),value=.4)])),
+        native_effect("contrast","contrast",amount=control(.5)),
+        native_effect("blur","gaussian-blur",radius=dict(value=2,interpolation="hold",keys=[dict(at=q(2,25),value=0)])),
+    ])
+    skipped=native_effect("bypass","brightness",amount=control(-1))
+    skipped["bypass"]=True
+    graded["effects"]=[native_effect("saturate","saturation",amount=control(.5)),skipped]
+    reference,_=capture(name+"-cpu",graded,cpu,"cpu","transparent",ticks=ticks)
+    render,report=capture(name+"-gpu",graded,gpu or cpu,"gpu","transparent",ticks=ticks)
+    if effects_expected is not None:
+        assert report["gpu_effects"]==(effects_expected=="1"),report
+    effects_on=bool(gpu and report["gpu_effects"])
+    assert report["gpu"]==effects_on and report["reason"]==("none" if effects_on else "editor-effects-disabled"),report
+    assert not report["cpu_frames"],report
+    for i,at in enumerate(map(Fraction,ticks)):
+        file=f"frame-{i}.rgba"
+        expected=grade_oracle((normal/file).read_bytes(),width,height,at)
+        assert (reference/file).read_bytes()==(render/file).read_bytes()==expected,(name,at)
+        report_frame=report["frames"][i]
+        assert report_frame["color_draws"]==(3 if effects_on else 0),report_frame
+        assert report_frame["spatial_draws"]==(2 if effects_on and at<Fraction(2,25) else 0),report_frame
+    hidden=(render/"frame-4.rgba").read_bytes()
+    assert not any(hidden[3::4]) and any(hidden[::4]),name
+    if effects_on:
+        published,published_report=capture(name+"-published",graded,gpu,"published","transparent",ticks=ticks)
+        for i,frame in enumerate(published_report["frames"]):
+            file=f"frame-{i}.rgba"
+            raw=(render/file).read_bytes()
+            normalized=bytes(value if raw[j//4*4+3] else 0 for j,value in enumerate(raw))
+            assert (published/file).read_bytes()==normalized,(name,i)
+            assert frame["picture_fade_draws"]==1,frame
+    return graded
+
+graded=check_native_grade(19,17)
+check_native_grade(1,1)
+if module_kind is not None:
+    explained=json.loads(run("native-module-explain",[cli,"edit","explain",root/"native-grade-19x17-cpu.json",
+                                                     "--frame","1","--json"]))
+    effects=explained["effects"]+[effect for scope in explained["scoped_effects"] for effect in scope["effects"]]
+    assert effects and {effect["descriptor"]["build_sha256"] for effect in effects}=={module_digest},effects
+path=root/"invalid-native-radius.json"
+graded["master_effects"]["after_titles"][-1]["parameters"]["radius"]["value"]=1.5
+path.write_text(json.dumps(graded))
+error=json.loads(run("invalid-native-radius",[cli,"edit","validate",path,"--json"],status=2))
+assert error["error"]["field"].endswith("/parameters/radius"),error
+
+def check_picture_fade(name, project, alpha, cache=False):
+    ticks=["0","3/25","1/5","1/25","0","6/25"]
+    gains=[Fraction(1),Fraction(1,2),Fraction(1,6),Fraction(5,6),Fraction(1),Fraction(0)]
+    normal,_=capture(name+"-unfaded",project,cpu,"cpu",alpha,ticks=ticks)
+    project=copy.deepcopy(project)
+    project["picture_fade_out"]=q(6,25)
+    faded,rendered=compare(name,project,alpha,ticks=ticks,cache=cache)
+    actual=json.loads((rendered/"report.json").read_bytes())
+    assert [frame["picture_fade_draws"] for frame in actual["frames"]]==[
+        int(bool(gpu) and gain!=1) for gain in gains],actual
+    hidden_rgb=False
+    q16_difference=False
+    for i,gain in enumerate(gains):
+        source=(normal/f"frame-{i}.rgba").read_bytes()
+        observed=(faded/f"frame-{i}.rgba").read_bytes()
+        n,d=gain.numerator,gain.denominator
+        expected=bytes(value if j%4==3 else (value*n+d//2)//d for j,value in enumerate(source))
+        assert observed==expected,(name,ticks[i])
+        if gain==Fraction(1,6):
+            truncated=65536*n//d
+            q16_difference=any(j%4!=3 and (value*truncated+32768)//65536!=expected[j]
+                               for j,value in enumerate(source))
+            hidden_rgb=any(observed[j+3]==0 and any(observed[j:j+3]) for j in range(0,len(observed),4))
+    assert q16_difference,(name,"missing Q16 rounding discriminator")
+    return hidden_rgb
+
+for alpha in ("opaque","transparent"):
+    check_picture_fade("picture-fade-"+alpha,doc,alpha,cache=True)
+hidden=copy.deepcopy(base)
+for c in hidden["clips"]:
+    c["transform"]["controls"]["opacity"]=control(.000000001)
+    c["fade_in"]=q(0)
+assert check_picture_fade("picture-fade-hidden",hidden,"transparent"),"no hidden RGB survived the fade"
 
 mixed=overlays(root,copy.deepcopy(base),"asset0","clip0")
 overlay_ticks=["0","1/25","1/25","3/25","4/25","1/5","1/25","1/25"]
