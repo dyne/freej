@@ -4,6 +4,7 @@
 #include "limiter.h"
 #include "frei0r_evaluation.h"
 #include "play_progress.h"
+#include "../engine/portable_operations.h"
 #include <config.h>
 #include <filter_instance.h>
 #include <frei0r_freej.h>
@@ -13,6 +14,9 @@
 #include <cmath>
 #include <fstream>
 #include <set>
+#if !defined(_WIN32) && !defined(FREEJ_STRICT_STATIC)
+#include <dlfcn.h>
+#endif
 #ifdef FREEJ_FREI0R_BUNDLED
 #include <frei0r/bundle.h>
 #include <frei0r-inventory.h>
@@ -46,15 +50,41 @@ Rational time(const Json &v,const std::string &f) {
   auto n=std::get_if<std::int64_t>(&v.at("num").value),d=std::get_if<std::int64_t>(&v.at("den").value);
   if(!n || !d || *n<0 || *d<1) bad(f,"expected nonnegative rational time");return {*n,*d};
 }
-std::string executable_path() {
 #ifdef _WIN32
+std::string windows_module_path(HMODULE module,const char *failure) {
   std::wstring name(32768,L'\0');
-  auto length=GetModuleFileNameW(nullptr,name.data(),DWORD(name.size()));
-  if (!length || length>=name.size()) throw Error("unavailable_capability","/effects","cannot identify FreeJ executable");
+  auto length=GetModuleFileNameW(module,name.data(),DWORD(name.size()));
+  if (!length || length>=name.size()) throw Error("unavailable_capability","/effects",failure);
   name.resize(length);
   return win::utf8(name);
+}
+#endif
+std::string executable_path() {
+#ifdef _WIN32
+  return windows_module_path(nullptr,"cannot identify FreeJ executable");
 #else
   return "/proc/self/exe";
+#endif
+}
+std::string native_module_path() {
+#if defined(FREEJ_STRICT_STATIC) && !defined(_WIN32)
+  return executable_path();
+#else
+  // The host executable and the library containing the filters can differ.
+  static const char anchor=0;
+  constexpr auto failure="cannot identify the module containing native effects";
+#ifdef _WIN32
+  HMODULE module=nullptr;
+  if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+       reinterpret_cast<LPCWSTR>(&anchor),&module))
+    throw Error("unavailable_capability","/effects",failure);
+  return windows_module_path(module,failure);
+#else
+  Dl_info module{};
+  if(!dladdr(&anchor,&module) || !module.dli_fname || !*module.dli_fname)
+    throw Error("unavailable_capability","/effects",failure);
+  return module.dli_fname;
+#endif
 #endif
 }
 std::string hash_file(const std::string &path) {
@@ -346,14 +376,93 @@ Json plugin_inventory(const std::map<std::string,CatalogEntry> &registered,const
 void apply_parameters(const Effect &effect,FilterInstance &inst,Rational t) {
   for(const auto &[id,control]:effect.parameters) set_parameter(inst,std::stoi(id.substr(1)),evaluated(control,t));
 }
+
+struct NativeControl {
+  freej_ops::Operation operation;
+  const char *id;
+  const char *parameter;
+  double minimum,maximum,initial;
+  bool integral=false;
+};
+constexpr NativeControl native_controls[]={
+    {freej_ops::Operation::brightness,"native:brightness","amount",-1,1,0},
+    {freej_ops::Operation::contrast,"native:contrast","amount",0,2,1},
+    {freej_ops::Operation::saturation,"native:saturation","amount",0,2,1},
+    {freej_ops::Operation::gaussian_blur,"native:gaussian-blur","radius",0,8,0,true},
+};
+Json native_descriptor(const NativeControl &control) {
+  static const auto build=hash_file(native_module_path());
+  return Json::Object{{"id",control.id},{"provider_id","freej.native"},{"plugin_id",control.id},
+      {"build_sha256",build},{"render_supported",true},
+      {"parameters",Json::Array{Json::Object{{"id",control.parameter},{"type",control.integral ? "integer":"number"},
+          {"domain",Json::Object{{"min",control.minimum},{"max",control.maximum}}},{"default",control.initial},
+          {"interpolation",control.integral ? Json::Array{"hold"}:Json::Array{"hold","linear","ease-in-out"}}}}}};
+}
+const NativeControl &native_control(const Effect &effect) {
+  const auto found=std::find_if(std::begin(native_controls),std::end(native_controls),
+      [&](const auto &control){return effect.native==control.operation;});
+  if(found==std::end(native_controls))throw std::logic_error("unknown editor native effect");
+  return *found;
+}
+Json native_value(const Effect &effect,const NativeControl &control,Rational at) {
+  const auto found=effect.parameters.find(control.parameter);
+  return found==effect.parameters.end() ? Json(control.initial):evaluated(found->second,at);
+}
+Json::Object effect_values(const Effect &effect,int width,int height,Rational at) {
+  if(effect.native!=freej_ops::Operation{}) {
+    const auto &control=native_control(effect);
+    return {{control.parameter,native_value(effect,control,at)}};
+  }
+  auto inst=instance(effect.prototype,width,height);
+  if(!inst)throw Error("unavailable_capability","/effects","could not reconstruct effect instance");
+  apply_parameters(effect,*inst,at);
+  Json::Object values;
+  for(int n=1;n<=int(inst->parameters.len());++n)values["p"+std::to_string(n)]=read_parameter(*inst,n);
+  return values;
+}
+}
+
+bool editor_gpu_effects_enabled() {return FREEJ_EDITOR_GPU_EFFECTS;}
+
+std::optional<NativeEffect> prepare_native_effect(const Effect &effect,Rational at) {
+  const auto &control=native_control(effect);
+  const auto value=real(native_value(effect,control,at),"/effects/"+effect.id+"/parameters",control.minimum,control.maximum);
+  if(control.integral) {
+    if(std::floor(value)!=value)throw std::logic_error("fractional editor blur radius");
+    if(value==0)return {};
+    return NativeGaussianEffect{unsigned(value)};
+  }
+  NativeColorEffect uniform{};
+  if(!freej_ops::color_controls(effect.native,value,{0,1,0},0,0,uniform))
+    throw std::logic_error("invalid editor native colour controls");
+  return uniform;
+}
+
+void process_native_effect(const NativeEffect &effect,freej_engine::Frame &frame,const std::function<void()> &check) {
+  if(const auto *color=std::get_if<NativeColorEffect>(&effect)) {
+    for(std::size_t n=0;n<frame.pixels.size();++n) {
+      if(check && n%65536==0)check();
+      frame.pixels[n]=freej_ops::color_pixel(frame.pixels[n],*color);
+    }
+    return;
+  }
+  const auto radius=std::get<NativeGaussianEffect>(effect).radius;
+  const auto checkpoint=[&]{if(check)check();};
+  std::vector<std::uint32_t> scratch(frame.pixels.size());
+  const auto width=frame.layout.width,height=frame.layout.height;
+  freej_ops::gaussian_axis(frame.pixels.data(),scratch.data(),width,height,radius,false,checkpoint);
+  freej_ops::gaussian_axis(scratch.data(),frame.pixels.data(),width,height,radius,true,checkpoint);
 }
 
 Json edit_capabilities() {
   std::map<std::string,std::string> failures;
   auto installed=catalog(&failures);
   Json::Array effects;for(auto &[id,entry]:installed) effects.push_back(entry.description);
+  Json::Array native_effects;
+  for(const auto &control:native_controls)native_effects.push_back(native_descriptor(control));
   return Json::Object{{"ok",true},{"version",1},{"profile",FREEJ_NATIVE_PROFILE},{"host_version",VERSION},
     {"executable_sha256",hash_file(executable_path())},{"effects",std::move(effects)},
+    {"native_effects",std::move(native_effects)},
     {"frei0r_inventory",plugin_inventory(installed,failures)},
     {"delivery",delivery_capabilities()},
     {"dialogue_limiter",limiter_capability()},
@@ -419,6 +528,10 @@ void effect_parameters(const Effect &effect,FilterInstance &inst,Rational t) {
 EffectInstances effect_instances(const std::vector<Effect> &effects,int width,int height) {
   EffectInstances instances;
   for(const auto &effect:effects) {
+    if(effect.native!=freej_ops::Operation{}) {
+      instances.emplace_back();
+      continue;
+    }
     auto inst=instance(effect.prototype,width,height);
     if(!inst) throw Error("unavailable_capability","/effects","filter construction failed");
     instances.push_back(std::move(inst));
@@ -430,13 +543,18 @@ void process_effects(const std::vector<Effect> &effects,EffectInstances &instanc
   for(std::size_t n=0;n<effects.size();++n) {
     const auto &effect=effects[n];if(effect.bypass) continue;if(check) check();
     const auto time=effect.clock=="local" ? local_time:project_time;
-    apply_parameters(effect,*instances[n],time);
-    const Frei0rFrame input{frame.pixels.data(),frame.layout.width,frame.layout.height};
+    const bool native=effect.native!=freej_ops::Operation{};
+    if(!native)apply_parameters(effect,*instances[n],time);
     PlayProgress::Phase progress("processing effect "+effect.id);
     progress.work("effects",1);
-    auto pixels=instances[n]->process_frames_at(double(time.num)/time.den,&input,1);
-    if(!pixels) throw Error("unavailable_capability","/effects/"+effect.id,"filter frame dispatch failed");
-    std::copy(pixels,pixels+frame.pixels.size(),frame.pixels.begin());
+    if(native) {
+      if(const auto plan=prepare_native_effect(effect,time))process_native_effect(*plan,frame,check);
+    } else {
+      const Frei0rFrame input{frame.pixels.data(),frame.layout.width,frame.layout.height};
+      auto pixels=instances[n]->process_frames_at(double(time.num)/time.den,&input,1);
+      if(!pixels) throw Error("unavailable_capability","/effects/"+effect.id,"filter frame dispatch failed");
+      std::copy(pixels,pixels+frame.pixels.size(),frame.pixels.begin());
+    }
     progress.update(1);
   }
 }
@@ -484,7 +602,6 @@ void load_effects(Project &p) {
   auto load=[&](const Json &value,const std::string &field,std::vector<Effect> &chain,const SequenceClip *clip=nullptr) {
     auto list=std::get_if<Json::Array>(&value.value);
     if(!list || list->size()>64 || (total+=list->size())>1024) bad(field,"expected at most 64 ordered filters per chain and 1024 per project");
-    if(!list->empty() && !discovered) {installed=catalog();discovered=true;}
     for(std::size_t n=0;n<list->size();++n) {
     auto f=field+"/"+std::to_string(n);const auto &v=(*list)[n];
     fields(v,f,{"id","plugin","bypass","parameters"},clip ? std::initializer_list<const char *>{"clock"}:std::initializer_list<const char *>{});
@@ -494,6 +611,38 @@ void load_effects(Project &p) {
       if(effect.clock!="local" && effect.clock!="project") bad(f+"/clock","expected local or project");
     }
     effect.plugin=str(v.at("plugin"),f+"/plugin");effect.bypass=boolean(v.at("bypass"),f+"/bypass");
+    const auto *supplied=std::get_if<Json::Object>(&v.at("parameters").value);
+    const auto limit=effect.clock=="local" ? clip->end-clip->begin:p.finish;
+    const auto insert_control=[&](const std::string &id,Automation control) {
+      for(const auto &key:control.keys)if(limit<key.at)
+        bad(f+"/parameters/"+id,"keyframe exceeds its clock duration");
+      effect.parameters.emplace(id,std::move(control));
+    };
+    const auto native=std::find_if(std::begin(native_controls),std::end(native_controls),
+        [&](const auto &control){return effect.plugin==control.id;});
+    if(native!=std::end(native_controls)) {
+      effect.native=native->operation;
+      effect.descriptor=native_descriptor(*native);
+      if(!supplied)bad(f+"/parameters","expected parameter IDs mapped to controls");
+      for(const auto &[id,value]:*supplied) {
+        const auto field=f+"/parameters/"+id;
+        if(id!=native->parameter)bad(field,"unknown stable parameter ID");
+        auto control=automation(value,"number",field,native->minimum,native->maximum);
+        if(native->integral) {
+          const auto integer=[&](const Json &value) {
+            const auto v=real(value,field,native->minimum,native->maximum);
+            return std::floor(v)==v;
+          };
+          if(control.interpolation!="hold" || !integer(control.value) ||
+             std::any_of(control.keys.begin(),control.keys.end(),[&](const auto &key){return !integer(key.value);}))
+            bad(field,"radius requires integer values with hold interpolation");
+        }
+        insert_control(id,std::move(control));
+      }
+      chain.push_back(std::move(effect));
+      continue;
+    }
+    if(!discovered) {installed=catalog();discovered=true;}
     auto entry=installed.find(effect.plugin);
     if(entry==installed.end()) throw Error("unavailable_effect",f+"/plugin","stable plugin ID is not installed");
     effect.prototype=entry->second.prototype;effect.descriptor=entry->second.description;
@@ -510,15 +659,12 @@ void load_effects(Project &p) {
     auto actual=parameters(prepared.get(),*static_cast<Freior *>(effect.prototype.get()));
     std::get<Json::Object>(effect.descriptor.value)["parameters"]=actual;
     std::get<Json::Object>(effect.descriptor.value)["default_geometry"]=Json::Object{{"width",p.width},{"height",p.height}};
-    auto supplied=std::get_if<Json::Object>(&v.at("parameters").value);if(!supplied) bad(f+"/parameters","expected parameter IDs mapped to controls");
+    if(!supplied) bad(f+"/parameters","expected parameter IDs mapped to controls");
     for(auto &[id,value]:*supplied) {
       auto &descriptors=std::get<Json::Array>(actual.value);
       auto found=std::find_if(descriptors.begin(),descriptors.end(),[&](auto &d){return str(d.at("id"),f)==id;});
       if(found==descriptors.end()) bad(f+"/parameters/"+id,"unknown stable parameter ID");
-      auto control=automation(value,str(found->at("type"),f),f+"/parameters/"+id);
-      const auto limit=effect.clock=="local" ? clip->end-clip->begin:p.finish;
-      for(auto &key:control.keys) if(limit<key.at) bad(f+"/parameters/"+id,"keyframe exceeds its clock duration");
-      effect.parameters.emplace(id,std::move(control));
+      insert_control(id,automation(value,str(found->at("type"),f),f+"/parameters/"+id));
     }
     apply_parameters(effect,*prepared,{});chain.push_back(std::move(effect));
     }
@@ -557,12 +703,8 @@ std::vector<const Effect *> picture_effects(const Project &p) {
 Json effect_explain(const Project &p,Rational t) {
   Json::Array result;
   for(auto &effect:p.effects) {
-    auto inst=instance(effect.prototype,p.width,p.height);
-    if(!inst) throw Error("unavailable_capability","/effects","could not reconstruct effect instance");
-    apply_parameters(effect,*inst,t);Json::Object values;
-    for(int n=1;n<=int(inst->parameters.len());++n) values["p"+std::to_string(n)]=read_parameter(*inst,n);
     result.emplace_back(Json::Object{{"id",effect.id},{"plugin",effect.plugin},{"bypass",effect.bypass},
-      {"time",t.json()},{"parameters",std::move(values)},{"descriptor",effect.descriptor}});
+      {"time",t.json()},{"parameters",effect_values(effect,p.width,p.height,t)},{"descriptor",effect.descriptor}});
   }
   return result;
 }
@@ -572,12 +714,9 @@ Json scoped_effect_explain(const Project &p,Rational t) {
     if(chain.empty()) return;
     Json::Array effects;
     for(const auto &effect:chain) {
-      auto inst=instance(effect.prototype,p.width,p.height);const auto time=effect.clock=="local" ? local:t;
-      if(!inst) throw Error("unavailable_capability","/effects","could not reconstruct effect instance");
-      apply_parameters(effect,*inst,time);Json::Object values;
-      for(int n=1;n<=int(inst->parameters.len());++n) values["p"+std::to_string(n)]=read_parameter(*inst,n);
+      const auto time=effect.clock=="local" ? local:t;
       effects.emplace_back(Json::Object{{"id",effect.id},{"plugin",effect.plugin},{"bypass",effect.bypass},
-        {"clock",effect.clock},{"time",time.json()},{"parameters",std::move(values)},{"descriptor",effect.descriptor}});
+        {"clock",effect.clock},{"time",time.json()},{"parameters",effect_values(effect,p.width,p.height,time)},{"descriptor",effect.descriptor}});
     }
     result.emplace_back(Json::Object{{"placement",placement},{"target",target},{"effects",std::move(effects)}});
   };
@@ -585,6 +724,19 @@ Json scoped_effect_explain(const Project &p,Rational t) {
   for(const auto &[track,chain]:p.track_effects) report(chain,"track",track,t);
   report(p.before_titles,"before_titles","master",t);report(p.after_titles,"after_titles","master",t);
   return result;
+}
+
+void fade_picture(freej_engine::Frame &frame,Rational gain,const std::function<void()> &check) {
+  if(!(gain<Rational(1)))return;
+  // Fade the completed RGB raster with half-up rounding and preserve alpha.
+  std::array<std::uint32_t,256> intensity;
+  for(unsigned value=0;value<intensity.size();++value)
+    intensity[value]=std::uint32_t((__int128(value)*gain.num+gain.den/2)/gain.den);
+  for(std::size_t i=0;i<frame.pixels.size();++i) {
+    if(check && i%65536==0)check();
+    auto &v=frame.pixels[i];
+    v=(v&0xff000000u)|(intensity[(v>>16)&255]<<16)|(intensity[(v>>8)&255]<<8)|intensity[v&255];
+  }
 }
 
 namespace {
@@ -603,17 +755,7 @@ class EffectSource final : public freej_engine::CompositionSource {
     if (effects_.empty() && gain==Rational(1)) return input;
     auto out=std::make_shared<freej_engine::Frame>(*input);
     process_effects(effects_,instances_,*out,r.begin,r.begin,check);
-    if (gain<Rational(1)) {
-      // Fade the completed RGB raster, with the same half-up rounding as clip blends.
-      std::array<std::uint32_t,256> intensity;
-      for (unsigned value=0;value<intensity.size();++value)
-        intensity[value]=std::uint32_t((__int128(value)*gain.num+gain.den/2)/gain.den);
-      for (std::size_t i=0;i<out->pixels.size();++i) {
-        if (check && i%65536==0) check();
-        auto &v=out->pixels[i];
-        v=(v&0xff000000u)|(intensity[(v>>16)&255]<<16)|(intensity[(v>>8)&255]<<8)|intensity[v&255];
-      }
-    }
+    fade_picture(*out,gain,check);
     return out;
   }
 public:
@@ -625,7 +767,10 @@ public:
     c.checkpoint();auto result=process(r,source_->prepare(r,s,c),[&]{c.checkpoint();});c.checkpoint();return result;
   }
   freej_engine::PreparedAudio audio(const freej_engine::CompositionRequest &r,const freej_engine::SourceSnapshot &s,const freej_engine::Preparation &c) override {return source_->audio(r,s,c);}
-  bool stateful() const override {return !effects_.empty() || source_->stateful();}
+  bool stateful() const override {
+    return source_->stateful() || std::any_of(effects_.begin(),effects_.end(),
+        [](const auto &effect){return effect.native==freej_ops::Operation{};});
+  }
   void reset(const freej_engine::Preparation &c) override {c.checkpoint();source_->reset(c);initialize();c.checkpoint();}
 };
 }

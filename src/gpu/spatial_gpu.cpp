@@ -1,5 +1,6 @@
 #include "picture_operation.h"
 #include "spatial_gpu.h"
+#include "native_effect_pass.h"
 #include "shader_registry.h"
 #include "picture_render.h"
 #include <algorithm>
@@ -42,18 +43,11 @@ public:
   void draw(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *source,Mode mode,const void *uniform,
             unsigned size,SpatialStats &recorded,SDL_GPUTexture *auxiliary=nullptr) {
     if(!target || (mode==blur && (!source || target==source || target==auxiliary)))throw std::runtime_error("spatial feedback");
-    SDL_GPUColorTargetInfo color{};color.texture=target;color.load_op=SDL_GPU_LOADOP_DONT_CARE;color.store_op=SDL_GPU_STOREOP_STORE;
-    auto *pass=SDL_BeginGPURenderPass(command,&color,1,nullptr);check(pass);
-    SDL_BindGPUGraphicsPipeline(pass,pipeline[mode]);const float vertexUniform[]={2,-2,-1,1};
-    SDL_PushGPUVertexUniformData(command,0,vertexUniform,sizeof(vertexUniform));
-    SDL_PushGPUFragmentUniformData(command,0,uniform,size);
-    if(mode==blur) {
-      const SDL_GPUTextureSamplerBinding bindings[]={{source,sampler},{auxiliary?auxiliary:source,sampler}};
-      SDL_BindGPUFragmentSamplers(pass,0,bindings,2);
-    }
-    SDL_DrawGPUPrimitives(pass,6,1,0,0);++recorded.draws;
+    const SDL_GPUTextureSamplerBinding bindings[]={{source,sampler},{auxiliary?auxiliary:source,sampler}};
+    draw_effect_pass(command,pipeline[mode],target,uniform,size,
+        mode==blur ? std::span<const SDL_GPUTextureSamplerBinding>(bindings):std::span<const SDL_GPUTextureSamplerBinding>());
+    ++recorded.draws;
     if(mode!=blur)++recorded.generations;
-    SDL_EndGPURenderPass(pass);
   }
   void encode(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *scratch,const SpatialPlan &plan,const std::vector<SDL_GPUTexture*> &sources,SpatialStats &recorded) {
     const bool generated=plan.input.generates();
@@ -99,11 +93,11 @@ public:
       draw(command,target,source,blur,uniform,sizeof(uniform),recorded);
       return;
     }
-    std::copy(plan.weights.begin(),plan.weights.end(),uniform+4);
+    auto axis=gaussian_uniform(plan.width,plan.height,plan.input.radius,false);
     if(plan.input.radius) {
-      draw(command,scratch,source,blur,uniform,sizeof(uniform),recorded);uniform[0]=1;
-      draw(command,target,scratch,blur,uniform,sizeof(uniform),recorded);
-    } else draw(command,target,source,blur,uniform,sizeof(uniform),recorded);
+      draw(command,scratch,source,blur,axis.data(),sizeof(axis),recorded);axis[0]=1;
+      draw(command,target,scratch,blur,axis.data(),sizeof(axis),recorded);
+    } else draw(command,target,source,blur,axis.data(),sizeof(axis),recorded);
   }
 };
 bool encode_picture_spatial(DeviceOwner &owner,FrameToken token,const SpatialPlan &plan,const std::vector<GraphTextureInput> &inputs) {

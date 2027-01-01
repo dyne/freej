@@ -5,10 +5,12 @@
 #include "video_index.h"
 #include "review_inputs.h"
 #include "../engine/composition_tick.h"
+#include <cstdint>
 #include <functional>
 #include <optional>
 class Filter;
 class FilterInstance;
+namespace freej_ops {enum class Operation : std::uint16_t;}
 namespace freej_edit {
 struct AudioTrack {
   std::string id, replace, sidechain;
@@ -28,6 +30,7 @@ struct Effect {
   std::shared_ptr<Filter> prototype;
   Json descriptor;
   std::map<std::string,Automation> parameters;
+  freej_ops::Operation native{};
 };
 struct SequenceBox {
   std::string name;

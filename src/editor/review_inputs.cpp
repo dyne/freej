@@ -243,7 +243,7 @@ std::string watched_identity(const Project &p,const SequenceLayout &layout) {
   for (const auto *binding:picture_effects(p)) if (!binding->bypass) {
     const auto &effect=*binding;
     const auto &provider=effect.descriptor.at("provider_id");
-    if (std::get<std::string>(provider.value)!="frei0r.builtin")
+    if (std::get<std::string>(provider.value)!="frei0r.builtin" && effect.native==freej_ops::Operation{})
       throw Error("unverified_review_input","/effects/"+effect.id,
           "Cannot verify the loaded effect "+effect.id+"; reopen with a built-in effect before approving");
     effects.emplace_back(Json::Object{{"id",effect.id},{"build",effect.descriptor.at("build_sha256")}});

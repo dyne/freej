@@ -1,18 +1,31 @@
 #include "editor_preview.h"
 #include "shader_registry.h"
+#include "native_effect_pass.h"
 #include "picture_operation.h"
 #include "placement_pipeline.h"
 #include <stdexcept>
 namespace freej_gpu {
+struct EditorDrawCounts {
+  std::uint64_t total=0,color=0,spatial=0;
+};
 class EditorRenderer {
+  struct EffectPipeline {
+    SDL_GPUShader *fragment=nullptr;
+    SDL_GPUGraphicsPipeline *handle=nullptr;
+  };
   SDL_GPUDevice *device_;
   SDL_GPUShader *vertex_=nullptr,*fragment_=nullptr;
   SDL_GPUGraphicsPipeline *pipeline_=nullptr;
   SDL_GPUShader *overlay_fragment_=nullptr;
   SDL_GPUGraphicsPipeline *overlay_pipeline_=nullptr;
+  EffectPipeline color_,gaussian_;
   SDL_GPUSampler *sampler_=nullptr;
   void clear() {
     if(sampler_)SDL_ReleaseGPUSampler(device_,sampler_);
+    for(const auto &effect:{color_,gaussian_}) {
+      if(effect.handle)SDL_ReleaseGPUGraphicsPipeline(device_,effect.handle);
+      if(effect.fragment)SDL_ReleaseGPUShader(device_,effect.fragment);
+    }
     if(overlay_pipeline_)SDL_ReleaseGPUGraphicsPipeline(device_,overlay_pipeline_);
     if(overlay_fragment_)SDL_ReleaseGPUShader(device_,overlay_fragment_);
     if(pipeline_)SDL_ReleaseGPUGraphicsPipeline(device_,pipeline_);
@@ -20,6 +33,22 @@ class EditorRenderer {
     if(vertex_)SDL_ReleaseGPUShader(device_,vertex_);
   }
   static void check(bool ok){if(!ok)throw std::runtime_error(SDL_GetError());}
+  void prepare_effect_pipeline(EffectPipeline &effect,unsigned asset) {
+    if(effect.handle)return;
+    if(!effect.fragment) {
+      effect.fragment=SDL_CreateGPUShader(device_,&freej::gpu::shader_assets()[asset].info);
+      check(effect.fragment);
+    }
+    effect.handle=freej::gpu::create_placement_pipeline(device_,vertex_,effect.fragment);
+    check(effect.handle);
+  }
+  static void push_editor_gain(SDL_GPUCommandBuffer *command,freej_edit::Rational gain,
+      bool exchange_axes,bool normalize_hidden,bool fade_picture) {
+    const auto n=std::uint64_t(gain.num),d=std::uint64_t(gain.den);
+    const std::uint32_t operation[]={std::uint32_t(n),std::uint32_t(n>>32),std::uint32_t(d),std::uint32_t(d>>32),
+        exchange_axes,normalize_hidden,fade_picture,0};
+    SDL_PushGPUFragmentUniformData(command,0,operation,sizeof(operation));
+  }
   static void copy_canvas(SDL_GPUCommandBuffer *command,SDL_GPUTexture *from,SDL_GPUTexture *to,
       unsigned width,unsigned height) {
     auto *copy=SDL_BeginGPUCopyPass(command);check(copy);
@@ -52,14 +81,25 @@ public:
     overlay_pipeline_=freej::gpu::create_placement_pipeline(device_,vertex_,overlay_fragment_);
     check(overlay_pipeline_);
   }
-  std::uint64_t encode(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *scratch,
+  void prepare_effects(const std::vector<freej_edit::NativeEffect> &effects) {
+    for(const auto &effect:effects) {
+      if(std::holds_alternative<freej_edit::NativeColorEffect>(effect))prepare_effect_pipeline(color_,7);
+      else prepare_effect_pipeline(gaussian_,9);
+    }
+  }
+  EditorDrawCounts encode(SDL_GPUCommandBuffer *command,SDL_GPUTexture *target,SDL_GPUTexture *scratch,
       const freej_edit::SequencePreview &preview,const std::vector<SDL_GPUTexture*> &sources) {
     if(preview.cpu_frame) {
       if(sources.size()!=1)throw std::runtime_error("editor CPU picture bindings");
       copy_canvas(command,sources.front(),target,preview.width,preview.height);
-      return 0;
+      return {};
     }
-    auto *previous=preview.draws.size()%2?scratch:target;
+    const bool finish=preview.picture_gain!=freej_edit::Rational(1) ||
+        (preview.normalize_hidden && !preview.effects.empty());
+    const auto colors=std::count_if(preview.effects.begin(),preview.effects.end(),
+        [](const auto &effect){return std::holds_alternative<freej_edit::NativeColorEffect>(effect);});
+    // Gaussian writes one axis to the other canvas and the second axis back.
+    auto *previous=(preview.draws.size()+colors+finish)%2?scratch:target;
     SDL_GPUColorTargetInfo color{};color.texture=previous;color.load_op=SDL_GPU_LOADOP_CLEAR;color.store_op=SDL_GPU_STOREOP_STORE;
     color.clear_color={0,0,0,preview.transparent?0.f:1.f};
     std::size_t binding=0;
@@ -70,13 +110,12 @@ public:
     const auto last_native=std::find_if(preview.draws.rbegin(),preview.draws.rend(),
         [](const auto &draw) { return !draw.straight_alpha; }).base();
     for(std::size_t i=0;i<preview.draws.size();++i) {
-      const auto &item=preview.draws[i];
-      const auto &draw=item.draw;auto *next=previous==target?scratch:target;
+      auto *next=previous==target?scratch:target;
       color.texture=next;color.load_op=SDL_GPU_LOADOP_DONT_CARE;
       auto *pass=SDL_BeginGPURenderPass(command,&color,1,nullptr);check(pass);
       constexpr float transform[]={2,-2,-1,1};
       SDL_PushGPUVertexUniformData(command,0,transform,sizeof(transform));
-      if(item.straight_alpha) {
+      if(preview.draws[i].straight_alpha) {
         SDL_BindGPUGraphicsPipeline(pass,overlay_pipeline_);
         const auto w=int(preview.width),h=int(preview.height);
         // Existing placement shader mode 3 reads straight RGBA and applies
@@ -86,31 +125,69 @@ public:
         const SDL_GPUTextureSamplerBinding bindings[]={{sources[binding++],sampler_},{previous,sampler_}};
         SDL_BindGPUFragmentSamplers(pass,0,bindings,2);
       } else {
+        const auto &draw=preview.draws[i].draw;
         SDL_BindGPUGraphicsPipeline(pass,pipeline_);
-        const auto n=std::uint64_t(draw.alpha.num),d=std::uint64_t(draw.alpha.den);
         // Trailing byte-alpha contributions cannot create hidden RGB at zero
         // alpha, so normalization can happen at the last native draw.
-        const std::uint32_t operation[]={std::uint32_t(n),std::uint32_t(n>>32),std::uint32_t(d),std::uint32_t(d>>32),
-          std::uint32_t(draw.placement.rotation==90 || draw.placement.rotation==270),
-          std::uint32_t(preview.normalize_hidden && preview.draws.begin()+i+1==last_native),0,0};
-        SDL_PushGPUFragmentUniformData(command,0,operation,sizeof(operation));
+        push_editor_gain(command,draw.alpha,draw.placement.rotation==90 || draw.placement.rotation==270,
+            !finish && preview.normalize_hidden && preview.draws.begin()+i+1==last_native,false);
         const SDL_GPUTextureSamplerBinding bindings[]={{sources[binding],sampler_},{previous,sampler_},{sources[binding+1],sampler_}};
         binding+=2;
         SDL_BindGPUFragmentSamplers(pass,0,bindings,3);
       }
       SDL_DrawGPUPrimitives(pass,6,1,0,0);SDL_EndGPURenderPass(pass);previous=next;
     }
-    return preview.draws.size();
+    EditorDrawCounts counts{preview.draws.size()};
+    for(const auto &effect:preview.effects) {
+      auto *next=previous==target?scratch:target;
+      if(const auto *uniform=std::get_if<freej_edit::NativeColorEffect>(&effect)) {
+        const SDL_GPUTextureSamplerBinding binding{previous,sampler_};
+        draw_effect_pass(command,color_.handle,next,uniform->data(),sizeof(*uniform),{&binding,1});
+        previous=next;
+        ++counts.color;
+      } else {
+        const auto radius=std::get<freej_edit::NativeGaussianEffect>(effect).radius;
+        auto axis=gaussian_uniform(preview.width,preview.height,radius,false);
+        const SDL_GPUTextureSamplerBinding horizontal[]={{previous,sampler_},{previous,sampler_}};
+        draw_effect_pass(command,gaussian_.handle,next,axis.data(),sizeof(axis),horizontal);
+        axis[0]=1;
+        const SDL_GPUTextureSamplerBinding vertical[]={{next,sampler_},{next,sampler_}};
+        draw_effect_pass(command,gaussian_.handle,previous,axis.data(),sizeof(axis),vertical);
+        counts.spatial+=2;
+      }
+    }
+    if(finish) {
+      color.texture=target;color.load_op=SDL_GPU_LOADOP_DONT_CARE;
+      auto *pass=SDL_BeginGPURenderPass(command,&color,1,nullptr);check(pass);
+      constexpr float transform[]={2,-2,-1,1};
+      SDL_PushGPUVertexUniformData(command,0,transform,sizeof(transform));
+      SDL_BindGPUGraphicsPipeline(pass,pipeline_);
+      push_editor_gain(command,preview.picture_gain,false,preview.normalize_hidden,true);
+      const SDL_GPUTextureSamplerBinding bindings[]={{previous,sampler_},{previous,sampler_},{previous,sampler_}};
+      SDL_BindGPUFragmentSamplers(pass,0,bindings,3);
+      SDL_DrawGPUPrimitives(pass,6,1,0,0);SDL_EndGPURenderPass(pass);
+    }
+    counts.total+=counts.color+counts.spatial+finish;
+    return counts;
   }
 };
 FrameAdmission render_editor_preview(DeviceOwner &owner,std::uint64_t output,const freej_edit::SequencePreview &preview,
                                     bool download,std::shared_ptr<const void> admission,unsigned slots,bool prefer_nv12) {
   if(!output || !preview.width || !preview.height || preview.width>8192 || preview.height>8192 || preview.draws.size()>128)return {{},"editor-extent"};
+  const auto &gain=preview.picture_gain;
+  if(gain.num<0 || gain.den<1 || gain.den<gain.num)return {{},"editor-picture-gain"};
   const auto canvas=[&](const auto &frame) {
     return frame && frame->layout.width==preview.width && frame->layout.height==preview.height && !frame->planes;
   };
-  if(preview.cpu_frame && (!preview.draws.empty() || preview.background || !canvas(preview.cpu_frame)))return {{},"editor-cpu-view"};
+  if(preview.cpu_frame && (!preview.draws.empty() || preview.background || !preview.effects.empty() || gain!=freej_edit::Rational(1) ||
+       !canvas(preview.cpu_frame)))return {{},"editor-cpu-view"};
   if(preview.background && !canvas(preview.background))return {{},"editor-background"};
+  if(!preview.effects.empty()) {
+    if(!freej_edit::editor_gpu_effects_enabled())return {{},"editor-effects-disabled"};
+    if(preview.effects.size()>128 || !freej_ops::packed_extent(preview.width,preview.height))return {{},"editor-effect-extent"};
+    for(const auto &effect:preview.effects)if(const auto *blur=std::get_if<freej_edit::NativeGaussianEffect>(&effect);
+        blur && (!blur->radius || blur->radius>=freej_ops::gaussian_weights.size()))return {{},"editor-effect-radius"};
+  }
   bool overlays=false;
   for(const auto &draw:preview.draws) {
     if(draw.straight_alpha) {
@@ -143,7 +220,8 @@ FrameAdmission render_editor_preview(DeviceOwner &owner,std::uint64_t output,con
     try {
       if(!owner.editor_renderer_){owner.editor_renderer_=std::make_shared<EditorRenderer>(device);++owner.editor_pipeline_builds_;}
       if(overlays)owner.editor_renderer_->prepare_overlays();
-      std::uint64_t draws=0;
+      owner.editor_renderer_->prepare_effects(preview.effects);
+      EditorDrawCounts draws;
       const auto encode=[&](auto *command,auto *target,auto *scratch,const auto &textures) {
         draws=owner.editor_renderer_->encode(command,target,scratch,preview,textures);
       };
@@ -152,7 +230,9 @@ FrameAdmission render_editor_preview(DeviceOwner &owner,std::uint64_t output,con
             encode(command,target,static_cast<SDL_GPUTexture*>(nullptr),textures);
           }) : pool.submit_composite(result.token,encode);
       if(submitted) {
-        owner.editor_draws_+=draws;
+        owner.editor_draws_+=draws.total;
+        owner.editor_color_draws_+=draws.color;
+        owner.editor_spatial_draws_+=draws.spatial;
       } else {
         pool.cancel(result.token);result={{},"editor-submit"};
       }

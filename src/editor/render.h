@@ -2,12 +2,21 @@
 #define FREEJ_EDITOR_RENDER_H
 #include "delivery.h"
 #include "gpu_options.h"
+#include <array>
 #include <functional>
+#include <variant>
 namespace freej_edit {
 using EffectInstances=std::vector<std::unique_ptr<FilterInstance>>;
+using NativeColorEffect=std::array<int,8>;
+struct NativeGaussianEffect {unsigned radius;};
+using NativeEffect=std::variant<NativeColorEffect,NativeGaussianEffect>;
+bool editor_gpu_effects_enabled();
+std::optional<NativeEffect> prepare_native_effect(const Effect &effect,Rational at);
+void process_native_effect(const NativeEffect &effect,freej_engine::Frame &frame,const std::function<void()> &check);
 EffectInstances effect_instances(const std::vector<Effect> &effects,int width,int height);
 void process_effects(const std::vector<Effect> &effects,EffectInstances &instances,
     freej_engine::Frame &frame,Rational project_time,Rational local_time,const std::function<void()> &check);
+void fade_picture(freej_engine::Frame &frame,Rational gain,const std::function<void()> &check);
 std::shared_ptr<freej_engine::CompositionSource> pre_title_effect_source(const Project &project,
     std::shared_ptr<freej_engine::CompositionSource> source,int width,int height);
 std::shared_ptr<freej_engine::CompositionSource> effect_source(const Project &project,std::shared_ptr<freej_engine::CompositionSource> source);

@@ -91,10 +91,13 @@ in bits 0–1 and source-axis flips in bits 2–3. The host sets scissor bounds
 before drawing. The fragment samples at exact integer pixel centers and
 performs straight-alpha source-over using the previous target as an input.
 
-Editor reuses placement.vert and a 32-byte std140 block: uvec4 numerator-low,
-numerator-high, denominator-low, denominator-high; then uvec4 exchange-axes,
-normalize-hidden-RGB and two reserved zeros. Only the final published-view pass
-sets normalization; raw source passes leave it disabled. Coordinate-map row 0 encodes the x-dependent source axis,
+Editor reuses placement.vert and a 32-byte std140 block. The first uvec4 holds
+the low and high words of the gain numerator and denominator. The second holds
+flags to exchange axes, normalize hidden RGB and fade the completed picture,
+followed by a reserved zero. Raw source passes leave normalization disabled.
+The picture fade runs after all layers and titles. It uses the same integer
+rounding as the CPU picture fade, scales RGB and preserves alpha.
+Coordinate-map row 0 encodes the x-dependent source axis,
 row 1 the y-dependent axis, as low byte R/high byte G/validity B. Invalid rows
 leave previous bytes intact. Host-resolved separable maps preserve the CPU's
 nearest sampling ties without requiring shader float64. Source RGB is decoded

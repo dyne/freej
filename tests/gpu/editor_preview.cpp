@@ -82,14 +82,14 @@ int main(int argc,char **argv) {
       freej_engine::Preparation control;control.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
       if(mode=="reset" && i==(argc+5)/2) {if(source)source->reset(control);else cpu->reset(control);}
       std::vector<unsigned char> data;Json::Array sources;
-      std::uint64_t uploaded=0,downloaded=0,epoch=0;
+      std::uint64_t uploaded=0,downloaded=0,epoch=0,picture_fade_draws=0,color_draws=0,spatial_draws=0;
       if(!gpu) {
         auto picture=cpu->prepare(r,cpu->resolve(r),control);
         for(auto word:picture->pixels)for(int shift:{16,8,0,24})data.push_back(word>>shift);
       }
 #ifdef FREEJ_EDITOR_GPU
       else {
-        auto preview=source->prepare_preview(r,control);
+        auto preview=source->prepare_preview(r,control,mode=="published");
         if(mode=="recreate" && i==(argc+5)/2) {
           const auto prior=owner.generation();
           require(owner.retire(),"retire preview device");
@@ -110,8 +110,16 @@ int main(int argc,char **argv) {
             {"incarnation",std::int64_t(draw.source->source_incarnation)},{"generation",std::int64_t(draw.source->generation)}});
         }
         if(preview.cpu_frame)++cpu_frames;
+        const auto before=owner.editor_draws();
+        const auto color_before=owner.editor_color_draws(),spatial_before=owner.editor_spatial_draws();
         const auto frame=freej_gpu::render_editor_preview(owner,1,preview,mode!="display");
         require(bool(frame.token),frame.reason);
+        const auto submitted=owner.editor_draws()-before;
+        color_draws=owner.editor_color_draws()-color_before;
+        spatial_draws=owner.editor_spatial_draws()-spatial_before;
+        const auto known=preview.draws.size()+color_draws+spatial_draws;
+        require(submitted>=known,"missing editor draws");
+        picture_fade_draws=submitted-known;
         owner.operate(owner.generation(),[&](auto*){auto &pool=owner.resources(owner.generation());require(pool.drain(),"editor drain");
           if(mode!="display")require(pool.read(frame.token,data),"editor read");require(pool.release(frame.token),"editor release");
           uploaded=pool.uploads().upload_bytes-uploads;uploads+=uploaded;
@@ -125,10 +133,12 @@ int main(int argc,char **argv) {
       auto name="frame-"+std::to_string(i-5)+".rgba";
       if(mode!="display") {std::ofstream file(destination/name,std::ios::binary);file.write(reinterpret_cast<const char*>(data.data()),data.size());require(bool(file),"frame capture");}
       frames.emplace_back(Json::Object{{"time",at.json()},{"file",name},{"sources",std::move(sources)},
-        {"epoch",std::int64_t(epoch)},{"upload_bytes",std::int64_t(uploaded)},{"download_bytes",std::int64_t(downloaded)}});
+        {"epoch",std::int64_t(epoch)},{"upload_bytes",std::int64_t(uploaded)},{"download_bytes",std::int64_t(downloaded)},
+        {"picture_fade_draws",std::int64_t(picture_fade_draws)},{"color_draws",std::int64_t(color_draws)},
+        {"spatial_draws",std::int64_t(spatial_draws)}});
     }
     const auto stats=source?source->preview_stats():SequencePreviewStats{};
-    Json report=Json::Object{{"gpu",gpu},{"reason",reason},{"device",device},{"frames",std::move(frames)},
+    Json report=Json::Object{{"gpu",gpu},{"gpu_effects",editor_gpu_effects_enabled()},{"reason",reason},{"device",device},{"frames",std::move(frames)},
       {"draws",std::int64_t(draws)},{"pipeline_builds",std::int64_t(pipelines)},{"upload_bytes",std::int64_t(uploaded_total)},{"download_bytes",std::int64_t(read_total)},
       {"peak_bytes",std::int64_t(bytes)},{"source_pixels",std::int64_t(stats.source_pixels)},
       {"coordinate_pixels",std::int64_t(stats.coordinate_pixels)},{"cpu_paint_pixels",std::int64_t(stats.cpu_paint_pixels)},
