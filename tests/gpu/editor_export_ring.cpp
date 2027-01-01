@@ -158,6 +158,21 @@ void cancellation_and_loss(bool nv12) {
     EditorExport exporter(one_picture*3,3,nv12);
     auto head=picture(0);
     std::weak_ptr<const CompletedComposition> lease=head;
+    auto &owner=exporter.owner_for_test();
+    const auto epoch=owner.generation();
+    owner.operate(epoch,[&](auto *) { owner.resources(epoch).fail_submit_for_test(); });
+    expect_error("output_error",[&] { exporter.submit(head); });
+    head.reset();
+    Picture untouched{{123},4};
+    require(!exporter.receive(untouched,false) && untouched.bytes==std::vector<unsigned char>{123} &&
+            untouched.nv12_stride==4 && exporter.stats()->copied_bytes==0,
+            "submission without a fence reached the encoder handoff");
+    check_closed(exporter,lease);
+  }
+  {
+    EditorExport exporter(one_picture*3,3,nv12);
+    auto head=picture(0);
+    std::weak_ptr<const CompletedComposition> lease=head;
     require(exporter.submit(head),"cancellation fixture head");
     head.reset();
     HeldFrame hold(exporter.owner_for_test(),exporter.token_for_test(0));
@@ -172,24 +187,36 @@ void cancellation_and_loss(bool nv12) {
   }
   {
     EditorExport exporter(one_picture*3,3,nv12);
-    auto head=picture(0);
+    auto first=picture(0);
+    Picture published;
+    require(exporter.submit(first) && exporter.receive(published)==first,"loss fixture initial handoff");
+    const auto copied=std::uint64_t(side)*side*(nv12 ? 3 : 8)/2;
+    require(published.bytes.size()==copied && published.nv12_stride==(nv12 ? side : 0) &&
+            exporter.stats()->copied_bytes==copied,"initial handoff has incorrect transfer totals");
+    const auto saved=published.bytes;
+    auto head=picture(1);
     std::weak_ptr<const CompletedComposition> lease=head;
     require(exporter.submit(head),"loss fixture first submission");
     head.reset();
     const auto stale=exporter.token_for_test(0);
     auto &owner=exporter.owner_for_test();
     HeldFrame hold(owner,stale);
-    require(exporter.submit(picture(1)),"loss fixture later submission");
+    require(exporter.submit(picture(2)),"loss fixture later submission");
     hold.release();
     owner.operate(owner.generation(),[&](auto *) { owner.resources(owner.generation()).fail_wait_for_test(); });
-    Picture untouched{{123},0};
+    Picture untouched{{123},4};
     expect_error("output_error",[&] { exporter.receive(untouched); });
-    require(untouched.bytes==std::vector<unsigned char>{123},"lost device published a picture");
+    require(untouched.bytes==std::vector<unsigned char>{123} && untouched.nv12_stride==4 &&
+            exporter.stats()->copied_bytes==copied,"lost device changed the handoff or the copy total");
     check_closed(exporter,lease);
     owner.start(Mode::vulkan);
     require(owner.state()==DeviceState::ready && owner.generation()!=stale.epoch,"replacement epoch fixture");
     require(query(owner,stale)==ResourcePool::Completion::failed,"old device token accepted by new epoch");
     expect_error("output_error",[&] { exporter.submit(picture(0)); });
+    require(published.bytes==saved && published.nv12_stride==(nv12 ? side : 0),
+            "device replacement changed the already delivered host picture");
+    std::cout<<"reset nv12="<<nv12<<" published_bytes="<<copied
+             <<" fences_remaining="<<owner.resource_stats().fences-owner.resource_stats().fence_releases<<'\n';
   }
   {
     EditorExport exporter(one_picture*3,3,nv12);

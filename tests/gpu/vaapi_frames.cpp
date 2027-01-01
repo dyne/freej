@@ -10,6 +10,7 @@ using freej_media::VaapiUpload;
 using Frame = decltype(VaapiUpload::frame);
 
 struct TestPool {
+  int acquisitions = 0;
   int held = 0;
   int transfers = 0;
   bool reject_upload = false;
@@ -17,6 +18,7 @@ struct TestPool {
 
 int acquire(AVBufferRef *buffer, AVFrame *frame, int) {
   auto &pool = *reinterpret_cast<TestPool *>(buffer->data);
+  ++pool.acquisitions;
   if (pool.held == freej_media::detail::vaapi_surface_count) return AVERROR(ENOMEM);
   frame->width = 16;
   frame->height = 8;
@@ -75,6 +77,16 @@ int main() try {
     std::fill_n(nv12->data[1] + line * nv12->linesize[1], nv12->width, 166 + line);
 
   auto upload = [&] { return freej_media::detail::upload_vaapi_frame(*codec, *nv12, acquire, transfer); };
+  nv12->format = AV_PIX_FMT_D3D11;
+  expect_rejection(upload, "VA-API upload requires matching even-sized NV12 input");
+  nv12->format = AV_PIX_FMT_P010;
+  expect_rejection(upload, "VA-API upload requires matching even-sized NV12 input");
+  nv12->format = AV_PIX_FMT_NV12;
+  --nv12->width;
+  expect_rejection(upload, "VA-API upload requires matching even-sized NV12 input");
+  ++nv12->width;
+  require(pool.acquisitions == 0 && pool.transfers == 0,
+      "foreign format or incompatible geometry acquired an encoder surface");
   constexpr int capacity = freej_media::detail::vaapi_surface_count;
   std::array<VaapiUpload, capacity> frames;
   for (auto &entry : frames) {

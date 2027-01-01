@@ -1,5 +1,5 @@
 """Transfer doubles around a real FFmpeg timeline; this does not use hardware."""
-import datetime,hashlib,json,os,subprocess,sys,tempfile
+import datetime,hashlib,json,os,re,subprocess,sys,tempfile
 from pathlib import Path
 driver,parent=map(Path,sys.argv[1:3])
 case=sys.argv[3] if len(sys.argv)>3 else 'interop'
@@ -16,6 +16,7 @@ def run(name,argv,data=None):
     (root/'commands.json').write_text(json.dumps(records,indent=2)+'\n')
     if result.returncode:raise RuntimeError((name,result.returncode,str(root)))
 clip=os.environ.get('FREEJ_GPU_DECODE_CLIP')
+generated=not clip
 if clip:
     clip=Path(clip).resolve()
     if not clip.is_file():raise RuntimeError('explicit NV12 fixture missing')
@@ -29,10 +30,22 @@ cases={'interop':('software','staged','direct'),
        'midstream':('error','receive-error')}
 for mode in cases[case]:
     run(mode,[driver.resolve(),clip,root/mode,mode])
+transfer_trace={}
+for mode in cases[case]:
+    lines=(root/(mode+'.log')).read_text().splitlines()
+    calls=[re.fullmatch(r'controlled-transfer (\d+) source_pts=(-?\d+)', line)
+           for line in lines if line.startswith('controlled-transfer ')]
+    if not all(calls) or [int(call[1]) for call in calls]!=list(range(1,len(calls)+1)):
+        raise RuntimeError(('invalid transfer trace',mode))
+    transfer_trace[mode]=[int(call[2]) for call in calls]
+if transfer_trace.get('direct') or transfer_trace.get('software'):
+    raise RuntimeError('denied or software path attempted hardware staging')
+(root/'transfer-trace.json').write_text(json.dumps(transfer_trace,indent=2)+'\n')
 if case=='midstream':
     for mode,calls in (('error',3),('receive-error',2)):
         record=json.loads((root/(mode+'.json')).read_text())
-        if (record['frames'],record['transfers'],record['staged'])!=(2,calls,2) or record['created']!=record['released']:
+        if (record['frames'],record['transfers'],record['staged'])!=(2,calls,2) or \
+                len(transfer_trace[mode])!=calls or record['created']!=record['released']:
             raise RuntimeError('failed decode/lifetime accounting')
         if (root/(mode+'.pts')).read_text().splitlines()!=['0','50000']:
             raise RuntimeError('midstream error changed emitted timestamps')
@@ -49,7 +62,10 @@ for mode in filter(lambda mode:mode!='direct',cases[case]):
         raise RuntimeError('unsupported hardware/import claim')
     if (mode=='software' and record['transfers']) or record['created']!=record['released']:
         raise RuntimeError('transfer or lifetime counts')
-    if mode!='software' and (record['transfers']<12 or record['staged']!=record['transfers']):
+    traced=len(transfer_trace[mode])
+    if record['transfers']!=traced or record['staged']!=traced:
+        raise RuntimeError(('staging count differs from transfer calls',mode,record,traced))
+    if mode!='software' and (traced<12 or (generated and traced!=15)):
         raise RuntimeError('staging must count pre-roll frames as well as published frames')
 (root/'verified.json').write_text(json.dumps(dict(clip=str(clip),clip_sha256=hashlib.sha256(clip.read_bytes()).hexdigest(),
     frames=12,software_sha256=hashlib.sha256(reference).hexdigest(),case=case,

@@ -817,6 +817,9 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   if (gpu_choice.reason) fields["composition_reason"]=gpu_choice.reason;
   fields["video_encoder"]=h264_writer ? h264_writer->name() : vc->codec->name;
   if (h264_writer) {
+    // ExportGpu hands off host bytes. SDL's public GPU API does not export
+    // the compositor texture or a completion signal for a foreign encoder.
+    if (gpu_frames) fields["video_encoder_surface_share_reason"]="sdl-gpu-public-export-unavailable";
     const auto &stats=h264_writer->stats();
     fields["video_encoder_submitted_frames"]=stats.submitted;
     fields["video_encoder_nv12_input_copy_bytes"]=stats.nv12_input_copy_bytes;

@@ -116,21 +116,62 @@ descriptors are adopted and no SDL internal handles or casts are used. A
 private direct-import request is rejected before opening media or creating
 a decoder device; there is no public option for an unusable capability.
 
-The supported path retains AVFrame references while copying immutable CPU
-planes, then uploads those owned bytes. Hardware decoding, when available,
-adds a counted `av_hwframe_transfer_data` step. Its count includes frames
-decoded during seek pre-roll even if they precede the requested output PTS.
-GPU resources retire only after their SDL fence completes and all consumers
-release them. Decoder stop and device loss do not invalidate retained CPU
-planes; recovery uses those bytes without re-feeding the source.
+The two boundaries have independent decisions:
+
+| Boundary | Public interface and decision |
+|---|---|
+| Decoder → SDL GPU compositor | VA-API owns a surface on a particular `VADisplay`. Even with a DRM PRIME descriptor, SDL GPU offers no foreign allocation or modifier import and no way to match the display to the underlying GPU device. A D3D11VA frame identifies an `ID3D11Texture2D` and an array slice. SDL GPU has no entry point for either allocation type. A match would have to prove identity, sampling usage, format, plane offsets and pitches, queue transitions and both ends of a completion handoff while holding the source frame. |
+| Decoder → SDL Renderer on Windows | The separate `SDL_render.h` API in the audited SDL SDK can wrap renderer-specific textures. Its D3D11 texture property has no decoder array-slice argument. Its Vulkan image and layout properties and per-frame semaphore hook do not bridge a D3D11 decoder allocation to the Vulkan renderer or supply FFmpeg's per-image timeline values and ownership exchange. The presenter creates a streaming NV12 texture and updates it with CPU planes. |
+| SDL GPU compositor → FFmpeg H.264 encoder | The compositor owns the RGBA texture. The NV12 conversion packs both planes into a GPU storage buffer, then a copy pass moves the bytes into a host transfer buffer. An encoder pool has its own device, accepted allocation type, usage and format. The audited SDL GPU API exposes neither an exportable allocation and layout nor a foreign completion signal with which to transfer ownership to that pool. Vulkan H.264 export reports `video_encoder_surface_share_reason=sdl-gpu-public-export-unavailable`. |
+
+The audit used the selected SDL 3.4.20 public headers and the FFmpeg headers for
+Ubuntu dynamic (libavutil 58.29.100), compatibility (59.39.100) and strict
+static (61.19.100). The Windows comparison used those portable headers and
+the checked-in UCRT64 package selection. The installed UCRT64 header versions
+and Windows device behavior are pending qualification.
+
+### Staging costs and lifetime
+
+For hardware decode, FFmpeg stages to host memory with
+`av_hwframe_transfer_data`. The decode report counts successful transfers,
+including seek pre-roll, but does not measure the driver's pitch, bytes or
+wait time. The decoder holds its AVFrame references while copying the selected
+picture into immutable CPU planes. In the 34 × 22 seek fixture, the transfer
+double records 15 calls for 12 delivered frames and releases all 15 source
+references. Each delivered picture holds 1,122 bytes of active NV12 samples.
+
+The SDL GPU upload packs the owned planes into a mapped host transfer buffer.
+It copies `pitch × (coded height + ceil(coded height / 2))` bytes to an R8
+texture, where `pitch` is the coded width rounded up to an even number. The
+same submission samples that texture into RGBA on the GPU. The upload fixture
+checks eight uploads and conversions totalling 2,016 bytes, including row
+padding. Display-only playback needs no full-frame readback. The GPU lease
+keeps its resources until the SDL fence and all consumers finish. Decoder
+stop and device loss leave retained CPU planes valid for recovery.
+
+Vulkan H.264 export queues a copy from GPU storage to an SDL transfer buffer.
+RGBA readback uses four bytes per pixel. NV12 readback has 1.5 logical bytes
+per pixel for even dimensions, with the byte stride rounded up to a multiple
+of four. The oldest slot must finish before the exporter maps the transfer
+buffer and copies those bytes into an owned host picture. Completion stalls
+count occasions when that slot is still pending. On device loss, completed
+host pictures remain valid and pending slots yield no encoder input.
+
+The H.264 writer copies the active NV12 rows into its FFmpeg input frame,
+excluding the readback padding. For nine 22 × 18 pictures, the export fixture
+checks 5,346 logical readback bytes, 5,832 bytes in the transfer buffer and
+host copy, and 5,346 bytes copied to the encoder input. When VA-API is chosen,
+the encoder additionally stages into its own surface pool. It counts
+`av_hwframe_transfer_data` calls, logical uploaded bytes and elapsed time
+in the call. FFmpeg and the driver control any additional internal copies,
+padding and waits.
 
 Qualification distinguishes actual software Vulkan upload/presentation from
 the controlled FFmpeg hardware-format/transfer doubles. The doubles use real
-software demux/decode/seek, then label the received frame as VAAPI or D3D11 and supply
-an explicit reference-copy transfer implementation. They prove timeline,
-transfer accounting, error handling and delayed AVFrame release, and do not
-prove hardware decoding, DMA timing or external synchronization. Both prepared
-FFmpeg profiles have repeatable negative VAAPI device probes on this host;
-the full SDK has no hardware backends, while the Debian SDK exposes VAAPI
-configurations without an available render device. Physical hardware and
-direct sharing remain unqualified. This staged path is not a zero-copy path.
+software demux, decode and seek. They label the received frame as VAAPI or
+D3D11 and return a retained reference to the software frame when the decoder
+requests a transfer. They check timeline, transfer accounting, error handling
+and delayed AVFrame release. On this host the prepared full SDK lacks
+hardware backends, and the system FFmpeg exposes VAAPI configurations without
+an available render device. Physical hardware and direct sharing remain
+unqualified.
