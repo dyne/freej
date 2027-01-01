@@ -246,3 +246,35 @@ ELF builds mark arrays `used,retain` when supported, retaining private bytes
 under section garbage collection without exporting symbols. Linked tests check
 the private registry, stage and alignment; release gates inspect staged library
 bytes directly. Strict-static and portable graphs omit the target entirely.
+
+## RGB to NV12 for H.264
+
+The private Vulkan compute shader `../rgb_to_nv12.comp` takes the composed
+RGBA8 UNORM canvas as full-range BT.709 RGB. It samples texels at integer
+coordinates and ignores alpha, as the H.264 CPU converter does. Luma uses
+BT.709 with offset 16 and scale 219. Chroma uses the BT.709 colour differences
+with offset 128 and scale 224. It averages each horizontal pair and filters
+vertically around the midpoint of each row pair. The eight weights are
+`[-9, -27, 77, 279, 279, 77, -27, -9] / 640`, with edge pixels extended.
+This is the centered bicubic filter (B = 0, C = 0.6) at the 2:1 reduction
+used by the L6 RGB conversion. The shader uses Q12 matrix coefficients, rounds
+to the nearest byte with half values rounded up and saturates to 0–255.
+The tests allow one code value of difference from the independent BT.709
+calculation and L6's swscale output. Black luma 16, white luma 235 and neutral
+chroma 128 are exact.
+
+Each four-pixel by two-row block produces two packed luma words and one
+packed chroma word. The chroma plane stores Cb first, then Cr. Both planes use
+the image width in active bytes, rounded up to a multiple of four for the
+stride. Extra row bytes are zero. The first luma row starts at byte zero, and
+the first chroma row starts at stride × height. A single storage buffer copy
+uses this layout on little-endian hosts. SDL checks the sampled colour target
+format before pipeline creation. The supported geometry has positive, even
+dimensions up to 8192, with a minimum height of 12. Shorter images use the
+CPU conversion because its bicubic filter uses fewer taps at those heights.
+
+The GPL-3.0-or-later source and SPIR-V use a separate lock and the existing
+glslang and SPIRV-Tools pins and notices in `tools/gpu`. Regenerate with
+`python3 tools/gpu/nv12_shader.py --encode --regenerate --compiler /path/glslang --validator /path/spirv-val`.
+Run the same script with only `--encode` to verify the source, artifact and
+embedded bytes without those tools.

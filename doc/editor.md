@@ -1109,6 +1109,34 @@ An explicit Vulkan request fails when the backend is compiled out or when
 an eligible timeline cannot open the backend. A runtime failure or
 interruption leaves any previous destination in place.
 
+Use this command to opt into NV12 readback for an eligible H.264 timeline export.
+
+```bash
+FREEJ_EDITOR_GPU_NV12=1 freej --gpu=vulkan edit render cut.yaml --preset h264 -o cut.mkv --json
+```
+
+The Vulkan compositor converts the SDR canvas to limited-range BT.709 NV12
+before it copies the picture to host memory. Other presets and H.264 outputs
+without a suitable conversion pipeline use the existing paths. The NV12
+conversion requires even dimensions and a height of at least 12 pixels.
+Eligible pictures transfer 1.5 logical bytes per pixel instead of four.
+When the width is two pixels short of a multiple of four, each plane row
+has two extra bytes. The device budget charges both the plane storage and
+its download buffer. Initial project admission still uses the conservative
+RGBA estimate.
+
+The report counts converted pictures in `composition_gpu_nv12_frames`.
+It gives active and padded transfer sizes in
+`composition_gpu_readback_logical_bytes` and `composition_gpu_readback_bytes`.
+`composition_gpu_readback_copy_bytes` counts host copies from the mapped
+transfer buffer, and `video_encoder_nv12_input_copy_bytes` counts active
+bytes copied into encoder-owned frames. VA-API may upload the result again.
+Its separate upload fields retain the number, active bytes and time spent
+in FFmpeg's hardware-transfer call. The byte counts measure payloads, and
+the completion stalls count how often the export waited for its oldest
+picture. Software Vulkan tests verify output and accounting. Performance
+depends on the device, driver and encoder.
+
 FreeJ gives each Vulkan editor compositor a 64 MiB limit by default. To
 render a 3840 × 2160 canvas with a single native-resolution source and
 readback, allow 192 MiB on a device with enough memory:

@@ -3,8 +3,8 @@
 #include "../engine/frame_diagnostics.h"
 
 namespace freej_gpu {
-EditorExport::EditorExport(std::uint64_t budget,unsigned depth)
-    :owner_(budget),slots_count_(depth),depth_(depth) {
+EditorExport::EditorExport(std::uint64_t budget,unsigned depth,bool prefer_nv12)
+    :owner_(budget),slots_count_(depth),prefer_nv12_(prefer_nv12),depth_(depth) {
   if (!depth || depth>max_in_flight) throw std::invalid_argument("invalid Vulkan export depth");
   const auto probe=owner_.start(Mode::vulkan);
   if (owner_.state()!=DeviceState::ready)
@@ -29,7 +29,8 @@ void EditorExport::close() noexcept {
 
 std::optional<EditorExport::Stats> EditorExport::stats() const {
   const auto resources=owner_.resource_stats();
-  return Stats{resources.peak_bytes,resources.limit,resources.peak_inflight,completion_stalls_,admission_stalls_};
+  return Stats{resources.peak_bytes,resources.limit,resources.peak_inflight,completion_stalls_,admission_stalls_,
+               resources.download_logical_bytes,resources.download_bytes,resources.nv12_downloads,copied_bytes_};
 }
 
 bool EditorExport::submit(const freej_engine::CompositionLease &tick) try {
@@ -48,7 +49,7 @@ bool EditorExport::submit(const freej_engine::CompositionLease &tick) try {
   namespace observation=freej_engine::observation;
   observation::Phase phase(observation::Stage::cpu_submit,{std::uint64_t(tick->request.frame),{}});
   const auto before=submitted_draws();
-  const auto admitted=submit_editor_picture(owner_,output,tick,true,slots_count_);
+  const auto admitted=submit_editor_picture(owner_,output,tick,true,slots_count_,prefer_nv12_);
   if (!admitted.token) {
     const std::string_view reason=admitted.reason;
     if (size_ && (reason=="byte-budget" || reason=="byte-budget-pending" || reason=="source-limit")) {
@@ -68,7 +69,7 @@ bool EditorExport::submit(const freej_engine::CompositionLease &tick) try {
   throw;
 }
 
-freej_engine::CompositionLease EditorExport::receive(std::vector<unsigned char> &bytes,bool wait,
+freej_engine::CompositionLease EditorExport::receive(Picture &picture,bool wait,
                                                      const std::function<bool()> &cancelled) try {
   if (!size_) return {};
   if (stopped_) throw freej_edit::Error("output_error","/gpu","Vulkan export already stopped");
@@ -99,9 +100,12 @@ freej_engine::CompositionLease EditorExport::receive(std::vector<unsigned char> 
   bool read=false;
   owner_.operate(epoch_,[&](auto *) {
     auto &pool=owner_.resources(epoch_);
-    read=pool.read(slot.token,bytes) && pool.release(slot.token);
+    observation::Phase transfer(observation::Stage::transfer,work);
+    read=pool.read(slot.token,picture.bytes,&picture.nv12_stride) && pool.release(slot.token);
+    if (read) transfer.payload(picture.bytes.size());
   });
   if (!read) throw freej_edit::Error("output_error","/gpu","incomplete Vulkan picture");
+  copied_bytes_+=picture.bytes.size();
   auto tick=std::move(slot.tick);
   slot.token={};
   head_=(head_+1)%slots_.size();
@@ -112,7 +116,7 @@ freej_engine::CompositionLease EditorExport::receive(std::vector<unsigned char> 
   throw;
 }
 
-std::unique_ptr<freej_edit::ExportGpu> create_editor_export() {
-  return std::make_unique<EditorExport>();
+std::unique_ptr<freej_edit::ExportGpu> create_editor_export(bool prefer_nv12) {
+  return std::make_unique<EditorExport>(configured_editor_budget(),EditorExport::max_in_flight,prefer_nv12);
 }
 }

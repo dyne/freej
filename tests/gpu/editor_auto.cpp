@@ -23,17 +23,18 @@ class SolidExport final : public ExportGpu {
     tick_=tick;
     return true;
   }
-  freej_engine::CompositionLease receive(std::vector<unsigned char> &bytes,bool,const std::function<bool()> &) override {
+  freej_engine::CompositionLease receive(Picture &picture,bool,const std::function<bool()> &) override {
     if (!tick_) return {};
     const auto &layout=tick_->prepared_views.front()->layout;
-    bytes.assign(std::size_t(layout.width)*layout.height*4,0);
+    picture.bytes.assign(std::size_t(layout.width)*layout.height*4,0);
+    picture.nv12_stride=0;
     auto tick=std::move(tick_);
     return tick;
   }
   std::uint64_t submitted_draws() const override { return 0; }
 };
 std::atomic<unsigned> file_constructions=0;
-std::unique_ptr<ExportGpu> solid_export() {
+std::unique_ptr<ExportGpu> solid_export(bool) {
   ++file_constructions;
   return std::make_unique<SolidExport>();
 }

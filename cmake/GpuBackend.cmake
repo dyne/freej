@@ -45,11 +45,13 @@ if(NOT FREEJ_GPU STREQUAL "OFF")
                     auto volatile create = &SDL_CreateGPUDevice;
                     auto volatile shader = &SDL_CreateGPUShader;
                     auto volatile pipeline = &SDL_CreateGPUGraphicsPipeline;
+                    auto volatile compute = &SDL_CreateGPUComputePipeline;
                     auto volatile acquire = &SDL_AcquireGPUCommandBuffer;
                     auto volatile submit = &SDL_SubmitGPUCommandBuffer;
                     auto volatile download = &SDL_DownloadFromGPUTexture;
+                    auto volatile download_buffer = &SDL_DownloadFromGPUBuffer;
                     auto volatile wait = &SDL_WaitForGPUFences;
-                    return !(create && shader && pipeline && acquire && submit && download && wait);
+                    return !(create && shader && pipeline && compute && acquire && submit && download && download_buffer && wait);
                 }
             ]=] FREEJ_GPU_SDL_LINKS)
             set(FREEJ_GPU_SDL_LINKS "${FREEJ_GPU_SDL_LINKS}" PARENT_SCOPE)
@@ -96,7 +98,8 @@ function(freej_add_gpu_backend consumer)
         DEPENDS ${shader_inputs} "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ShaderAssets.cmake"
         VERBATIM)
     add_library(freej_gpu OBJECT "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/gpu/build_capabilities.cpp"
-        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/gpu/shader_registry.cpp" "${shader_output}")
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/gpu/shader_registry.cpp"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/gpu/rgb_to_nv12.cpp" "${shader_output}")
     add_custom_target(freej_nv12_shader_check
         COMMAND "${CMAKE_COMMAND}" "-DFREEJ_NV12_ROOT=${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.."
             -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Nv12Shader.cmake"

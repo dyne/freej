@@ -40,6 +40,12 @@ public:
   struct Stats {
     std::uint64_t peak_bytes, budget_bytes, peak_in_flight;
     std::uint64_t completion_stalls, admission_stalls;
+    std::uint64_t readback_logical_bytes, readback_bytes, nv12_frames, copied_bytes;
+  };
+  struct Picture {
+    std::vector<unsigned char> bytes;
+    // Zero for RGBA. For NV12 the same byte stride applies to both planes.
+    unsigned nv12_stride=0;
   };
   virtual ~ExportGpu()=default;
   virtual bool can_submit() const=0;
@@ -48,12 +54,12 @@ public:
   virtual bool submit(const freej_engine::CompositionLease &)=0;
   // Only the oldest picture can be taken. Nonblocking calls leave a pending
   // picture queued. The caller owns the copied bytes until encoding finishes.
-  virtual freej_engine::CompositionLease receive(std::vector<unsigned char>&,bool wait=true,
+  virtual freej_engine::CompositionLease receive(Picture&,bool wait=true,
                                                  const std::function<bool()> &cancelled={})=0;
   virtual std::uint64_t submitted_draws() const=0;
   virtual std::optional<Stats> stats() const { return std::nullopt; }
 };
-using ExportGpuFactory=std::unique_ptr<ExportGpu>(*)();
+using ExportGpuFactory=std::unique_ptr<ExportGpu>(*)(bool prefer_nv12);
 
 struct ExportGpuOptions {
   GpuMode mode=GpuMode::off;

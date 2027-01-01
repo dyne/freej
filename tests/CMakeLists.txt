@@ -185,6 +185,10 @@ if(FREEJ_GPU_VULKAN_RESOLVED AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-editor-export"
         "${FFMPEG_libavcodec_VERSION}" "$<TARGET_FILE:gpu-editor-export-fault>")
     set_tests_properties(gpu-editor-export PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+    add_test(NAME gpu-editor-nv12-export COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/gpu/editor_export.py"
+        "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-editor-nv12-export"
+        "${FFMPEG_libavcodec_VERSION}" "$<TARGET_FILE:gpu-editor-export-fault>" --nv12)
+    set_tests_properties(gpu-editor-nv12-export PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
     add_test(NAME gpu-editor-budget COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/gpu/editor_budget.py"
         "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-editor-budget")
     set_tests_properties(gpu-editor-budget PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77)
@@ -733,6 +737,11 @@ if(FREEJ_GPU_RESOLVED STREQUAL "ON")
     target_link_libraries(gpu-shader-linked PRIVATE freej_gpu PkgConfig::SDL)
     add_test(NAME gpu-shader-linked COMMAND gpu-shader-linked)
     set_tests_properties(gpu-shader-linked PROPERTIES TIMEOUT 10)
+    add_executable(gpu-nv12-planes-driver gpu/nv12-planes.cpp)
+    target_include_directories(gpu-nv12-planes-driver PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_BINARY_DIR}")
+    target_link_libraries(gpu-nv12-planes-driver PRIVATE freej_gpu PkgConfig::SDL PkgConfig::FFMPEG)
+    add_test(NAME gpu-nv12-planes COMMAND gpu-nv12-planes-driver)
+    set_tests_properties(gpu-nv12-planes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 endif()
 set(freej_show_provider_arguments)
 if(NOT FREEJ_FREI0R_BUNDLED AND FREEJ_FREI0R_BUNDLE)

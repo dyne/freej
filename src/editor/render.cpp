@@ -13,6 +13,7 @@
 #include <bit>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <limits>
@@ -457,7 +458,9 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     }
   }
   cancellation(cancelled);
-  auto gpu=gpu_choice.use_vulkan ? gpu_options.factory() : nullptr;
+  const auto *gpu_nv12=h264 ? std::getenv("FREEJ_EDITOR_GPU_NV12") : nullptr;
+  const bool prefer_nv12=gpu_nv12 && std::string_view(gpu_nv12)=="1";
+  auto gpu=gpu_choice.use_vulkan ? gpu_options.factory(prefer_nv12) : nullptr;
   PendingFile pending(final);
   Output mux;
   checked(avformat_alloc_output_context2(&mux.context,nullptr,format_name,pending.temp.string().c_str()),"allocate delivery muxer");
@@ -622,7 +625,8 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   }
   std::int64_t gpu_frames=0,next_submit=first;
   freej_engine::CompositionLease waiting;
-  std::vector<unsigned char> gpu_pixels;
+  ExportGpu::Picture gpu_picture;
+  auto &gpu_pixels=gpu_picture.bytes;
   const auto rgb_bytes=std::uint64_t(settings.width)*settings.height*4;
   for (std::int64_t n=first;n<end;++n) {
     cancellation(cancelled);
@@ -640,8 +644,13 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
           ++next_submit;
         }
         cancellation(cancelled);
-        saved_edit=gpu->receive(gpu_pixels,true,cancelled);
-        if (!saved_edit || saved_edit->request!=p.request(n) || gpu_pixels.size()!=rgb_bytes)
+        saved_edit=gpu->receive(gpu_picture,true,cancelled);
+        const auto stride=gpu_picture.nv12_stride;
+        const bool valid_picture=stride ?
+            prefer_nv12 && stride>=unsigned(settings.width) && stride<=unsigned(std::numeric_limits<int>::max()) &&
+              gpu_pixels.size()==std::uint64_t(stride)*(settings.height+settings.height/2) :
+            gpu_pixels.size()==rgb_bytes;
+        if (!saved_edit || saved_edit->request!=p.request(n) || !valid_picture)
           throw Error("output_error","/gpu","unexpected Vulkan export picture");
         ++gpu_frames;
       } else saved_edit=composition->evaluate(p.request(n));
@@ -661,10 +670,18 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
       try {
         {
           using namespace freej_media;
-          observation::Phase packing(observation::Stage::pack, {std::uint64_t(n), rgb_bytes});
+          const auto stride=gpu_picture.nv12_stride;
+          observation::Phase packing(observation::Stage::pack, {std::uint64_t(n), stride ? rgb_bytes/8*3 : rgb_bytes});
           H264Picture picture{H264PixelFormat::rgba,H264Color::bt709_full_rgb,
                               settings.width,settings.height,{}};
-          if (gpu) {
+          if (stride) {
+            const auto buffer=std::span<const unsigned char>(gpu_pixels);
+            const auto uv_offset=std::size_t(stride)*settings.height;
+            picture.format=H264PixelFormat::nv12;
+            picture.color=H264Color::bt709_limited_yuv;
+            picture.planes={H264Plane{buffer.first(uv_offset),int(stride)},
+                            H264Plane{buffer.subspan(uv_offset),int(stride)}};
+          } else if (gpu) {
             picture.planes[0]={{gpu_pixels.data(),gpu_pixels.size()},settings.width*4};
           } else {
             // Composed pixels are 0xAARRGGBB words. Alpha is ignored by H.264.
@@ -788,12 +805,17 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
     fields["composition_gpu_peak_in_flight"]=std::int64_t(gpu_stats->peak_in_flight);
     fields["composition_gpu_completion_stalls"]=std::int64_t(gpu_stats->completion_stalls);
     fields["composition_gpu_admission_stalls"]=std::int64_t(gpu_stats->admission_stalls);
+    fields["composition_gpu_nv12_frames"]=std::int64_t(gpu_stats->nv12_frames);
+    fields["composition_gpu_readback_logical_bytes"]=std::int64_t(gpu_stats->readback_logical_bytes);
+    fields["composition_gpu_readback_bytes"]=std::int64_t(gpu_stats->readback_bytes);
+    fields["composition_gpu_readback_copy_bytes"]=std::int64_t(gpu_stats->copied_bytes);
   }
   if (gpu_choice.reason) fields["composition_reason"]=gpu_choice.reason;
   fields["video_encoder"]=h264_writer ? h264_writer->name() : vc->codec->name;
   if (h264_writer) {
     const auto &stats=h264_writer->stats();
     fields["video_encoder_submitted_frames"]=stats.submitted;
+    fields["video_encoder_nv12_input_copy_bytes"]=stats.nv12_input_copy_bytes;
     fields["video_encoder_vaapi_uploads"]=stats.vaapi_uploads;
     fields["video_encoder_vaapi_upload_bytes"]=stats.vaapi_upload_bytes;
     fields["video_encoder_vaapi_upload_ns"]=stats.vaapi_upload_ns;

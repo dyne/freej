@@ -35,7 +35,7 @@ def validate_stage(data, stage):
             name = name_bytes.split(b'\0', 1)[0]
             entries.append((words[at + 1], name))
         at += count
-    if entries != [(0 if stage == 'vertex' else 4, b'main')]:
+    if entries != [({'vertex': 0, 'fragment': 4, 'compute': 5}[stage], b'main')]:
         raise ValueError('SPIR-V entry point stage/name')
 
 def verify(root):
