@@ -95,6 +95,15 @@ extern "C" bool __wrap_SDL_ClaimWindowForGPUDevice(SDL_GPUDevice *device,SDL_Win
 extern "C" SDL_GPUFence *__real_SDL_SubmitGPUCommandBufferAndAcquireFence(SDL_GPUCommandBuffer*);
 extern "C" bool __real_SDL_QueryGPUFence(SDL_GPUDevice*,SDL_GPUFence*);
 extern "C" bool __real_SDL_WaitForGPUFences(SDL_GPUDevice*,bool,SDL_GPUFence*const*,Uint32);
+extern "C" SDL_GPUCommandBuffer *__real_SDL_AcquireGPUCommandBuffer(SDL_GPUDevice*);
+extern "C" SDL_GPUCommandBuffer *__wrap_SDL_AcquireGPUCommandBuffer(SDL_GPUDevice *device) {
+  if(review_control()=='B') {
+    screen_trace("gpu_recording_failed");
+    SDL_SetError("injected command acquisition failure");
+    return nullptr;
+  }
+  return __real_SDL_AcquireGPUCommandBuffer(device);
+}
 extern "C" bool __wrap_SDL_AcquireGPUSwapchainTexture(SDL_GPUCommandBuffer *command,SDL_Window *window,SDL_GPUTexture **texture,Uint32 *width,Uint32 *height) {
   const auto control=review_control();
   static bool deferred=false;
@@ -120,6 +129,7 @@ extern "C" SDL_GPUFence *__wrap_SDL_SubmitGPUCommandBufferAndAcquireFence(SDL_GP
     SDL_SetError("injected review submit failure");return nullptr;
   }
   auto *fence=__real_SDL_SubmitGPUCommandBufferAndAcquireFence(command);
+  if(fence && !window && review_control()=='W')screen_trace("gpu_composition_submitted");
   if(fence && window) {
     screen_trace("gpu_presentation");
     static bool first=true;

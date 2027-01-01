@@ -16,6 +16,15 @@ std::shared_ptr<freej_engine::CompositionSource> effect_source(const Project &pr
 Json export_rgba_frame(const Project &project,const std::filesystem::path &output,Rational time,
                        bool premultiplied);
 Json swatch(const Project &project,const std::filesystem::path &output,std::int64_t frame);
+// Bound to one immutable project/layout. Both consumers use the same text
+// placement, clipping and raster sampling.
+class SequenceText {
+public:
+  virtual ~SequenceText()=default;
+  virtual freej_engine::FrameLease paint(Rational,freej_engine::FrameLease,const std::function<void()> &)=0;
+  virtual std::vector<freej_engine::FrameLease> freeze(Rational,const std::function<void()> &,std::uint64_t &)=0;
+};
+std::unique_ptr<SequenceText> sequence_text(const Project&,const SequenceLayout&,bool transparent);
 std::shared_ptr<freej_engine::CompositionSource> title_source(const Project &project,const SequenceLayout &layout,
     std::shared_ptr<freej_engine::CompositionSource> source,bool transparent=false);
 std::shared_ptr<freej_engine::CompositionSource> sequence_source(const Project &project,

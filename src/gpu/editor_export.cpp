@@ -30,7 +30,8 @@ void EditorExport::close() noexcept {
 std::optional<EditorExport::Stats> EditorExport::stats() const {
   const auto resources=owner_.resource_stats();
   return Stats{resources.peak_bytes,resources.limit,resources.peak_inflight,completion_stalls_,admission_stalls_,
-               resources.download_logical_bytes,resources.download_bytes,resources.nv12_downloads,copied_bytes_};
+               resources.download_logical_bytes,resources.download_bytes,resources.nv12_downloads,copied_bytes_,
+               owner_.editor_source_upload_bytes()};
 }
 
 bool EditorExport::submit(const freej_engine::CompositionLease &tick) try {
@@ -49,8 +50,10 @@ bool EditorExport::submit(const freej_engine::CompositionLease &tick) try {
   namespace observation=freej_engine::observation;
   observation::Phase phase(observation::Stage::cpu_submit,{std::uint64_t(tick->request.frame),{}});
   const auto before=submitted_draws();
-  const auto admitted=submit_editor_picture(owner_,output,tick,true,slots_count_,prefer_nv12_);
-  if (!admitted.token) {
+  const auto prepared=prepared_editor_picture(tick);
+  const bool cpu=prepared && prepared->cpu_frame;
+  const auto admitted=cpu ? FrameAdmission{} : submit_editor_picture(owner_,output,tick,true,slots_count_,prefer_nv12_);
+  if (!cpu && !admitted.token) {
     const std::string_view reason=admitted.reason;
     if (size_ && (reason=="byte-budget" || reason=="byte-budget-pending" || reason=="source-limit")) {
       depth_=size_;
@@ -76,6 +79,17 @@ freej_engine::CompositionLease EditorExport::receive(Picture &picture,bool wait,
   auto &slot=slots_[head_];
   namespace observation=freej_engine::observation;
   const observation::FrameWork work{std::uint64_t(slot.tick->request.frame),{}};
+  if (!slot.token) {
+    if (cancelled && cancelled())
+      throw freej_edit::Error("interrupted","/output","render interrupted; previous destination preserved");
+    picture.cpu_pixels=prepared_editor_picture(slot.tick)->cpu_frame;
+    picture.bytes.clear();
+    picture.nv12_stride=0;
+    auto tick=std::move(slot.tick);
+    head_=(head_+1)%slots_.size();
+    --size_;
+    return tick;
+  }
   std::optional<observation::Phase> stall;
   for (;;) {
     if (cancelled && cancelled())
@@ -105,6 +119,7 @@ freej_engine::CompositionLease EditorExport::receive(Picture &picture,bool wait,
     if (read) transfer.payload(picture.bytes.size());
   });
   if (!read) throw freej_edit::Error("output_error","/gpu","incomplete Vulkan picture");
+  picture.cpu_pixels.reset();
   copied_bytes_+=picture.bytes.size();
   auto tick=std::move(slot.tick);
   slot.token={};

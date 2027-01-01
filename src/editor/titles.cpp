@@ -15,6 +15,7 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 namespace freej_edit {
 namespace {
@@ -411,16 +412,29 @@ Json subtitle_ink(const ActiveSubtitle &entry,TextBounds safe) {
   return bounds(visible);
 }
 
-class TitleSource final : public freej_engine::CompositionSource {
+class TitlePainter final : public SequenceText {
   const Project &project_;
   const SequenceLayout &layout_;
-  std::shared_ptr<freej_engine::CompositionSource> source_;
   SubtitleRasters caption_rasters_;
   bool transparent_;
-  freej_engine::FrameLease paint(const freej_engine::CompositionRequest &r,freej_engine::FrameLease input,
-      const std::function<void()> &check) {
-    std::shared_ptr<freej_engine::Frame> out;
-    const auto overlay=[&](const Title &c,int origin_x,int origin_y,double scale,TextBounds clip) {
+  // The painter belongs to one immutable project/layout. The key distinguishes
+  // its source rasters and includes evaluated geometry for this exact tick.
+  using Key=std::tuple<bool,std::size_t,std::size_t,int,int,double>;
+  std::map<Key,freej_engine::FrameLease> placed_;
+  template<class Draw>
+  void overlays(Rational tick,const Draw &draw) {
+    for (std::size_t i=0;i<layout_.titles.size();++i) {
+      const auto &c=layout_.titles[i];
+      if (!(tick<c.begin) && tick<c.end)
+        draw(c,c.x,c.y,title_control(c,tick),TextBounds{0,0,layout_.width,layout_.height},false,i,0);
+    }
+    if (layout_.subtitles) for (const auto &entry:active_subtitles(project_,layout_,tick,caption_rasters_))
+      if (entry.raster)
+        draw(*entry.raster,entry.x,entry.y,1,layout_.subtitles->safe_area,true,entry.key.first,entry.key.second);
+  }
+  template<class Pixel>
+  void sample(const Title &c,int origin_x,int origin_y,double scale,TextBounds clip,
+              const std::function<void()> &check,const Pixel &pixel) {
       const int width=int(std::ceil(c.width*scale)), height=int(std::ceil(c.height*scale));
       origin_x+=(c.width-width)*c.anchor_x/2;
       origin_y+=(c.height-height)*c.anchor_y/2;
@@ -429,43 +443,81 @@ class TitleSource final : public freej_engine::CompositionSource {
       if (right<=left || bottom<=top) return;
       PlayProgress::Phase progress("painting title/subtitle");
       progress.work("rows",bottom-top);
-      if (!out) out=std::make_shared<freej_engine::Frame>(*input);
       for(int y=top;y<bottom;++y) {
         if(check && y%64==0) check();
         for(int x=left;x<right;++x) {
           int sx=std::min(c.width-1,int((x-origin_x+0.5)/scale)),sy=std::min(c.height-1,int((y-origin_y+0.5)/scale));
-          auto src=c.pixels[std::size_t(sy)*c.width+sx];
-          auto &pixel=out->pixels[std::size_t(y)*layout_.width+x];
-          if (transparent_) freej_pixels::straight_over(pixel,src);
-          else over(pixel,((src&0xffffff)<<8)|(src>>24));
+          pixel(std::size_t(y)*layout_.width+x,c.pixels[std::size_t(sy)*c.width+sx]);
         }
         progress.update(y-top+1);
       }
-    };
-    for (const auto &c:layout_.titles) {
-      if (r.begin<c.begin || !(r.begin<c.end)) continue;
-      overlay(c,c.x,c.y,title_control(c,r.begin),{0,0,layout_.width,layout_.height});
-    }
-    if (layout_.subtitles) for (const auto &entry:active_subtitles(project_,layout_,r.begin,caption_rasters_))
-      if (entry.raster) overlay(*entry.raster,entry.x,entry.y,1,layout_.subtitles->safe_area);
+  }
+public:
+  TitlePainter(const Project &p,const SequenceLayout &layout,bool transparent)
+    :project_(p),layout_(layout),transparent_(transparent) {}
+  freej_engine::FrameLease paint(Rational tick,freej_engine::FrameLease input,
+      const std::function<void()> &check) override {
+    std::shared_ptr<freej_engine::Frame> out;
+    overlays(tick,[&](const Title &title,int x,int y,double scale,TextBounds clip,bool,std::size_t,std::size_t) {
+      sample(title,x,y,scale,clip,check,[&](std::size_t i,std::uint32_t src) {
+        if(!out)out=std::make_shared<freej_engine::Frame>(*input);
+        auto &pixel=out->pixels[i];
+        if (transparent_) freej_pixels::straight_over(pixel,src);
+        else over(pixel,((src&0xffffff)<<8)|(src>>24));
+      });
+    });
     return out ? out : input;
   }
+  std::vector<freej_engine::FrameLease> freeze(Rational tick,const std::function<void()> &check,
+      std::uint64_t &created_pixels) override {
+    std::map<Key,freej_engine::FrameLease> active;
+    std::vector<freej_engine::FrameLease> result;
+    overlays(tick,[&](const Title &title,int x,int y,double scale,TextBounds clip,
+                      bool caption,std::size_t index,std::size_t cue) {
+      if(check)check();
+      const Key key{caption,index,cue,x,y,scale};
+      const auto old=placed_.find(key);
+      auto &lease=active[key];
+      if(old!=placed_.end())lease=old->second;
+      if(!lease) {
+        auto raster=std::make_shared<freej_engine::Frame>();
+        raster->layout={unsigned(layout_.width),unsigned(layout_.height),std::size_t(layout_.width)*4,freej_engine::FrameFormat::rgba32};
+        raster->pixels.resize(std::size_t(layout_.width)*layout_.height,0);
+        sample(title,x,y,scale,clip,check,[&](std::size_t i,std::uint32_t src) {raster->pixels[i]=src;});
+        created_pixels+=raster->pixels.size();
+        freej_engine::FrameStore store;
+        store.publish(std::move(raster));lease=store.acquire();
+      }
+      result.push_back(lease);
+    });
+    placed_=std::move(active);
+    return result;
+  }
+};
+
+class TitleSource final : public freej_engine::CompositionSource {
+  std::shared_ptr<freej_engine::CompositionSource> source_;
+  TitlePainter painter_;
 public:
   TitleSource(const Project &p,const SequenceLayout &layout,std::shared_ptr<freej_engine::CompositionSource> source,
       bool transparent)
-    :project_(p),layout_(layout),source_(std::move(source)),transparent_(transparent) {}
+    :source_(std::move(source)),painter_(p,layout,transparent) {}
   freej_engine::SourceSnapshot resolve(const freej_engine::CompositionRequest &r) override {return source_->resolve(r);}
   freej_engine::FrameLease prepare(const freej_engine::CompositionRequest &r,const freej_engine::SourceSnapshot &s) override {
-    return paint(r,source_->prepare(r,s),{});
+    return painter_.paint(r.begin,source_->prepare(r,s),{});
   }
   freej_engine::FrameLease prepare(const freej_engine::CompositionRequest &r,const freej_engine::SourceSnapshot &s,const freej_engine::Preparation &c) override {
-    c.checkpoint();return paint(r,source_->prepare(r,s,c),[&]{c.checkpoint();});
+    c.checkpoint();return painter_.paint(r.begin,source_->prepare(r,s,c),[&]{c.checkpoint();});
   }
   freej_engine::PreparedAudio audio(const freej_engine::CompositionRequest &r,const freej_engine::SourceSnapshot &s,const freej_engine::Preparation &c) override {return source_->audio(r,s,c);}
   void reset(const freej_engine::Preparation &c) override {source_->reset(c);}
   bool stateful() const override {return source_->stateful();}
   freej_engine::MissingPicture missing(freej_engine::SourceSnapshot::Availability a) const override {return source_->missing(a);}
 };
+}
+std::unique_ptr<SequenceText> sequence_text(const Project &p,const SequenceLayout &layout,bool transparent) {
+  if(layout.titles.empty() && !layout.subtitles)return {};
+  return std::make_unique<TitlePainter>(p,layout,transparent);
 }
 Json subtitle_explain(const Project &p,const SequenceLayout &layout,Rational tick) {
   Json::Array entries;

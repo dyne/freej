@@ -123,8 +123,14 @@ void f0r_update(f0r_instance_t inst, double time, const uint32_t *input, uint32_
       (!!input != (KIND == F0R_PLUGIN_TYPE_FILTER))) abort();
   if(TEMPORAL) {
     fx->history+=(unsigned)(fx->amount*100+0.5)+(unsigned)strlen(fx->text)+1;
+#ifdef HYBRID_TEMPORAL
+    event("update");
+    for(unsigned i=0;i<fx->width*fx->height;++i)
+      output[i]=(input[i]>>24 ? UINT32_C(0x7f000000):0)|(fx->history&255)*UINT32_C(0x00010101);
+#else
     for(unsigned i=0;i<fx->width*fx->height;++i)
       output[i]=(input[i]&UINT32_C(0xff000000))|(fx->history&255)*UINT32_C(0x00010101);
+#endif
     return;
   }
 #ifdef EDITOR_PARAMETERS

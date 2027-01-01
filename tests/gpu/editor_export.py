@@ -17,6 +17,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "editor"))
 from test_show_ticks import fixture, interrupt_cli, project as script_project
+from editor_overlay_fixture import overlays, titles
 
 cli, parent = map(lambda value: Path(value).resolve(), sys.argv[1:3])
 avcodec_major = int(sys.argv[3].split(".")[0])
@@ -253,14 +254,18 @@ def compare(name, project, width, height, expected_draws, samples=0, allow=False
     cpu, reference, cpu_log = export(cpu_name, project, "off", allow=allow)
     gpu, result, gpu_log = export(gpu_name, project, "vulkan", allow=allow)
     frames = len(expected_draws)
+    cpu_fallback_frames = expected_draws.count(None)
+    submitted_draws = sum(draws or 0 for draws in expected_draws)
     for report, backend, gpu_count, draw_count in (
-            (reference, "cpu", 0, 0), (result, "vulkan", frames, sum(expected_draws))):
+            (reference, "cpu", 0, 0), (result, "vulkan", frames - cpu_fallback_frames, submitted_draws)):
         assert report["frames"] == frames and report["samples"] == samples, report
         assert (report["composition"], report["composition_gpu_frames"], report["composition_gpu_draws"],
                 report["video_encoder"]) == (backend, gpu_count, draw_count, "ffv1"), report
     assert reference["composition_reason"] == "off" and "composition_reason" not in result
-    assert result["composition_gpu_peak_in_flight"] == min(frames, 3), result
-    for label, draws in ((cpu_name, []), (gpu_name, list(enumerate(expected_draws)))):
+    assert result.get("composition_cpu_fallback_frames", 0) == cpu_fallback_frames, result
+    if not cpu_fallback_frames:
+        assert result["composition_gpu_peak_in_flight"] == min(frames, 3), result
+    for label, draws in ((cpu_name, []), (gpu_name, [(n, draws or 0) for n, draws in enumerate(expected_draws)])):
         rows = [json.loads(line) for line in (root / (label + ".jsonl")).read_text().splitlines()]
         submitted = [(row["source_frame"], row["counts"]["calls"]) for row in rows
                      if row["type"] == "span" and row["stage"] == "cpu_submit"]
@@ -279,12 +284,28 @@ def compare(name, project, width, height, expected_draws, samples=0, allow=False
     if samples:
         audio = [packet for packet in gpu_timing["packets"] if packet["stream_index"] == 1]
         assert audio and audio[0]["pts"] == 0 and sum(packet["duration"] for packet in audio) == frames * 40, audio
-    print(f"PASS {name}: {frames} frames, {sum(expected_draws)} submitted draws, {samples} PCM samples, "
+    print(f"PASS {name}: {frames} frames, {submitted_draws} submitted draws, {samples} PCM samples, "
           f"exact RGBA {hashlib.sha256(gpu_pixels).hexdigest()} and packet timestamps")
     return cpu_log, gpu_log
 
 
 compare("overlap", cut, 20, 18, [1, 1, 2, 2, 2, 2, 2, 1, 0], 9 * rate // 25)
+
+decorated = copy.deepcopy(timeline)
+decorated["assets"].append(dict(id="upper-asset", path="source.mov"))
+decorated["clips"][1]["asset"] = "upper-asset"
+overlays(root, decorated, "video", "lower-clip")
+decorated_path = save("overlays", decorated)
+compare("overlays", decorated_path, 64, 48, [2, 4, 5, 5, 3, 2, 2, 1, 0], 9 * rate // 25)
+plain = copy.deepcopy(decorated)
+for key in ("titles", "design", "subtitle_style", "subtitle_attachments"):
+    del plain[key]
+_, plain_report, _ = export("artwork-only", save("artwork-only", plain), "vulkan")
+_, overlay_report, _ = export("overlay-upload-count", decorated_path, "vulkan")
+canvas_bytes = 64 * 48 * 4
+assert overlay_report["composition_gpu_readback_bytes"] == 9 * canvas_bytes, overlay_report
+assert overlay_report["composition_gpu_source_upload_bytes"] == (
+    plain_report["composition_gpu_source_upload_bytes"] + 4 * canvas_bytes), (plain_report, overlay_report)
 
 
 for width, height in ((2, 4), (4, 2), (3, 4), (4, 3), (1, 4), (4, 1)):
@@ -350,13 +371,30 @@ cpu_log, gpu_log = compare("ticks", saved, 16, 16, [1] * 4, allow=True)
 expected_ticks = [f"TICK ticks {n}".encode() for n in range(4)]
 assert [line for line in gpu_log.splitlines() if line.startswith(b"TICK ")] == expected_ticks
 assert [line for line in cpu_log.splitlines() if line.startswith(b"TICK ")] == expected_ticks
+animated = json.loads(saved.read_text())
+animated["canvas"] = {"width": 64, "height": 48}
+animated["titles"] = titles(root)
+cpu_log, gpu_log = compare("animated-titles", save("animated-titles", animated), 64, 48,
+                           [2, 3, 3, 3], allow=True)
+for log in (cpu_log, gpu_log):
+    assert [line for line in log.splitlines() if line.startswith(b"TICK ")] == expected_ticks
 target, result, log = export("denied", saved, "vulkan", status=2)
 assert result["error"]["code"] == "authorization_required" and b"TICK " not in log and not target.exists(), result
 print("PASS shared script cadence and refusal without evaluating a callback")
 
 unsupported = copy.deepcopy(timeline)
-unsupported["clips"][1]["transform"]["sampling"] = "lanczos"
+for clip_entry in unsupported["clips"][:2]:
+    clip_entry["transform"]["sampling"] = "lanczos"
 unsupported_project = save("lanczos", unsupported)
+hybrid = copy.deepcopy(timeline)
+hybrid_clip = hybrid["clips"][1]
+hybrid_clip["transform"]["sampling"] = "lanczos"
+compare("hybrid-rational-gain", save("hybrid-rational-gain", hybrid), 20, 18,
+        [1, 1, None, None, None, None, None, 1, 0], 9 * rate // 25)
+hybrid_clip["transform"]["controls"]["opacity"] = control(1)
+hybrid_clip["fade_in"] = hybrid_clip["fade_out"] = q(0)
+compare("hybrid-lanczos", save("hybrid-lanczos", hybrid), 20, 18,
+        [1, 1, 2, 2, 2, 2, 2, 1, 0], 9 * rate // 25)
 for name, project, preset, reason, codec, suffix in (
         ("lanczos", unsupported_project, "reference", "editor-lanczos", "ffv1", ".mkv"),
         ("webm", cut, "webm-sdr", "editor-color-policy", "libvpx-vp9", ".webm")):

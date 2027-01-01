@@ -49,10 +49,13 @@ def capture(name,doc,driver,mode):
     project=root/(name+".json");project.write_text(json.dumps(doc));out=root/name;run(name,[driver,project,out,mode]);return out,json.loads((out/"report.json").read_text())
 expected_pcm=struct.pack("<"+"f"*19200,*(v/32768 for pair in samples[13:9613]for v in pair))
 comparisons=[]
-for name,doc,mode in (("normal",base,"controls"),("hidden",copy.deepcopy(base),"gpu"),("fallback",copy.deepcopy(base),"gpu")):
+for name,doc,mode in (("normal",base,"controls"),("hidden",copy.deepcopy(base),"gpu"),
+                      ("fallback",copy.deepcopy(base),"gpu"),("mixed",copy.deepcopy(base),"controls")):
     if name=="hidden":
         for c in doc["clips"][:2]:c["transform"]["controls"]["opacity"]=control(.000000001);c["fade_in"]=q(0)
-    if name=="fallback":doc["clips"][0]["transform"]["sampling"]="lanczos"
+    if name=="fallback":
+        for clip_entry in doc["clips"][:2]:clip_entry["transform"]["sampling"]="lanczos"
+    if name=="mixed":doc["clips"][0]["transform"]["sampling"]="lanczos"
     a,ar=capture(name+"-cpu",doc,cpu,"controls" if mode=="controls" else "cpu")
     b,br=capture(name+"-gpu",doc,gpu or cpu,mode)
     assert br["gpu"]==bool(gpu and name!="fallback")
@@ -71,7 +74,21 @@ for name,doc,mode in (("normal",base,"controls"),("hidden",copy.deepcopy(base),"
         assert len(left)==19*17*4
         assert all(left[i+3] or left[i:i+3]==b"\0\0\0" for i in range(0,len(left),4)),"published hidden RGB"
         hashes.append(sha(left))
-    comparisons.append(dict(name=name,pixels=6*19*17,hashes=hashes,audio=sha(expected_pcm),barriers=br["barriers"]))
+    case=dict(name=name,pixels=6*19*17,hashes=hashes,audio=sha(expected_pcm),barriers=br["barriers"])
+    if gpu and name=="mixed":
+        reference=root/"mixed-reference.mkv"
+        movie=root/"mixed-export.mkv"
+        run("mixed-reference",[cli,"--gpu=off","edit","render",root/"mixed-cpu.json","-o",reference,"--json"])
+        report=json.loads(run("mixed-export",[cli,"--gpu=vulkan","edit","render",root/"mixed-gpu.json","-o",movie,"--json"]))
+        # The lower clip draws before the fractional-opacity Lanczos clip
+        # appears. Four ticks use CPU, followed by an empty Vulkan canvas.
+        assert (report["composition_gpu_frames"],report["composition_gpu_draws"],
+                report["composition_cpu_fallback_frames"],report["composition_gpu_readback_bytes"])==(2,1,4,2*19*17*4),report
+        assert report["video_encoder"]=="ffv1" and report["frames"]==6 and report["samples"]==9600,report
+        assert reference.read_bytes()==movie.read_bytes(),"mixed FFV1, PCM or timing differed from CPU"
+        case["export_sha256"]=sha(movie.read_bytes())
+        case["export"]=report
+    comparisons.append(case)
 project=root/"offline.json";project.write_text(json.dumps(base));offline=[]
 for mode in (profile,):
     movie=root/(mode+".mkv");run("render-"+mode,[cli,"edit","render",project,"-o",movie,"--json"])

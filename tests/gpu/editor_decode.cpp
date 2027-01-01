@@ -225,12 +225,17 @@ int main(int argc,char **argv) try {
         fallback.draws.front().source->pixels.size()==17*13,"unsupported HDR did not use visible CPU RGB");
   input=Input::padded;
   auto effect=sequence(filtered);
-  check(std::string(effect->preview_reason())=="editor-clip-effects","filter insertion did not require the CPU path");
+  check(std::string(effect->preview_reason())=="none","isolated filter rejected the project");
   const auto tick=request(filtered,4);
-  const auto filtered_rgb=effect->prepare(tick,effect->resolve(tick),stage);
+  const auto filtered_picture=effect->prepare_preview(tick,stage);
+  check(filtered_picture.cpu_frame && filtered_picture.draws.empty(),"fractional filtered opacity did not select the CPU frame");
+  const auto filtered_reference=sequence(filtered);
+  const auto filtered_rgb=filtered_reference->prepare(tick,filtered_reference->resolve(tick),stage);
   const auto plain_rgb=cpu->prepare(tick,cpu->resolve(tick),stage);
-  check(effect->preview_stats().cpu_plane_materializations>0 && filtered_rgb->pixels!=plain_rgb->pixels,
+  check(effect->preview_stats().cpu_plane_materializations>0 &&
+        filtered_picture.cpu_frame->pixels==filtered_rgb->pixels && filtered_rgb->pixels!=plain_rgb->pixels,
         "inserted filter did not consume RGB from the selected generation");
+  filtered_reference->reset(stage);
   effect.reset();preview.reset();cpu.reset();
   check(released==0 && created==transfers,"backend reference accounting");
   for (auto *ref:retained_surfaces) av_buffer_unref(&ref);
