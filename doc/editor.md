@@ -1102,9 +1102,17 @@ by frame, add `--frame-stats=NEW_FILE` before `--gpu` and look for the
 `cpu_submit` spans with a source frame number. This records submitted work
 and does not measure elapsed device time.
 
-WebM, version-1 extraction, standalone show exports, titles, effects and
-Lanczos scaling use CPU composition. The report's `composition_reason`
-identifies the fallback.
+The CPU rasterizes titles, subtitles and layout artwork. Vulkan composes
+these rasters with the video in timeline order and reuses their uploads
+while the raster and its placement remain current. The report counts
+total source and coordinate-map uploads in `composition_gpu_source_upload_bytes`.
+WebM, version-1 extraction, standalone shows, geometry cues, mixers, and
+track or master effects use CPU composition. The report's
+`composition_reason` identifies the fallback. In a timeline with eligible
+GPU layers, the CPU can apply a clip effect or Lanczos scaling to an
+isolated layer at full opacity. Frames that use those operations with
+other opacity values or have no other visible GPU layer use CPU
+composition and count toward `composition_cpu_fallback_frames`.
 An explicit Vulkan request fails when the backend is compiled out or when
 an eligible timeline cannot open the backend. A runtime failure or
 interruption leaves any previous destination in place.

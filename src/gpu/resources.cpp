@@ -248,8 +248,12 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
     reset(*slot);
   std::vector<UploadResult> images;
   images.reserve(sources.size());
+  const auto encoding=[editor](const FrozenDraw &draw) {
+    return editor && draw.image.layout.format==freej_engine::FrameFormat::bgra32 ?
+        PixelEncoding::bgra_bytes : PixelEncoding::native_argb_word;
+  };
   for (const auto &draw:sources) {
-    auto image=uploads_.lookup(draw);
+    auto image=uploads_.lookup(draw,encoding(draw));
     if (!image && std::string(image.reason)!="cache-miss") return {{},image.reason};
     images.push_back(std::move(image));
   }
@@ -293,7 +297,9 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
   // Cached hits are pinned before misses can recycle any idle source entry.
   slot->width=width;slot->height=height;slot->nv12=nv12;
   for (std::size_t n=0;n<sources.size();++n) if (!images[n]) {
-    images[n]=uploads_.get(sources[n]);
+    const auto &source=sources[n];
+    images[n]=uploads_.get(source,encoding(source),source.retain_upload ?
+        UploadCache::Retention::frozen : UploadCache::Retention::streaming);
     if (!images[n]) {
       if (std::string(images[n].reason)=="submit") { abandon();lost_callback_(); }
       return {{},images[n].reason};

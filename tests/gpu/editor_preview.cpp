@@ -25,6 +25,19 @@ void preflight_controls() {
   require(std::strcmp(sequence_preview_reason(p,layout),"editor-source-stream")==0,"invalid source stream");
   p.clips[0].stream=0;p.clips[0].source.streams={Json::Object{{"width",8193},{"height",12}}};
   require(std::strcmp(sequence_preview_reason(p,layout),"editor-source-extent")==0,"invalid source extent");
+  p.clips.assign(129,clip);
+  for(std::size_t n=0;n<p.clips.size();++n)p.clips[n].at=Rational(n);
+  layout.subtitles.emplace();
+  SubtitleAttachment captions;captions.stream=clip.stream;captions.asset=clip.asset;
+  for(std::size_t n=0;n<srt_cue_limit;++n)
+    captions.srt.cues.push_back({std::to_string(n),"text",Rational(n,srt_cue_limit),Rational(n+1,srt_cue_limit)});
+  p.subtitles.push_back(std::move(captions));
+  require(std::strcmp(sequence_preview_reason(p,layout),"none")==0,"sequential captions use the active overlap bound");
+  p.clips.resize(1);
+  auto &cues=p.subtitles.front().srt.cues;cues.resize(129);
+  for(auto &cue:cues){cue.begin=Rational();cue.end=Rational(1);}
+  require(std::strcmp(sequence_preview_reason(p,layout),"editor-source-limit")==0,"overlapping caption bound");
+  layout.subtitles.reset();
   p.clips.clear();layout.width=8192;layout.height=8192;
   require(std::strcmp(sequence_preview_reason(p,layout),"editor-byte-budget")==0,"empty output budget");
   layout.width=19;layout.height=17;
@@ -35,7 +48,9 @@ int main(int argc,char **argv) {
   if(argc<6)return 2;
   try {
     preflight_controls();
-    auto project=load_project(argv[1]);auto layout=project.layout();
+    auto project=load_project(argv[1]);
+    if(std::getenv("FREEJ_EDITOR_TEST_ALLOW_SCRIPTS"))project.allow_scripts=true;
+    auto layout=project.layout();
     const std::filesystem::path destination(argv[2]);std::filesystem::create_directories(destination);
     const std::string mode=argv[3];const bool transparent=std::strcmp(argv[4],"transparent")==0;
     if(mode=="box" || mode=="cpu-box")for(const auto &clip:project.clips)if(clip.kind=="video")
@@ -48,6 +63,8 @@ int main(int argc,char **argv) {
     auto cpu=gpu?std::shared_ptr<freej_engine::CompositionSource>{}:review_picture_source(project,layout,transparent);
     auto source=gpu?std::dynamic_pointer_cast<SequencePreviewSource>(sequence_source(project,layout,false,false,transparent)):nullptr;
     Json device;std::uint64_t uploads=0,downloads=0,draws=0,bytes=0,pipelines=0;
+    std::uint64_t cpu_spans=0,native_draws=0,cpu_frames=0;
+    std::uint64_t uploaded_total=0,read_total=0;
 #ifdef FREEJ_EDITOR_GPU
     freej_gpu::DeviceOwner owner;
     if(gpu) {
@@ -65,6 +82,7 @@ int main(int argc,char **argv) {
       freej_engine::Preparation control;control.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
       if(mode=="reset" && i==(argc+5)/2) {if(source)source->reset(control);else cpu->reset(control);}
       std::vector<unsigned char> data;Json::Array sources;
+      std::uint64_t uploaded=0,downloaded=0,epoch=0;
       if(!gpu) {
         auto picture=cpu->prepare(r,cpu->resolve(r),control);
         for(auto word:picture->pixels)for(int shift:{16,8,0,24})data.push_back(word>>shift);
@@ -72,30 +90,52 @@ int main(int argc,char **argv) {
 #ifdef FREEJ_EDITOR_GPU
       else {
         auto preview=source->prepare_preview(r,control);
+        if(mode=="recreate" && i==(argc+5)/2) {
+          const auto prior=owner.generation();
+          require(owner.retire(),"retire preview device");
+          owner.start(freej_gpu::Mode::vulkan);
+          require(owner.state()==freej_gpu::DeviceState::ready && owner.generation()!=prior &&
+              !owner.operate(prior,[](auto *){}),"recreate preview device");
+          uploads=downloads=0;
+        }
+        epoch=owner.generation();
         if(mode=="wrong-order")std::reverse(preview.draws.begin(),preview.draws.end());
-        for(const auto &draw:preview.draws)sources.emplace_back(Json::Object{{"clip",int(draw.draw.clip)},
+        for(const auto &draw:preview.draws) {
+            if(draw.straight_alpha)++cpu_spans;
+            sources.emplace_back(Json::Object{{"clip",int(draw.draw.clip)},
             {"width",int(draw.source->layout.width)},{"height",int(draw.source->layout.height)},
-            {"coordinate_width",int(draw.coordinates->layout.width)},{"coordinate_height",int(draw.coordinates->layout.height)},
-            {"alpha",draw.draw.alpha.json()}});
-        const auto frame=freej_gpu::render_editor_preview(owner,1,preview,mode!="display");require(bool(frame.token),frame.reason);
+            {"coordinate_width",draw.coordinates ? int(draw.coordinates->layout.width):0},
+            {"coordinate_height",draw.coordinates ? int(draw.coordinates->layout.height):0},
+            {"alpha",draw.draw.alpha.json()},{"cpu",draw.straight_alpha},{"overlay",draw.retain_upload},
+            {"incarnation",std::int64_t(draw.source->source_incarnation)},{"generation",std::int64_t(draw.source->generation)}});
+        }
+        if(preview.cpu_frame)++cpu_frames;
+        const auto frame=freej_gpu::render_editor_preview(owner,1,preview,mode!="display");
+        require(bool(frame.token),frame.reason);
         owner.operate(owner.generation(),[&](auto*){auto &pool=owner.resources(owner.generation());require(pool.drain(),"editor drain");
           if(mode!="display")require(pool.read(frame.token,data),"editor read");require(pool.release(frame.token),"editor release");
-          uploads=pool.uploads().upload_bytes;downloads=pool.stats().download_bytes;bytes=pool.stats().peak_bytes;});
+          uploaded=pool.uploads().upload_bytes-uploads;uploads+=uploaded;
+          downloaded=pool.stats().download_bytes-downloads;downloads+=downloaded;
+          bytes=std::max(bytes,pool.stats().peak_bytes);});
+        uploaded_total+=uploaded;read_total+=downloaded;
         draws+=preview.draws.size();pipelines=owner.editor_pipeline_builds();
+        native_draws+=std::count_if(preview.draws.begin(),preview.draws.end(),[](const auto &draw){return !draw.straight_alpha;});
       }
 #endif
       auto name="frame-"+std::to_string(i-5)+".rgba";
       if(mode!="display") {std::ofstream file(destination/name,std::ios::binary);file.write(reinterpret_cast<const char*>(data.data()),data.size());require(bool(file),"frame capture");}
-      frames.emplace_back(Json::Object{{"time",at.json()},{"file",name},{"sources",std::move(sources)}});
+      frames.emplace_back(Json::Object{{"time",at.json()},{"file",name},{"sources",std::move(sources)},
+        {"epoch",std::int64_t(epoch)},{"upload_bytes",std::int64_t(uploaded)},{"download_bytes",std::int64_t(downloaded)}});
     }
     const auto stats=source?source->preview_stats():SequencePreviewStats{};
-    require(!gpu || stats.cpu_paint_pixels==0,"hidden CPU canvas paint");
     Json report=Json::Object{{"gpu",gpu},{"reason",reason},{"device",device},{"frames",std::move(frames)},
-      {"draws",std::int64_t(draws)},{"pipeline_builds",std::int64_t(pipelines)},{"upload_bytes",std::int64_t(uploads)},{"download_bytes",std::int64_t(downloads)},
+      {"draws",std::int64_t(draws)},{"pipeline_builds",std::int64_t(pipelines)},{"upload_bytes",std::int64_t(uploaded_total)},{"download_bytes",std::int64_t(read_total)},
       {"peak_bytes",std::int64_t(bytes)},{"source_pixels",std::int64_t(stats.source_pixels)},
       {"coordinate_pixels",std::int64_t(stats.coordinate_pixels)},{"cpu_paint_pixels",std::int64_t(stats.cpu_paint_pixels)},
       {"cached_sources",std::int64_t(stats.cached_sources)},{"cached_source_bytes",std::int64_t(stats.cached_source_bytes)},{"cached_readers",std::int64_t(stats.cached_readers)},
-      {"resolutions",std::int64_t(stats.resolutions)},{"preparations",std::int64_t(stats.preparations)}};
+      {"resolutions",std::int64_t(stats.resolutions)},{"preparations",std::int64_t(stats.preparations)},
+      {"cpu_spans",std::int64_t(cpu_spans)},{"native_draws",std::int64_t(native_draws)},{"cpu_frames",std::int64_t(cpu_frames)},
+      {"overlay_pixels",std::int64_t(stats.overlay_pixels)},{"show_upload_leases",std::int64_t(stats.show_upload_leases)}};
     std::ofstream(destination/"report.json")<<report.dump()<<'\n';std::cout<<report.dump()<<'\n';
   }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
 }

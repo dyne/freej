@@ -60,6 +60,7 @@ public:
     FusionStats fusion_stats() const;
     std::uint64_t editor_pipeline_builds() const {return editor_pipeline_builds_;}
     std::uint64_t editor_draws() const {return editor_draws_;}
+    std::uint64_t editor_source_upload_bytes() const;
     DeviceState state() const noexcept {
         const auto value=state_.load();
         return value==DeviceState::ready && stopping() ? DeviceState::retiring : value;

@@ -3,9 +3,11 @@ import copy
 import ctypes as C
 from array import array
 import gzip,hashlib,json,os,re,select,struct,subprocess,sys,tempfile,time,wave
+import importlib.util
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).parents[1]/'editor'))
 from test_play import await_marker,await_title,capture_window,key,owned,playback_environment,x11,xlib
+from editor_overlay_fixture import titles
 cli,driver,barrier,parent=map(lambda p:Path(p).resolve(),sys.argv[1:5])
 parent.mkdir(parents=True,exist_ok=True);root=Path(tempfile.mkdtemp(prefix='run-',dir=parent))
 (parent/'latest.json').write_text(json.dumps(dict(path=str(root))))
@@ -48,11 +50,11 @@ def acknowledged(d,win,p,trace,symbol,keycode):
     before=sum(x['event']=='review_key_up'and x['key']==keycode for x in rows(trace))
     key(d,win,symbol)
     until(lambda:sum(x['event']=='review_key_up'and x['key']==keycode for x in rows(trace))>before,p)
-def resize(d,win,w,h,p):
+def resize(d,win,w,h,p,source='clip'):
     d.x.XMoveResizeWindow.argtypes=[C.c_void_p,C.c_ulong,C.c_int,C.c_int,C.c_uint,C.c_uint]
     d.x.XMoveResizeWindow(d.ptr,win,0,0,w,h);d.x.XSync(C.c_void_p(d.ptr),0)
     key(d,win,ord('n'));await_title(d,p,'Add note');key(d,win,0xff1b)
-    await_title(d,p,'Review | '+frame_title(0)+' | clip source 00:00:00.000 | Paused',exact=True)
+    await_title(d,p,'Review | '+frame_title(0)+' | '+source+' source 00:00:00.000 | Paused',exact=True)
 with x11(root,env,screen='8600x1440x24') as name:
     probe=subprocess.run([str(cli),'--gpu=vulkan','--gpu-info'],env=dict(env,DISPLAY=name),capture_output=True,timeout=30)
     (root/'device-probe.log').write_bytes(probe.stdout+probe.stderr)
@@ -61,6 +63,23 @@ with x11(root,env,screen='8600x1440x24') as name:
     assert probe.returncode==0,(probe.returncode,probe.stderr[-500:])
     display=xlib['Display'](name)
     try:
+        plugin_home=root/'hybrid-home'
+        plugins=plugin_home/'.freej/plugins';plugins.mkdir(parents=True)
+        spec=importlib.util.spec_from_file_location('fixture',Path(__file__).parents[1]/'show-replay/test-effects.py')
+        fixture=importlib.util.module_from_spec(spec);spec.loader.exec_module(fixture)
+        fixture.build_fixture(plugins,'hybrid-temporal','Hybrid temporal',0,0,['-DTEMPORAL=1','-DHYBRID_TEMPORAL'])
+        catalog=json.loads(subprocess.check_output([str(cli),'edit','capabilities','--json'],
+            env=dict(env,DISPLAY=name,HOME=str(plugin_home),FREEJ_EFFECT_TRACE=str(root/'hybrid-catalog.trace'))))
+        temporal=next(item for item in catalog['effects'] if item['display_name']=='Hybrid temporal')
+        hybrid=copy.deepcopy(base)
+        hybrid['layouts'][0]['canvas']['height']=184
+        hybrid['layouts'][1]['canvas']['width']=184
+        hybrid['tracks'].insert(1,dict(id='overlay',kind='video'))
+        overlay=copy.deepcopy(base['clips'][0]);overlay.update(id='temporal-overlay',track='overlay')
+        overlay['transform']['controls']=dict(scale=dict(value=.65,interpolation='hold',keys=[]),
+                                              x=dict(value=11,interpolation='hold',keys=[]))
+        overlay['effects']=[dict(id='temporal-effect',plugin=temporal['id'],bypass=False,parameters={})]
+        hybrid['clips'].insert(1,overlay)
         for w,h in ((1280,720),(720,1280)):
             for scale in (1,1.5):
                 pairs={}
@@ -94,18 +113,26 @@ with x11(root,env,screen='8600x1440x24') as name:
                     positions.append(dict(case=case,sidecar=note))
                     pairs[mode]=shots
                 for mode in ('off','vulkan'):
-                    case=f'failed-{w}x{h}-{scale}-{mode}';project=root/(case+'-project.json');project.write_text(json.dumps(base))
+                    case=f'failed-{w}x{h}-{scale}-{mode}';project=root/(case+'-project.json');project.write_text(json.dumps(hybrid))
                     control=root/(case+'.control');control.write_text('0');trace=root/(case+'.trace')
-                    e=playback_environment(name,root/(case+'.pcm'));e.update(env,DISPLAY=name,FREEJ_TEST_REVIEW_CONTROL=str(control),FREEJ_TEST_SCREEN_TRACE=str(trace))
+                    callbacks=root/(case+'.effects')
+                    e=playback_environment(name,root/(case+'.pcm'));e.update(env,DISPLAY=name,HOME=str(plugin_home),
+                        FREEJ_EFFECT_TRACE=str(callbacks),FREEJ_TEST_REVIEW_CONTROL=str(control),FREEJ_TEST_SCREEN_TRACE=str(trace))
                     executable=driver if mode=='vulkan'else cli
                     with owned([str(executable),'edit','play',str(project),'--gpu',mode,'--font-scale',str(scale),'--pause-at','00:00:00','--timings'],root,e,case)as p:
-                        win=await_title(display,p,'Paused');resize(display,win,w,h,p)
+                        win=await_title(display,p,'Paused');resize(display,win,w,h,p,'temporal-overlay')
                         for n in (1,2):key(display,win,0xff53);await_title(display,p,frame_title(n),'Paused')
+                        pairs[mode]['before-failure']=shot(display,win,p,case,'before-failure',pairs,w,h,scale)
                         if mode=='vulkan':
-                            control.write_text('F');key(display,win,0xff53)
+                            fault='B'if scale==1 else'W'
+                            event='gpu_recording_failed'if fault=='B'else'gpu_window_loss'
+                            control.write_text(fault);key(display,win,0xff53)
+                            until(lambda:any(entry['event']==event for entry in rows(trace)),p)
                             until(lambda:'fallback=review-submit'in(root/(case+'.log')).read_text(),p)
-                            win=await_title(display,p,frame_title(2),'Paused');control.write_text('0')
+                            win=await_title(display,p,frame_title(3),'Paused');control.write_text('0')
                             reference=pairs['off']['failed'][0];px,py=w//2,h//3
+                            earlier=pairs['off']['before-failure'][0]
+                            assert earlier[(py*w+px)*3:(py*w+px)*3+3]!=reference[(py*w+px)*3:(py*w+px)*3+3]
                             expected=int.from_bytes(reference[(py*w+px)*3:(py*w+px)*3+3],'big')
                             def recovered_pixel():
                                 image=display.x.XGetImage(display.ptr,win,px,py,1,1,C.c_ulong(-1).value,2)
@@ -113,13 +140,21 @@ with x11(root,env,screen='8600x1440x24') as name:
                                 try:return display.x.XGetPixel(image,0,0)&0xffffff==expected
                                 finally:display.x.XDestroyImage(image)
                             until(recovered_pixel,p)
+                            observed=[entry['event'] for entry in rows(trace)]
+                            assert 'gpu_presentation' in observed[:observed.index(event)]
+                            if fault=='W':assert 'gpu_composition_submitted' in observed[:observed.index(event)]
+                        else:
+                            key(display,win,0xff53);await_title(display,p,frame_title(3),'Paused')
                         pairs[mode]['failed']=shot(display,win,p,case,'failed',pairs,w,h,scale)
-                        key(display,win,0xff53);await_title(display,p,frame_title(3),'Paused')
+                        key(display,win,0xff53);await_title(display,p,frame_title(4),'Paused')
                         pairs[mode]['recovered']=shot(display,win,p,case,'recovered',pairs,w,h,scale)
                         key(display,win,ord('n'));await_title(display,p,'Add note');key(display,win,ord('x'));key(display,win,0xff0d);await_title(display,p,'Saved note-1')
                         key(display,win,ord('q'));assert p.wait(timeout=5)==0
                     sidecar=json.loads(project.with_name(project.name+'.notes.json').read_text())
-                    pos=sidecar['notes'][0]['position'];assert pos['sequence_time']==q(3,25) and pos['revision']['number']==137,pos
+                    pos=sidecar['notes'][0]['position'];assert pos['sequence_time']==q(4,25) and pos['revision']['number']==137,pos
+                    log=(root/(case+'.log')).read_text()
+                    assert re.search(r'picture_frames=10(?: |$)',log),log[-2000:]
+                    assert callbacks.read_text().splitlines().count('hybrid-temporal update')==5
                     positions.append(dict(case=case,sidecar=sidecar))
                 for state in pairs['off']:
                     a,aw,ah=pairs['off'][state];b,bw,bh=pairs['vulkan'][state]
@@ -127,7 +162,50 @@ with x11(root,env,screen='8600x1440x24') as name:
                     error=[abs(x-y)for x,y in zip(a,b)];maximum=max(error)
                     comparisons.append(dict(width=w,height=h,scale=scale,state=state,maximum=maximum,
                         cpu=hashlib.sha256(a).hexdigest(),gpu=hashlib.sha256(b).hexdigest()))
-                    (root/'comparisons.json').write_text(json.dumps(comparisons,indent=2));assert maximum<=1,(w,h,scale,state,maximum)
+                    (root/'comparisons.json').write_text(json.dumps(comparisons,indent=2))
+                    limit=0 if state in ('failed','recovered') else 1
+                    assert maximum<=limit,(w,h,scale,state,maximum)
+        # Seek and reload an overlapping title at the same tick. The reload
+        # keeps its authored ID while changing the raster and its position.
+        title_results={}
+        for mode in ('off','vulkan'):
+            case='overlay-reload-'+mode
+            project=root/(case+'.json')
+            doc=copy.deepcopy(base);doc['titles']=titles(root)
+            project.write_text(json.dumps(doc))
+            e=dict(env,DISPLAY=name,SDL_AUDIO_DRIVER='dummy')
+            actual={}
+            with owned([str(cli),'edit','play',str(project),'--gpu',mode,'--pause-at','00:00:00','--timings'],root,e,case)as p:
+                w,h=640,432
+                win=await_title(display,p,frame_title(0),'Paused')
+                resize(display,win,w,h,p)
+                for n in (1,2):key(display,win,0xff53);win=await_title(display,p,frame_title(n),'Paused')
+                actual['first']=shot(display,win,p,case,'first',title_results,w,h,1)
+                key(display,win,0xff51);win=await_title(display,p,frame_title(0),'Paused')
+                for n in (1,2):key(display,win,0xff53);win=await_title(display,p,frame_title(n),'Paused')
+                actual['seek']=shot(display,win,p,case,'seek',title_results,w,h,1)
+                doc['revision']=138
+                doc['titles'][1].update(text='Yx',background='#3266e0df')
+                doc['titles'][1]['transform']['x']+=12
+                project.write_text(json.dumps(doc))
+                key(display,win,ord('r'));win=await_title(display,p,'Reloaded revision 138',frame_title(2),'Paused')
+                capture=root/(case+'-reload.png')
+                if mode=='vulkan':
+                    await_marker(display,p,win,title_results['off']['reload'],(8,10,95,40),capture)
+                actual['reload']=capture_window(display,win,capture)
+                key(display,win,ord('q'));assert p.wait(timeout=5)==0
+            limit=w*3*240
+            assert actual['first'][0][:limit]==actual['seek'][0][:limit],case
+            assert actual['seek'][0][:limit]!=actual['reload'][0][:limit],case
+            if mode=='vulkan':
+                log=(root/(case+'.log')).read_text()
+                assert 'downloads=0' in log and 'fallback=' not in log, log[-1000:]
+                assert all(max(abs(x-y)for x,y in zip(actual[state][0],title_results['off'][state][0]))<=1
+                           for state in actual),case
+            title_results[mode]=actual
+        (root/'overlay-reload.json').write_text(json.dumps({
+            mode:{state:hashlib.sha256(image[0]).hexdigest() for state,image in images.items()}
+            for mode,images in title_results.items()},indent=2))
         # A real drawable wider than the bounded GPU UI must retain the saved
         # note's timestamp and controls through single-owner CPU fallback.
         wide={};ui_results=[]
@@ -307,8 +385,12 @@ with x11(root,env,screen='8600x1440x24') as name:
                 until(lambda:any(x['event']==event for x in rows(trace)),p)
                 if fault in ('F','W'):
                     until(lambda:'fallback=review-submit'in(root/(case+'.log')).read_text(),p)
-                    win=await_title(display,p,frame_title(1),'Paused')
-                    set_fault('0');key(display,win,0xff53);await_title(display,p,frame_title(2),'Paused')
+                    win=await_title(display,p,frame_title(2),'Paused')
+                    set_fault('0')
+                    if fault=='W':
+                        events=[entry['event'] for entry in rows(trace)]
+                        assert 'gpu_composition_submitted' in events[:events.index('gpu_window_loss')],events
+                    key(display,win,0xff53);await_title(display,p,frame_title(3),'Paused')
                 elif fault=='D':
                     sidecar=project.with_name(project.name+'.notes.json')
                     try:

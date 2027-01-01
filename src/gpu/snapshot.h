@@ -54,6 +54,7 @@ struct FrozenDraw {
   std::vector<FrozenParameter> parameters;
   // Empty only when the immutable publication exactly matches the CPU buffer.
   std::string cpu_reason;
+  bool retain_upload = false;
 };
 
 // Freeze only: no dispatch, driver calls, surface locks, or source advancement.

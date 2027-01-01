@@ -84,6 +84,7 @@ struct SequenceDraw {
   Rational source_time,alpha;
   bool handle;
   SequencePlacement placement;
+  bool cpu_raster=false;
 };
 
 // Draw order and geometry are immutable for this rational request. Preparation

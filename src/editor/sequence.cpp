@@ -12,12 +12,14 @@
 #include "preview_index.h"
 #include "sequence_placement.h"
 #include "sequence_preview.h"
+#include <bit>
 #include "sequence_show_pixels.h"
 #include "../engine/frame_diagnostics.h"
 #include <filter_instance.h>
 #include <frei0r_freej.h>
 #include <layout_fit.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -503,6 +505,12 @@ void blend_frame(freej_engine::Frame &target,const freej_engine::Frame &source,R
   }
 }
 
+freej_engine::FrameLease freeze_sequence_raster(std::shared_ptr<freej_engine::Frame> pixels) {
+  freej_engine::FrameStore store;
+  store.publish(std::move(pixels));
+  return store.acquire();
+}
+
 const std::uint8_t *oriented_pixel(const VideoPicture &pic,const SequenceClip &c,int x,int y) {
   int sx=x, sy=y;
   if (c.rotation==90) { sx=c.crop_width-1-y; sy=x; }
@@ -575,19 +583,62 @@ public:
     }
     return stats;
   }
-  SequencePreview prepare_preview(const freej_engine::CompositionRequest &r,const freej_engine::Preparation &control) override {
+  SequencePreview prepare_preview(const freej_engine::CompositionRequest &r,const freej_engine::Preparation &control,
+      bool normalize_hidden) override {
     if(std::strcmp(preview_reason(),"none")) throw Error("unavailable_capability","/preview",preview_reason());
     const auto check=[&]{control.checkpoint();};check();
-    for(std::size_t n=0;n<p_.clips.size();++n)if(!p_.clips[n].active_at(r.begin))release_clip(n);
     std::vector<SequenceDraw> draws;
+    bool cpu=false,native=false,unsafe_gain=false;
     for(std::size_t n=0;n<p_.clips.size();++n) {
       const auto &c=p_.clips[n];if(c.kind!="video" || !c.active_at(r.begin))continue;
       check();++preview_stats_.resolutions;
-      draws.push_back({n,c.source_time(r.begin),clip_alpha(c,r.begin,false),false,resolve_sequence_placement(c,layout_,layout_.placement(c),r.begin)});
+      const auto alpha=clip_alpha(c,r.begin,false);
+      auto placement=resolve_sequence_placement(c,layout_,layout_.placement(c),r.begin);
+      const bool cpu_raster=sequence_clip_effects(c) || placement.lanczos;
+      if(cpu_raster) {
+        cpu=true;
+        // The straight-alpha shader accepts byte alpha at unity gain.
+        // Combining a second rational opacity into that byte would round early.
+        unsafe_gain|=alpha!=Rational(1);
+      } else native|=alpha.num!=0;
+      draws.push_back({n,c.source_time(r.begin),alpha,false,std::move(placement),cpu_raster});
     }
-    SequenceDrawRequest request(std::move(draws),p_.clips.size());
-    SequencePreview result{r,unsigned(layout_.width),unsigned(layout_.height),transparent_,{}};
-    for(const auto &draw:request.draws) {
+    SequencePreview result{r,unsigned(layout_.width),unsigned(layout_.height),transparent_,{},normalize_hidden,{},{}};
+    if(!text_)text_=sequence_text(p_,layout_,transparent_);
+    if(cpu && (!native || unsafe_gain)) {
+      auto frame=picture(r,check,control.stop,std::move(draws));
+      if(text_)for(const auto &layer:text_->freeze(r.begin,check,preview_stats_.overlay_pixels))
+        blend_frame(*frame,*layer);
+      if(normalize_hidden)for(auto &pixel:frame->pixels)if(!(pixel>>24))pixel=0;
+      result.cpu_frame=freeze_sequence_raster(std::move(frame));
+      return result;
+    }
+    if(artwork_visible(r.begin)) {
+      auto &background=artwork_[normalize_hidden];
+      if(!background) {
+        auto pixels=canvas(r.begin);
+        if(normalize_hidden)for(auto &pixel:pixels->pixels)if(!(pixel>>24))pixel=0;
+        preview_stats_.overlay_pixels+=pixels->pixels.size();
+        background=freeze_sequence_raster(std::move(pixels));
+      }
+      result.background=background;
+    }
+    for(std::size_t n=0;n<p_.clips.size();++n)if(!p_.clips[n].active_at(r.begin))release_clip(n);
+    auto request=SequenceDrawRequest(std::move(draws),p_.clips.size());
+    for(auto at=request.draws.begin();at!=request.draws.end();) {
+      if(at->cpu_raster) {
+        const auto end=std::find_if_not(at,request.draws.end(),[](const auto &draw){return draw.cpu_raster;});
+        // A CPU span contains isolated rasters. Preserve each blend within
+        // the span because source-over rounds after every ordered operation.
+        for(;at!=end;++at) {
+          auto layer=clip_raster(request,at->clip,r.begin,false,check,control.stop);
+          preview_stats_.cpu_paint_pixels+=layer->pixels.size();
+          preview_stats_.source_pixels+=layer->pixels.size();
+          result.draws.push_back({*at,freeze_sequence_raster(std::move(layer)),{},true});
+        }
+        continue;
+      }
+      const auto &draw=*at++;
       check();prepare_pixels(request,draw.clip,check,control.stop);
       const auto &pic=pictures_[draw.clip];
       const auto &show=show_pictures_[draw.clip];
@@ -597,8 +648,10 @@ public:
           pic.width!=std::get<std::int64_t>(stream.at("width").value) || pic.height!=std::get<std::int64_t>(stream.at("height").value) ||
           (!show && !planes && pic.rgb.size()!=std::size_t(pic.width)*pic.height*3))
         throw Error("media_error","/preview","source geometry changed");
-      auto &store=preview_stores_[draw.clip];if(!store)store=std::make_unique<freej_engine::FrameStore>();
-      if(preview_indices_[draw.clip]!=indices_[draw.clip]) {
+      const bool borrow=std::endian::native==std::endian::little && show && show->source_incarnation && show->generation;
+      auto &store=preview_stores_[draw.clip];
+      if(!borrow && !store)store=std::make_unique<freej_engine::FrameStore>();
+      if(!borrow && preview_indices_[draw.clip]!=indices_[draw.clip]) {
         std::shared_ptr<freej_engine::Frame> frame;
         if (planes) {
           frame=store->prepare_planes(planes);
@@ -643,8 +696,11 @@ public:
       check();freej_engine::FrameStore map_store;
       auto map=map_store.prepare(coordinates.data(),{unsigned(map_width),2,std::size_t(map_width)*4,freej_engine::FrameFormat::rgba32});
       preview_stats_.coordinate_pixels+=coordinates.size();map_store.publish(std::move(map));
-      result.draws.push_back({draw,store->acquire(),map_store.acquire()});
+      if(borrow)++preview_stats_.show_upload_leases;
+      result.draws.push_back({draw,borrow ? show : store->acquire(),map_store.acquire()});
     }
+    if(text_)for(auto &layer:text_->freeze(r.begin,check,preview_stats_.overlay_pixels))
+      result.draws.push_back({{p_.clips.size(),r.begin,Rational(1),false,{}},std::move(layer),{},true,true});
     check();return result;
   }
   freej_engine::FrameLease prepare(const freej_engine::CompositionRequest &r,const freej_engine::SourceSnapshot &) override {
@@ -806,13 +862,9 @@ private:
       }
       PlayProgress::Phase clip_progress("preparing clip "+c.id,c.source.input_path(),c.stream);
       const auto &draw=request.draw(n);
-      if(!unweighted && std::any_of(c.effects.begin(),c.effects.end(),[](const auto &effect){return !effect.bypass;})) {
-        freej_engine::Frame input;
-        input.layout={unsigned(layout_.width),unsigned(layout_.height),std::size_t(layout_.width)*4,freej_engine::FrameFormat::rgba32};
-        input.pixels.resize(std::size_t(layout_.width)*layout_.height,0);
-        paint_clip(request,n,input,at,handle,check,stop,true);
-        process_effects(c.effects,clip_effects_[n],input,at,std::max(Rational(),at-c.at),check);
-        blend_frame(out,input,draw.alpha);
+      if(!unweighted && sequence_clip_effects(c)) {
+        auto input=clip_raster(request,n,at,handle,check,stop);
+        blend_frame(out,*input,draw.alpha);
         return;
       }
       prepare_pixels(request,n,check,stop);
@@ -851,26 +903,44 @@ private:
         progress.update(y+1);
       }
   }
-  freej_engine::FrameLease picture(const freej_engine::CompositionRequest &r,const std::function<void()> &check,
-      std::stop_token stop) {
-    preview_stats_.cpu_paint_pixels+=std::uint64_t(layout_.width)*layout_.height;
+  std::shared_ptr<freej_engine::Frame> clip_raster(SequenceDrawRequest &request,std::size_t n,Rational at,bool handle,
+      const std::function<void()> &check,std::stop_token stop) {
+    auto input=std::make_shared<freej_engine::Frame>();
+    input->layout={unsigned(layout_.width),unsigned(layout_.height),std::size_t(layout_.width)*4,freej_engine::FrameFormat::rgba32};
+    input->pixels.resize(std::size_t(layout_.width)*layout_.height,0);
+    paint_clip(request,n,*input,at,handle,check,stop,true);
+    const auto &clip=p_.clips[n];
+    if(sequence_clip_effects(clip))
+      process_effects(clip.effects,clip_effects_[n],*input,at,std::max(Rational(),at-clip.at),check);
+    return input;
+  }
+  bool artwork_visible(Rational time) const {
+    return layout_.scene && (p_.video_stream<0 || std::any_of(p_.clips.begin(),p_.clips.end(),
+        [&](const SequenceClip &c){return c.active_at(time) && layout_.placement(c).box;}));
+  }
+  std::shared_ptr<freej_engine::Frame> canvas(Rational time) const {
     auto out=std::make_shared<freej_engine::Frame>();
     out->layout={unsigned(layout_.width),unsigned(layout_.height),std::size_t(layout_.width)*4,freej_engine::FrameFormat::rgba32};
-    const bool has_art=layout_.scene && (p_.video_stream<0 || std::any_of(p_.clips.begin(),p_.clips.end(),
-        [&](const SequenceClip &c){return c.active_at(r.begin) && layout_.placement(c).box;}));
+    const bool has_art=artwork_visible(time);
     if (has_art && transparent_) out->pixels=layout_.scene->artwork;
     else if (has_art) {
       out->pixels.resize(layout_.scene->artwork.size());
       std::transform(layout_.scene->artwork.begin(),layout_.scene->artwork.end(),out->pixels.begin(),
           [](auto pixel) { return freej_pixels::associate(pixel)|0xff000000u; });
     } else out->pixels.resize(std::size_t(layout_.width)*layout_.height,transparent_ ? 0u : 0xff000000u);
+    return out;
+  }
+  std::shared_ptr<freej_engine::Frame> picture(const freej_engine::CompositionRequest &r,const std::function<void()> &check,
+      std::stop_token stop,std::optional<std::vector<SequenceDraw>> known_draws={}) {
+    preview_stats_.cpu_paint_pixels+=std::uint64_t(layout_.width)*layout_.height;
+    auto out=canvas(r.begin);
     std::map<std::size_t,std::size_t> consumed,anchors;
     for(std::size_t i=0;i<p_.mixers.size();++i) if(p_.mixers[i].active_at(r.begin)) {
       for(auto input:p_.mixers[i].inputs) consumed.emplace(input,i);
       anchors.emplace(*std::max_element(p_.mixers[i].inputs.begin(),p_.mixers[i].inputs.end()),i);
     }
-    std::vector<SequenceDraw> draws;
-    for(std::size_t n=0;n<p_.clips.size();++n) {
+    std::vector<SequenceDraw> draws=known_draws ? std::move(*known_draws) : std::vector<SequenceDraw>{};
+    if(!known_draws)for(std::size_t n=0;n<p_.clips.size();++n) {
       const auto &c=p_.clips[n];
       const auto mixer=consumed.find(n);
       const bool handle=mixer!=consumed.end();
@@ -946,6 +1016,8 @@ private:
   }
   const Project &p_;
   const SequenceLayout &layout_;
+  std::unique_ptr<SequenceText> text_;
+  std::array<freej_engine::FrameLease,2> artwork_;
   SequencePreviewStats preview_stats_;
   const char *preview_reason_="none";
   std::vector<std::unique_ptr<freej_engine::FrameStore>> preview_stores_;
@@ -972,12 +1044,18 @@ Json SubtitleAttachment::source_json() const {
 }
 
 freej_engine::FrameLease materialize_sequence_preview(const SequencePreview &preview) {
+  if(preview.cpu_frame)return preview.cpu_frame;
   auto frame=std::make_shared<freej_engine::Frame>();
   frame->layout={preview.width,preview.height,std::size_t(preview.width)*4,freej_engine::FrameFormat::rgba32};
-  frame->pixels.resize(std::size_t(preview.width)*preview.height,preview.transparent?0u:0xff000000u);
+  if(preview.background)frame->pixels=preview.background->pixels;
+  else frame->pixels.resize(std::size_t(preview.width)*preview.height,preview.transparent?0u:0xff000000u);
   for(const auto &item:preview.draws) {
     if(!item.draw.alpha.num)continue;
     const auto source=freej_engine::FrameAccess::cpu(item.source);
+    if(item.straight_alpha) {
+      blend_frame(*frame,*source,item.draw.alpha);
+      continue;
+    }
     for(unsigned y=0;y<preview.height;++y) {
       check_preview_interrupt();
       for(unsigned x=0;x<preview.width;++x) {

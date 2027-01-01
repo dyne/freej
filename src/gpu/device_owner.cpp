@@ -104,6 +104,10 @@ ResourceStats DeviceOwner::resource_stats() const {
     if (!is_native_thread()) throw std::logic_error("GPU accounting requires native observation");
     return resource_stats_ ? *resource_stats_:ResourceStats{default_byte_limit_};
 }
+std::uint64_t DeviceOwner::editor_source_upload_bytes() const {
+    if (!is_native_thread()) throw std::logic_error("GPU accounting requires native observation");
+    return resources_ ? resources_->uploads().upload_bytes : 0;
+}
 std::uint64_t DeviceOwner::transition_pipeline_builds() const {
     if(!is_native_thread())throw std::logic_error("native transition accounting required");
     return transition_pipeline_builds_;

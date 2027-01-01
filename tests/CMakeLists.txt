@@ -976,7 +976,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             target_compile_definitions(gpu-review-transport-driver PRIVATE ${review_definitions} FREEJ_TEST_WRAP FREEJ_TEST_REVIEW_GPU)
             foreach(review_wrap IN ITEMS avformat_find_stream_info avcodec_receive_frame av_sha_update SDL_CreateWindow
                     SDL_InitSubSystem SDL_QuitSubSystem SDL_DestroyAudioStream SDL_OpenAudioDeviceStream SDL_UpdateTexture
-                    SDL_RenderPresent SDL_GetAudioStreamQueued SDL_SetWindowTitle SDL_ClaimWindowForGPUDevice
+                    SDL_RenderPresent SDL_GetAudioStreamQueued SDL_SetWindowTitle SDL_ClaimWindowForGPUDevice SDL_AcquireGPUCommandBuffer
                     SDL_AcquireGPUSwapchainTexture SDL_SubmitGPUCommandBufferAndAcquireFence SDL_QueryGPUFence SDL_WaitForGPUFences)
                 target_link_options(gpu-review-transport-driver PRIVATE "-Wl,--wrap=${review_wrap}")
             endforeach()

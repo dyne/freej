@@ -41,11 +41,13 @@ public:
     std::uint64_t peak_bytes, budget_bytes, peak_in_flight;
     std::uint64_t completion_stalls, admission_stalls;
     std::uint64_t readback_logical_bytes, readback_bytes, nv12_frames, copied_bytes;
+    std::uint64_t source_upload_bytes;
   };
   struct Picture {
     std::vector<unsigned char> bytes;
     // Zero for RGBA. For NV12 the same byte stride applies to both planes.
     unsigned nv12_stride=0;
+    freej_engine::FrameLease cpu_pixels;
   };
   virtual ~ExportGpu()=default;
   virtual bool can_submit() const=0;

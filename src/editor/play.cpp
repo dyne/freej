@@ -942,9 +942,8 @@ private:
   void display() {
     if(devices_.gpu && devices_.gpu_state==ReviewGpu::Present::failed) {
       devices_.use_cpu(devices_.gpu_failure_reason);gpu_frame_.reset();cpu_frame_.reset();
-      // The visible timestamp is independent of a newer rejected submission.
-      // A committed reload has its own revision and must keep that identity.
-      if(accepted_ && accepted_->request.revision==current_->request.revision && accepted_->request.epoch==current_->request.epoch)current_=accepted_;
+      // Resolve the same evaluated tick on CPU before accepting its timestamp.
+      // The previously visible lease remains accepted until presentation.
     }
     if(devices_.gpu && current_->prepared_views.empty()) {
       const auto *reason=sequence_preview_reason(*p_,p_->layouts[layout_]);
