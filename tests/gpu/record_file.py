@@ -37,10 +37,10 @@ for encoder in ('ffv1','libvpx-vp9'):
                 for plane,w,offset in [(0,16,0),(1,8,256),(2,8,320)]:
                     x=(quadrant%2)*(w//2)+w//4;row=(quadrant//2)*(w//2)+w//4
                     if abs(data[n*384+offset+row*w+x]-expected[plane])>1.1:raise RuntimeError(('BT709 matrix/range',plane,quadrant))
-for fault in ('preflight','open','write','receive','trailer','close','fsync','rename','cancel','empty','missing-audio','collapsed','late-cancel','budget','audio-budget'):
+for fault in ('preflight','open','write','send','receive','trailer','close','fsync','rename','cancel','empty','missing-audio','collapsed','late-cancel','budget','audio-budget'):
     output=root/(fault+'.mkv');output.write_bytes(b'preserved-destination')
     result=run(fault,[driver,'ffv1',fault,output],False)
-    expected={'cancel':'recording interrupted','empty':'no completed video/audio intervals',
+    expected={'cancel':'recording interrupted','empty':'no completed video/audio intervals','send':'send recording frame:',
               'missing-audio':'audio span does not match','collapsed':'muxer clock collapses',
               'late-cancel':'late cancellation rejected publication','budget':'rational audio minimum exceeds staging budget',
               'audio-budget':'rational audio minimum exceeds staging budget'}.get(fault,'injected recording '+fault)
@@ -58,4 +58,4 @@ for kind in ('protected','symlink','directory','extension','unavailable'):
     run(kind,[driver,encoder,'none',output,*extra],False)
     if kind in ('protected','unavailable') and output.read_bytes()!=b'preserved-destination':raise RuntimeError('unsafe output replaced')
     if list(root.glob('.*.freej-*')):raise RuntimeError('preflight leaked output')
-print('recording: two real encoders,12 frames each,19220 exact PCM samples,20 rollback/negative cases PASS',root)
+print('recording: two real encoders,12 frames each,19220 exact PCM samples,21 rollback/negative cases PASS',root)

@@ -147,6 +147,10 @@ void cancelled_edit(const std::filesystem::path &path, const std::filesystem::pa
 }
 
 int main(int argc, char **argv) try {
+  if (argc == 3 && std::string_view(argv[1]) == "--vaapi") {
+    write_show(argv[2], true, true);
+    return 0;
+  }
   if (argc == 3) {
     cancelled_edit(argv[1],argv[2]);
     return 0;

@@ -1,4 +1,5 @@
 #include "record_file.h"
+#include "media/vaapi.h"
 #include <condition_variable>
 #include <csignal>
 #include <cstring>
@@ -13,7 +14,6 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/error.h>
-#include <libavutil/hwcontext.h>
 #include <libavutil/opt.h>
 #include <libswscale/swscale.h>
 }
@@ -34,8 +34,7 @@ struct RecordingFile::State {
   AVFormatContext *mux=nullptr;
   AVCodecContext *video=nullptr,*audio=nullptr;
   AVStream *vs=nullptr,*as=nullptr;
-  AVBufferRef *device=nullptr,*pool=nullptr;
-  AVFrame *yuv=nullptr,*hw=nullptr,*pcm=nullptr;
+  AVFrame *yuv=nullptr,*pcm=nullptr;
   AVPacket *packet=nullptr;
   SwsContext *scaler=nullptr;
   std::filesystem::path final,temp;
@@ -82,8 +81,8 @@ struct RecordingFile::State {
   void release() noexcept {
     if(mux) {if(mux->pb)avio_closep(&mux->pb);avformat_free_context(mux);mux=nullptr;}
     avcodec_free_context(&video);avcodec_free_context(&audio);
-    av_frame_free(&yuv);av_frame_free(&hw);av_frame_free(&pcm);av_packet_free(&packet);
-    av_buffer_unref(&pool);av_buffer_unref(&device);sws_freeContext(scaler);scaler=nullptr;
+    av_frame_free(&yuv);av_frame_free(&pcm);av_packet_free(&packet);
+    sws_freeContext(scaler);scaler=nullptr;
   }
   bool prepare(const RecordingConfig &c) {
     if(prepared || mux || opened)throw std::runtime_error("recording preflight is single use");
@@ -114,21 +113,13 @@ struct RecordingFile::State {
     video=avcodec_alloc_context3(codec);if(!video)throw std::bad_alloc();
     video->width=c.width;video->height=c.height;video->time_base={int(c.time_base_num),int(c.time_base_den)};
     video->framerate={0,1};video->thread_count=1;video->bit_rate=8000000;video->gop_size=50;
-    video->pix_fmt=software?AV_PIX_FMT_YUV420P:AV_PIX_FMT_VAAPI;
+    video->pix_fmt=AV_PIX_FMT_YUV420P;
     video->color_range=AVCOL_RANGE_MPEG;video->colorspace=AVCOL_SPC_BT709;
     video->color_primaries=AVCOL_PRI_BT709;video->color_trc=AVCOL_TRC_BT709;
     video->sample_aspect_ratio={1,1};
     if(mux->oformat->flags&AVFMT_GLOBALHEADER)video->flags|=AV_CODEC_FLAG_GLOBAL_HEADER;
     if(!software) {
-      checked(av_hwdevice_ctx_create(&device,AV_HWDEVICE_TYPE_VAAPI,options.device.empty()?nullptr:options.device.c_str(),nullptr,0),"VA-API recording device");
-      pool=av_hwframe_ctx_alloc(device);if(!pool)throw std::bad_alloc();
-      auto *frames=reinterpret_cast<AVHWFramesContext*>(pool->data);
-      frames->format=AV_PIX_FMT_VAAPI;frames->sw_format=AV_PIX_FMT_NV12;
-      frames->width=c.width;frames->height=c.height;frames->initial_pool_size=6;
-      checked(av_hwframe_ctx_init(pool),"VA-API recording frame pool");
-      video->hw_frames_ctx=av_buffer_ref(pool);if(!video->hw_frames_ctx)throw std::bad_alloc();
-      checked(av_opt_set_int(video->priv_data,"async_depth",2,0),"bound VA-API queue");
-      video->max_b_frames=0;
+      freej_media::configure_vaapi_frames(*video,options.device.empty()?nullptr:options.device.c_str());
     } else {
 #ifdef FREEJ_GPU_TESTING
       if(options.test_encoder=="libvpx-vp9") {
@@ -155,8 +146,8 @@ struct RecordingFile::State {
         SWS_BILINEAR|SWS_ACCURATE_RND|SWS_BITEXACT,nullptr,nullptr,nullptr);
     if(!scaler)throw std::runtime_error("recording RGB conversion unavailable");
     checked(sws_setColorspaceDetails(scaler,sws_getCoefficients(SWS_CS_ITU709),1,sws_getCoefficients(SWS_CS_ITU709),0,0,1<<16,1<<16),"recording limited BT.709 matrix");
-    yuv=av_frame_alloc();hw=av_frame_alloc();pcm=av_frame_alloc();packet=av_packet_alloc();
-    if(!yuv || !hw || !pcm || !packet)throw std::bad_alloc();
+    yuv=av_frame_alloc();pcm=av_frame_alloc();packet=av_packet_alloc();
+    if(!yuv || !pcm || !packet)throw std::bad_alloc();
     yuv->format=software?AV_PIX_FMT_YUV420P:AV_PIX_FMT_NV12;yuv->width=c.width;yuv->height=c.height;
     checked(av_frame_get_buffer(yuv,32),"recording staging frame");
     fault("preflight");prepared=true;return true;
@@ -180,7 +171,11 @@ struct RecordingFile::State {
     return status;
   }
   void send(AVCodecContext *codec,AVStream *stream,AVFrame *frame,bool picture) {
+#ifdef FREEJ_GPU_TESTING
+    auto status=options.test_fault=="send" ? AVERROR(EIO) : avcodec_send_frame(codec,frame);
+#else
     auto status=avcodec_send_frame(codec,frame);
+#endif
     if(status==AVERROR(EAGAIN)) {receive(codec,stream,picture);status=avcodec_send_frame(codec,frame);}
     checked(status,"send recording frame");
     auto ended=receive(codec,stream,picture);
@@ -206,16 +201,21 @@ struct RecordingFile::State {
     const auto *pixels=reinterpret_cast<const unsigned char*>(frame.image->pixels.data());
     const unsigned char *source[4]={pixels,nullptr,nullptr,nullptr};int stride[4]={int(config.width)*4,0,0,0};
     if(sws_scale(scaler,source,stride,0,config.height,yuv->data,yuv->linesize)!=int(config.height))throw std::runtime_error("incomplete recording conversion");
-    auto conversion=elapsed(start);AVFrame *coded=yuv;
-    std::uint64_t upload=0;
+    const auto conversion=elapsed(start);
+    yuv->pts=frame.stamp.pts;yuv->duration=frame.stamp.duration;
+    yuv->color_range=AVCOL_RANGE_MPEG;yuv->colorspace=AVCOL_SPC_BT709;
+    yuv->color_primaries=AVCOL_PRI_BT709;yuv->color_trc=AVCOL_TRC_BT709;
+    AVFrame *coded=yuv;
+    freej_media::VaapiUpload upload;
     if(!software) {
-      av_frame_unref(hw);checked(av_hwframe_get_buffer(pool,hw,0),"allocate bounded recording surface");
-      auto before=std::chrono::steady_clock::now();checked(av_hwframe_transfer_data(hw,yuv,0),"upload recording NV12");upload=elapsed(before);coded=hw;
+      upload=freej_media::upload_vaapi_frame(*video,*yuv);
+      coded=upload.frame.get();
+      std::lock_guard lock(mutex);
+      observations.upload_bytes+=upload.bytes;
+      observations.upload_ns+=upload.nanoseconds;
     }
-    coded->pts=frame.stamp.pts;coded->duration=frame.stamp.duration;
-    coded->color_range=AVCOL_RANGE_MPEG;coded->colorspace=AVCOL_SPC_BT709;
-    coded->color_primaries=AVCOL_PRI_BT709;coded->color_trc=AVCOL_TRC_BT709;
     durations.emplace(coded->pts,coded->duration);send(video,vs,coded,true);
+    upload.frame.reset();
     if(audio) {
       if(frame.stamp.first_sample!=audio_end)throw std::runtime_error("recording discontinuous audio sample span");
       auto count=frame.stamp.end_sample-frame.stamp.first_sample;
@@ -231,8 +231,7 @@ struct RecordingFile::State {
     }
     std::lock_guard lock(mutex);++observations.frames;observations.audio_samples+=frame.stamp.end_sample-frame.stamp.first_sample;
     observations.staged_bytes+=std::uint64_t(config.width)*config.height*4;
-    observations.upload_bytes+=software?0:std::uint64_t(config.width)*config.height*3/2;
-    observations.conversion_ns+=conversion;observations.upload_ns+=upload;
+    observations.conversion_ns+=conversion;
   }
   void run() noexcept {
     try {
