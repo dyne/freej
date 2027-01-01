@@ -334,7 +334,7 @@ file(WRITE "${{CMAKE_BINARY_DIR}}/names.txt" "${{names}}")
             root = ET.Element('testsuite')
             cases = [ET.SubElement(root, 'testcase', name=name) for name in sorted(producer.EXPECTED_TESTS)]
             ET.ElementTree(root).write(path)
-            self.assertEqual(producer.verify_suite(path)['passed'], 49)
+            self.assertEqual(producer.verify_suite(path)['passed'], len(producer.EXPECTED_TESTS))
             for result in ('skipped', 'failure', 'error'):
                 child = ET.SubElement(cases[0], result)
                 ET.ElementTree(root).write(path)
