@@ -166,9 +166,24 @@ add_test(NAME gpu-edit-offscreen COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURREN
     "${FREEJ_FREI0R_BUNDLE}/modules" ${editor_gpu_args})
 set_tests_properties(gpu-edit-offscreen PROPERTIES TIMEOUT 240)
 if(FREEJ_GPU_VULKAN_RESOLVED AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(gpu-editor-export-ring-driver gpu/editor_export_ring.cpp "${PROJECT_SOURCE_DIR}/src/gpu/editor_export.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/editor_preview.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
+    target_compile_definitions(gpu-editor-export-ring-driver PRIVATE FREEJ_GPU_TESTING)
+    target_include_directories(gpu-editor-export-ring-driver PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/include")
+    target_link_libraries(gpu-editor-export-ring-driver PRIVATE libfreej freej_gpu)
+    if(FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)
+        target_link_libraries(gpu-editor-export-ring-driver PRIVATE "-Wl,--push-state,--no-as-needed"
+            "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+    endif()
+    add_test(NAME gpu-editor-export-ring COMMAND gpu-editor-export-ring-driver)
+    set_tests_properties(gpu-editor-export-ring PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77 ENVIRONMENT "SDL_VIDEODRIVER=offscreen")
+    add_library(gpu-editor-export-fault MODULE gpu/editor_export_fault.c)
+    target_link_libraries(gpu-editor-export-fault PRIVATE freej_movie_dependencies ${CMAKE_DL_LIBS})
     add_test(NAME gpu-editor-export COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/gpu/editor_export.py"
         "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-editor-export"
-        "${FFMPEG_libavcodec_VERSION}")
+        "${FFMPEG_libavcodec_VERSION}" "$<TARGET_FILE:gpu-editor-export-fault>")
     set_tests_properties(gpu-editor-export PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
     add_test(NAME gpu-editor-budget COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/gpu/editor_budget.py"
         "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-editor-budget")

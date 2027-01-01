@@ -19,6 +19,7 @@ from test_show_ticks import fixture, interrupt_cli, project as script_project
 
 cli, parent = map(lambda value: Path(value).resolve(), sys.argv[1:3])
 avcodec_major = int(sys.argv[3].split(".")[0])
+fault_hook = Path(sys.argv[4]).resolve() if len(sys.argv) > 4 else None
 repo = Path(__file__).resolve().parents[2]
 parent.mkdir(parents=True, exist_ok=True)
 root = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
@@ -138,6 +139,7 @@ def compare(name, project, width, height, expected_draws, samples=0, allow=False
         assert (report["composition"], report["composition_gpu_frames"], report["composition_gpu_draws"],
                 report["video_encoder"]) == (backend, gpu_count, draw_count, "ffv1"), report
     assert reference["composition_reason"] == "off" and "composition_reason" not in result
+    assert result["composition_gpu_peak_in_flight"] == min(frames, 3), result
     for label, draws in ((cpu_name, []), (gpu_name, list(enumerate(expected_draws)))):
         rows = [json.loads(line) for line in (root / (label + ".jsonl")).read_text().splitlines()]
         submitted = [(row["source_frame"], row["counts"]["calls"]) for row in rows
@@ -274,3 +276,24 @@ spans = [json.loads(line) for line in stats.read_text().splitlines()]
 assert [(span["source_frame"], span["counts"]["calls"]) for span in spans
         if span["type"] == "span" and span["stage"] == "cpu_submit"] == [(0, 1)]
 print("PASS interruption after a submitted Vulkan frame settled and preserved the previous delivery")
+
+if fault_hook is not None:
+    destination = root / "failed-export.mkv"
+    destination.write_bytes(previous)
+    for mode, marker, error in (
+            ("fail-write", "at picture 1", "output_error"),
+            ("cancel-write", "at picture 1", "interrupted"),
+            ("fail-final-picture", "at picture 9", "output_error"),
+            ("fail-trailer", "at mux drain", "output_error"),
+            ("cancel-trailer", "at mux drain", "interrupted")):
+        failure_env = dict(env, LD_PRELOAD=str(fault_hook), FREEJ_TEST_EXPORT_FAULT=mode)
+        result = run(mode, [cli, "--gpu=vulkan", "edit", "render", cut,
+                            "-o", destination, "--json"], status=2, environment=failure_env)
+        assert f"export fault {mode} {marker}".encode() in result.stderr, result.stderr[-800:]
+        assert json.loads(result.stdout)["error"]["code"] == error, result.stdout
+        assert destination.read_bytes() == previous and not list(root.glob(".failed-export.mkv.freej-*")), mode
+    recovered, report, _ = export("after-failures", cut, "vulkan")
+    assert report["composition"] == "vulkan" and report["frames"] == 9
+    assert capture("after-failures", recovered, 20 * 18 * 4 * 9, 9 * rate // 25) == \
+        capture("before-failures", root / "overlap-gpu.mkv", 20 * 18 * 4 * 9, 9 * rate // 25)
+    print("PASS write, final-picture and mux drain failures preserved the destination and a repeat matched exactly")

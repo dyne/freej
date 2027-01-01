@@ -99,6 +99,7 @@ gpu = cases["vulkan"]["report"]
 assert (gpu["composition"], gpu["composition_gpu_frames"], gpu["composition_gpu_draws"]) == ("vulkan", 2*loops, 2*loops)
 assert gpu["composition_gpu_peak_bytes"] == 165949440
 assert gpu["composition_gpu_budget_bytes"] == 192 * 1024 * 1024
+assert gpu["composition_gpu_peak_in_flight"] == 1
 low = cases["low"]["report"]
 assert (low["composition"], low["composition_reason"], low["composition_gpu_draws"]) == ("cpu", "editor-byte-budget", 0)
 assert "composition_gpu_peak_bytes" not in low

@@ -25,6 +25,9 @@ struct ResourcePool::Slot {
   std::vector<FrameToken> parents;
   std::vector<UploadResult> sources;
   std::shared_ptr<const void> admission;
+#ifdef FREEJ_GPU_TESTING
+  bool held=false;
+#endif
 };
 struct ResourcePool::Output {
   std::vector<Slot> slots;
@@ -141,7 +144,7 @@ void ResourcePool::poll() {
     if(slot.fence && !slot.completed) {
       const bool signalled=SDL_QueryGPUFence(device_,slot.fence);++stats_.completion_queries;
 #ifdef FREEJ_GPU_TESTING
-      const bool held=hold_ || held_outputs_.contains(id);
+      const bool held=hold_ || slot.held || held_outputs_.contains(id);
       if(signalled && held)++stats_.held_signals;
       if(signalled && !held)slot.completed=true;
 #else
@@ -197,7 +200,7 @@ std::uint64_t ResourcePool::history_reserve(std::uint64_t output,std::uint64_t p
 FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned height,bool download,const std::vector<FrozenDraw> &sources,bool scratch,unsigned slots,Target kind) {
   if (!DeviceOwner::is_native_thread() || lost_ || !alive_()) return {{},"owner-unavailable"};
   if (encoding_) return {{},"encode-reentry"};
-  if(slots<2 || slots>512)return {{},"slot-limit"};
+  if(slots<(kind==Target::editor ? 1u : 2u) || slots>512)return {{},"slot-limit"};
 #ifdef FREEJ_GPU_TESTING
   if(pressure_){--pressure_;return {{},pressure_budget_?"byte-budget":"queue-full"};}
 #endif
@@ -308,6 +311,9 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
   slot->sources=std::move(images);slot->state=Slot::recording;
   slot->released=slot->completed=slot->cancel_requested=false;slot->serial=++serial_;
   slot->download_queued=false;slot->history=history;
+#ifdef FREEJ_GPU_TESTING
+  slot->held=false;
+#endif
   ++stats_.inflight;if (stats_.inflight>stats_.peak_inflight) stats_.peak_inflight=stats_.inflight;
   rollback.active=false;return {{epoch_,output,slot->serial},"none"};
 }
@@ -592,10 +598,46 @@ ResourcePool::Present ResourcePool::present(FrameToken token,SDL_Window *window,
   slot->fence=fence;slot->completed=false;++stats_.fences;
   return Present::submitted;
 }
+ResourcePool::Completion ResourcePool::completion(FrameToken token) {
+  if (!DeviceOwner::is_native_thread() || encoding_) return Completion::failed;
+  auto *slot=find(token);
+  if (!slot || slot->state!=Slot::submitted || slot->released) return Completion::failed;
+  if (slot->completed) return Completion::ready;
+  SDL_ClearError();
+  const bool signalled=SDL_QueryGPUFence(device_,slot->fence);
+  ++stats_.completion_queries;
+#ifdef FREEJ_GPU_TESTING
+  const bool failed=fail_wait_ || (!signalled && *SDL_GetError());
+#else
+  const bool failed=!signalled && *SDL_GetError();
+#endif
+  if (failed) {
+    abandon();lost_callback_();return Completion::failed;
+  }
+#ifdef FREEJ_GPU_TESTING
+  if (signalled && (hold_ || slot->held || held_outputs_.contains(token.output))) {
+    ++stats_.held_signals;
+    return Completion::pending;
+  }
+#endif
+  slot->completed=signalled;
+  return signalled ? Completion::ready : Completion::pending;
+}
+#ifdef FREEJ_GPU_TESTING
+bool ResourcePool::hold_frame_for_test(FrameToken token,bool hold) {
+  auto *slot=find(token);
+  if (!slot || slot->state!=Slot::submitted || slot->completed || slot->released) return false;
+  slot->held=hold;
+  return true;
+}
+#endif
 bool ResourcePool::read(FrameToken token,std::vector<unsigned char> &bytes) {
   if (!DeviceOwner::is_native_thread() || encoding_) return false;
   poll();auto *slot=find(token);
   if (!slot || !slot->completed || slot->released || !slot->download || !slot->download_queued) return false;
+#ifdef FREEJ_GPU_TESTING
+  if (throw_read_) throw std::runtime_error("injected GPU readback exception");
+#endif
   const auto count=std::size_t(slot->width)*slot->height*4;
   bytes.resize(count);
   const auto *mapped=SDL_MapGPUTransferBuffer(device_,slot->download,false);
@@ -683,6 +725,9 @@ void ResourcePool::detach(std::uint64_t output) {
   auto it=outputs_.find(output);if (it==outputs_.end()) return;
   it->second->detached=true;
   for (auto &slot:it->second->slots) {
+#ifdef FREEJ_GPU_TESTING
+    slot.held=false;
+#endif
     if (slot.state==Slot::recording) cancel({epoch_,output,slot.serial});
     if (slot.state==Slot::submitted) slot.released=true;
   }
@@ -690,6 +735,7 @@ void ResourcePool::detach(std::uint64_t output) {
 }
 bool ResourcePool::drain() {
   if (!DeviceOwner::is_native_thread() || lost_ || encoding_ || (!destroying_ && !alive_())) return false;
+  ++stats_.drains;
   for (auto &[id,output]:outputs_) for (auto &slot:output->slots) {
 #ifdef FREEJ_GPU_TESTING
     if (slot.fence && fail_wait_) { abandon();if(!destroying_)lost_callback_();return false; }

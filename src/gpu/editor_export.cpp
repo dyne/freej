@@ -1,55 +1,117 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "editor_export.h"
-#include "editor_preview.h"
 #include "../engine/frame_diagnostics.h"
 
 namespace freej_gpu {
-namespace {
-// File delivery needs a completed picture in system memory for FFmpeg.
-// Reuse the review shader and the exact same resolved source snapshots.
-class EditorExport final : public freej_edit::ExportGpu {
-  DeviceOwner owner_{configured_editor_budget()};
-  std::unique_ptr<EditorPreviewSession> session_;
-  std::vector<unsigned char> rgba_;
-public:
-  EditorExport() {
-    const auto probe = owner_.start(Mode::vulkan);
-    if (owner_.state() != DeviceState::ready)
-      throw freej_edit::Error("unavailable_capability", "/gpu",
-                            "Vulkan composition unavailable: " + probe.stage + " " + probe.error);
-    session_ = std::make_unique<EditorPreviewSession>(owner_, 1);
-  }
-
-  std::uint64_t submitted_draws() const override { return owner_.editor_draws(); }
-  std::optional<Memory> memory() const override {
-    const auto stats=owner_.resource_stats();
-    return Memory{stats.peak_bytes,stats.limit};
-  }
-
-  const unsigned char *compose(const freej_engine::CompositionLease &tick,std::size_t bytes) override {
-    session_->expect(tick->request);
-    EditorPreviewOutput output;
-    {
-      namespace observation=freej_engine::observation;
-      observation::Phase submit(observation::Stage::cpu_submit,{std::uint64_t(tick->request.frame),{}});
-      const auto before=submitted_draws();
-      output=session_->submit(tick,true);
-      if (output.token) submit.count(observation::Counter::calls,submitted_draws()-before);
-    }
-    if (!output.token) throw freej_edit::Error("output_error", "/gpu", session_->reason());
-    bool complete = false;
-    owner_.operate(owner_.generation(), [&](auto *) {
-      complete = owner_.resources(owner_.generation()).drain();
-    });
-    const bool read = complete && session_->observe(output, rgba_);
-    session_->release(output);
-    session_->poll();
-    if (!read || rgba_.size() != bytes)
-      throw freej_edit::Error("output_error", "/gpu", "incomplete Vulkan picture");
-    return rgba_.data();
-  }
-};
+EditorExport::EditorExport(std::uint64_t budget,unsigned depth)
+    :owner_(budget),slots_count_(depth),depth_(depth) {
+  if (!depth || depth>max_in_flight) throw std::invalid_argument("invalid Vulkan export depth");
+  const auto probe=owner_.start(Mode::vulkan);
+  if (owner_.state()!=DeviceState::ready)
+    throw freej_edit::Error("unavailable_capability","/gpu",
+                           "Vulkan composition unavailable: "+probe.stage+" "+probe.error);
+  epoch_=owner_.generation();
 }
+
+EditorExport::~EditorExport() {
+  close();
+}
+
+void EditorExport::close() noexcept {
+  stopped_=true;
+  if (owner_.generation()==epoch_) {
+    if (size_) owner_.operate(epoch_,[&](auto *) { owner_.resources(epoch_).detach(output); });
+    owner_.retire();
+  }
+  slots_={};
+  size_=0;
+}
+
+std::optional<EditorExport::Stats> EditorExport::stats() const {
+  const auto resources=owner_.resource_stats();
+  return Stats{resources.peak_bytes,resources.limit,resources.peak_inflight,completion_stalls_,admission_stalls_};
+}
+
+bool EditorExport::submit(const freej_engine::CompositionLease &tick) try {
+  if (stopped_ || !tick || owner_.generation()!=epoch_ || owner_.state()!=DeviceState::ready)
+    throw freej_edit::Error("output_error","/gpu","Vulkan export owner unavailable");
+  if (!can_submit()) return false;
+  const auto &request=tick->request;
+  if (last_submitted_) {
+    const auto &last=*last_submitted_;
+    if (request.epoch!=last.epoch || request.revision!=last.revision ||
+        request.frame<=0 || request.frame-1!=last.frame ||
+        request.begin!=last.end || request.first_sample!=last.end_sample)
+      throw freej_edit::Error("output_error","/gpu","stale or discontinuous Vulkan export request");
+  }
+
+  namespace observation=freej_engine::observation;
+  observation::Phase phase(observation::Stage::cpu_submit,{std::uint64_t(tick->request.frame),{}});
+  const auto before=submitted_draws();
+  const auto admitted=submit_editor_picture(owner_,output,tick,true,slots_count_);
+  if (!admitted.token) {
+    const std::string_view reason=admitted.reason;
+    if (size_ && (reason=="byte-budget" || reason=="byte-budget-pending" || reason=="source-limit")) {
+      depth_=size_;
+      ++admission_stalls_;
+      return false;
+    }
+    throw freej_edit::Error("output_error","/gpu",admitted.reason);
+  }
+  slots_[(head_+size_)%slots_.size()]={tick,admitted.token};
+  ++size_;
+  last_submitted_=request;
+  phase.count(observation::Counter::calls,submitted_draws()-before);
+  return true;
+} catch (...) {
+  stopped_=true;
+  throw;
+}
+
+freej_engine::CompositionLease EditorExport::receive(std::vector<unsigned char> &bytes,bool wait,
+                                                     const std::function<bool()> &cancelled) try {
+  if (!size_) return {};
+  if (stopped_) throw freej_edit::Error("output_error","/gpu","Vulkan export already stopped");
+  auto &slot=slots_[head_];
+  namespace observation=freej_engine::observation;
+  const observation::FrameWork work{std::uint64_t(slot.tick->request.frame),{}};
+  std::optional<observation::Phase> stall;
+  for (;;) {
+    if (cancelled && cancelled())
+      throw freej_edit::Error("interrupted","/output","render interrupted; previous destination preserved");
+    auto status=ResourcePool::Completion::failed;
+    owner_.operate(epoch_,[&](auto *) { status=owner_.resources(epoch_).completion(slot.token); });
+    if (status==ResourcePool::Completion::failed)
+      throw freej_edit::Error("output_error","/gpu","Vulkan picture completion failed");
+    if (status==ResourcePool::Completion::ready) break;
+    if (!wait) return {};
+    if (!stall) {
+      ++completion_stalls_;
+      stall.emplace(observation::Stage::queue_wait,work);
+    }
+    // SDL's blocking fence wait has no timeout. Poll the head on the native
+    // owner so a stop request can still end consumption between checks.
+    SDL_Delay(1);
+  }
+  stall.reset();
+  if (cancelled && cancelled())
+    throw freej_edit::Error("interrupted","/output","render interrupted; previous destination preserved");
+  bool read=false;
+  owner_.operate(epoch_,[&](auto *) {
+    auto &pool=owner_.resources(epoch_);
+    read=pool.read(slot.token,bytes) && pool.release(slot.token);
+  });
+  if (!read) throw freej_edit::Error("output_error","/gpu","incomplete Vulkan picture");
+  auto tick=std::move(slot.tick);
+  slot.token={};
+  head_=(head_+1)%slots_.size();
+  --size_;
+  return tick;
+} catch (...) {
+  stopped_=true;
+  throw;
+}
+
 std::unique_ptr<freej_edit::ExportGpu> create_editor_export() {
   return std::make_unique<EditorExport>();
 }

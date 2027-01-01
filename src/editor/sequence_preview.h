@@ -98,12 +98,13 @@ inline std::shared_ptr<freej_engine::PreparedPicture> prepare_sequence_picture(S
   return result;
 }
 inline std::unique_ptr<freej_engine::CompositionClock> sequence_preview_clock(const Project &project,const SequenceLayout &layout,
-    freej_engine::CompositionOptions options={},bool transparent=false,bool include_audio=false,bool defer=true) {
+    freej_engine::CompositionOptions options={},bool transparent=false,bool include_audio=false,bool defer=true,
+    unsigned retained_gpu_ticks=2) {
   auto source=sequence_source(project,layout,false,include_audio,transparent);
   auto sequence=std::dynamic_pointer_cast<SequencePreviewSource>(source);
   options.prepare_picture={};
   if(defer && sequence && std::strcmp(sequence->preview_reason(),"none")==0) {
-    options.retained_ticks=std::min<std::size_t>(options.retained_ticks,2);
+    options.retained_ticks=std::min<std::size_t>(options.retained_ticks,retained_gpu_ticks);
     options.prepare_picture=[sequence](std::size_t,const auto &r,const auto &,const auto &control) {
       return prepare_sequence_picture(*sequence,r,control);
     };
