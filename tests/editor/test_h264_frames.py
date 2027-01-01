@@ -26,6 +26,7 @@ colors = [(255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 255, 0),
 decoded_tolerance = 12
 env = {**os.environ, "FREEJ_H264_ENCODER": "libx264",
        "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}
+requested_device = env.get("FREEJ_TEST_VAAPI_DEVICE")
 media_env = {key: value for key, value in env.items() if key != "LD_LIBRARY_PATH"}
 
 
@@ -99,6 +100,9 @@ with tempfile.TemporaryDirectory(prefix="freej-h264-frames-", dir=Path.cwd()) as
     print(json.dumps({"preencode": "exact BT.709 limited-range NV12", "samples": first_frame_size,
                       "direct_ffv1_rgba": "exact", "software_encoder_registered": software}))
     if not software:
+        print(json.dumps({"vaapi_hardware": "unverified", "reason": "libx264 comparison encoder unavailable"}))
+        if requested_device:
+            raise RuntimeError("requested VA-API test requires libx264 for comparison")
         sys.exit(0)
 
     direct = encode_report("direct.mkv", "h264", [])
@@ -129,6 +133,8 @@ with tempfile.TemporaryDirectory(prefix="freej-h264-frames-", dir=Path.cwd()) as
         assert report["frames"] == count and report["audio_codec"] == "pcm_f32le", report
         if preset == "h264":
             assert report["video_encoder"] == "libx264", report
+            assert report["video_encoder_submitted_frames"] == count, report
+            assert report["video_encoder_vaapi_uploads"] == report["video_encoder_vaapi_upload_bytes"] == 0, report
             expected_samples = report["samples"]
     assert decode_video(reference, "rgb24") == rgb
     edit = encode_report(target, "h264", ["pcm_f32le"])
@@ -144,3 +150,48 @@ with tempfile.TemporaryDirectory(prefix="freej-h264-frames-", dir=Path.cwd()) as
     run(driver, project, destination)
     assert destination.read_bytes() == b"previous output" and not list(root.glob(".cancelled.mkv.freej-*"))
     print("Interrupted staged edit and abandoned direct show both cleaned up")
+
+    capabilities = json.loads(run(freej, "edit", "render", "--preset", "list", "--json"))
+    registered = capabilities["presets"]["h264"]["registered_encoders"]
+    devices = [Path(requested_device)] if requested_device else [
+        path for path in sorted(Path("/dev/dri").glob("renderD*")) if os.access(path, os.R_OK | os.W_OK)]
+    if "h264_vaapi" not in registered:
+        if requested_device:
+            raise RuntimeError("requested VA-API test but h264_vaapi is unavailable")
+        devices = []
+    real_hardware = False
+    for device in devices:
+        device_env = {**env, "FREEJ_H264_ENCODER": "h264_vaapi", "FREEJ_H264_VAAPI_DEVICE": str(device)}
+        show_output = root / "vaapi-show.mkv"
+        show = subprocess.run([driver, "--vaapi", show_output], cwd=root, env=device_env,
+                              capture_output=True, timeout=30)
+        if show.returncode and not requested_device and b"cannot open H.264 encoder (h264_vaapi)" in show.stderr:
+            assert not show_output.exists() and not (root / "vaapi-show.mkv.freej-part").exists()
+            print(json.dumps({"vaapi_device": str(device), "opened": False}))
+            continue
+        assert show.returncode == 0, show.stderr
+        assert (f"encoder=h264_vaapi frames={count} vaapi_uploads={count} "
+                f"vaapi_upload_bytes={len(nv12)}").encode() in show.stderr, show.stderr
+        assert encode_report(show_output, "h264", []) == {
+            key: value for key, value in direct.items() if key != "max_nv12_error"}
+        show_error = compare_decoded(show_output, nv12)
+
+        edit_output = root / "vaapi-edit.mkv"
+        rendered = subprocess.run([freej, "edit", "render", project, "--preset", "h264", "--json", "-o", edit_output],
+                                  cwd=root, env=device_env, capture_output=True, timeout=30)
+        assert rendered.returncode == 0, (rendered.stdout, rendered.stderr)
+        report = json.loads(rendered.stdout)
+        assert report["video_encoder"] == "h264_vaapi", report
+        assert report["video_encoder_submitted_frames"] == report["video_encoder_vaapi_uploads"] == count, report
+        assert report["video_encoder_vaapi_upload_bytes"] == len(nv12), report
+        assert encode_report(edit_output, "h264", ["pcm_f32le"]) == {
+            key: value for key, value in edit.items() if key not in ("max_nv12_error", "pcm_samples_per_channel")}
+        edit_error = compare_decoded(edit_output, nv12)
+        assert run(ffmpeg, "-v", "error", "-i", edit_output, "-map", "0:a:0", "-f", "f32le", "-") == actual_pcm
+        print(json.dumps({"vaapi_device": str(device), "decoded": True, "show_max_nv12_error": show_error,
+                          "edit_max_nv12_error": edit_error, "reference_pcm": "exact"}))
+        real_hardware = True
+        break
+    if not real_hardware:
+        print(json.dumps({"vaapi_hardware": "unverified", "registered": "h264_vaapi" in registered,
+                          "candidate_nodes": [str(path) for path in devices]}))

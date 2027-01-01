@@ -50,7 +50,7 @@ public:
     if (!frame_) throw std::bad_alloc();
     frame_->width = codec.width;
     frame_->height = codec.height;
-    frame_->format = codec.pix_fmt;
+    frame_->format = AV_PIX_FMT_NV12;
     frame_->color_range = codec.color_range;
     frame_->colorspace = codec.colorspace;
     frame_->color_primaries = codec.color_primaries;
@@ -130,6 +130,13 @@ private:
 
 class H264Writer {
 public:
+  struct Stats {
+    std::int64_t submitted = 0;
+    std::int64_t vaapi_uploads = 0;
+    std::int64_t vaapi_upload_bytes = 0;
+    std::int64_t vaapi_upload_ns = 0;
+  };
+
   explicit H264Writer(const H264Settings &settings)
       : codec_(open_h264(settings)), converter_(*codec_) {
     if (!packet_) throw std::bad_alloc();
@@ -147,6 +154,7 @@ public:
   }
 
   const char *name() const { return codec_->codec->name; }
+  const Stats &stats() const { return stats_; }
   std::int64_t nominal_duration() const {
     return av_rescale_q(1, av_inv_q(codec_->framerate), codec_->time_base);
   }
@@ -163,7 +171,18 @@ public:
     durations_.emplace(pts, duration);
     prepared_->pts = pts;
     prepared_->duration = duration;
-    if (send(prepared_) != AVERROR(EAGAIN))
+    AVFrame *input = prepared_;
+#ifdef FREEJ_H264_VAAPI
+    VaapiUpload upload;
+    if (codec_->pix_fmt == AV_PIX_FMT_VAAPI) {
+      upload = upload_vaapi_frame(*codec_, *prepared_);
+      input = upload.frame.get();
+      ++stats_.vaapi_uploads;
+      stats_.vaapi_upload_bytes += upload.bytes;
+      stats_.vaapi_upload_ns += upload.nanoseconds;
+    }
+#endif
+    if (send(input) != AVERROR(EAGAIN))
       throw std::runtime_error("H.264 encoder ended before drain");
     last_pts_ = pts;
     prepared_ = nullptr;
@@ -175,6 +194,11 @@ public:
     drained_ = true;
     if (send(nullptr) != AVERROR_EOF || !durations_.empty())
       throw std::runtime_error("H.264 encoder did not drain every submitted picture");
+#ifdef FREEJ_H264_VAAPI
+    std::cerr << "FreeJ H.264 submission: encoder=" << name() << " frames=" << stats_.submitted
+              << " vaapi_uploads=" << stats_.vaapi_uploads << " vaapi_upload_bytes="
+              << stats_.vaapi_upload_bytes << " vaapi_upload_ns=" << stats_.vaapi_upload_ns << '\n';
+#endif
   }
 
 private:
@@ -186,6 +210,7 @@ private:
       status = avcodec_send_frame(codec_.get(), input);
     }
     detail::check_h264(status, input ? "submit H.264 picture" : "drain H.264 encoder");
+    if (input) ++stats_.submitted;
     return receive();
   }
 
@@ -214,6 +239,7 @@ private:
   AVFrame *prepared_ = nullptr;
   std::map<std::int64_t, std::int64_t> durations_;
   std::optional<std::int64_t> last_pts_;
+  Stats stats_;
   bool drained_ = false;
 };
 }

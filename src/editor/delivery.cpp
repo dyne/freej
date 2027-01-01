@@ -105,6 +105,12 @@ Json delivery_capabilities() {
     const auto *name=delivery_name(preset);
     result[name]=Json::Object{{"available",supported},{"muxer",webm ? "webm" : "matroska"},
         {"video_encoder",preset==DeliveryPreset::h264 ? "h264" : webm ? "libvpx-vp9" : "ffv1"},{"audio_encoder",delivery_audio_encoder(preset)}};
+    if (preset==DeliveryPreset::h264) {
+      Json::Array registered;
+      for (auto encoder:freej_media::h264_encoders)
+        if (avcodec_find_encoder_by_name(encoder)) registered.emplace_back(encoder);
+      std::get<Json::Object>(result[name].value)["registered_encoders"]=std::move(registered);
+    }
     if (supported) show_presets.emplace_back(name);
   }
   const auto preset=default_show_delivery();

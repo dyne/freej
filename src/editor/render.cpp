@@ -751,6 +751,13 @@ static Json encode_range(const Project &p,const std::filesystem::path &output,st
   }
   if (gpu_choice.reason) fields["composition_reason"]=gpu_choice.reason;
   fields["video_encoder"]=h264_writer ? h264_writer->name() : vc->codec->name;
+  if (h264_writer) {
+    const auto &stats=h264_writer->stats();
+    fields["video_encoder_submitted_frames"]=stats.submitted;
+    fields["video_encoder_vaapi_uploads"]=stats.vaapi_uploads;
+    fields["video_encoder_vaapi_upload_bytes"]=stats.vaapi_upload_bytes;
+    fields["video_encoder_vaapi_upload_ns"]=stats.vaapi_upload_ns;
+  }
   if (p.sequence) std::get<Json::Object>(result.value)["sources"]=sequence_report(p).at("resolved").at("sources");
   if (bind_identity || show_tick) {
     fields["preset"]=delivery_name(preset);

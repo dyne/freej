@@ -284,7 +284,33 @@ writing incorrect colors.
 
 Windows standalone shows support `reference` and `h264` with silent video.
 For H.264 [encoder selection](windows.md#encode-h264), check the installed
-FFmpeg build and video driver. FLAC preserves the 24-bit samples exactly after rounding the
+FFmpeg build and video driver.
+
+On Linux compatibility builds, H.264 export normally tries QSV, NVENC and
+AMF in that order, then tries software x264. Set `FREEJ_H264_ENCODER=auto`
+to also try VA-API after AMF and before x264. Each encoder must open at the
+requested size before FreeJ creates the output. To require VA-API and choose
+a render node for either a saved edit or a show, set the encoder and device
+when running the render:
+
+```sh
+FREEJ_H264_ENCODER=h264_vaapi FREEJ_H264_VAAPI_DEVICE=/dev/dri/renderD128 \
+  freej edit render cut.yaml --preset h264 -o cut.mkv
+```
+
+Leave `FREEJ_H264_VAAPI_DEVICE` unset to let FFmpeg select the device.
+A forced encoder reports an error if its device, surface pool or encoder
+cannot open. In automatic mode FreeJ tries the next encoder on those
+failures. A failure during frame upload or encoding aborts the export and
+preserves the previous destination.
+
+The `registered_encoders` field in the preset list shows what FFmpeg
+registered. The render report names the encoder that opened and counts the
+frames it accepted. For VA-API it also gives the NV12 upload count, active
+bytes and time in nanoseconds. Frames are uploaded to encoder surfaces
+after conversion on the CPU.
+
+FLAC preserves the 24-bit samples exactly after rounding the
 mixed float samples. For a float mix that exceeds full scale, reduce the
 mix level or select `reference`. WebM uses even dimensions up to 1920
 per side and 48 kHz mono or stereo when audio is present.
