@@ -315,8 +315,11 @@ preserves the previous destination.
 The `registered_encoders` field in the preset list shows what FFmpeg
 registered. The render report names the encoder that opened and counts the
 frames it accepted. For VA-API it also gives the NV12 upload count, active
-bytes and time in nanoseconds. Frames are uploaded to encoder surfaces
-after conversion on the CPU.
+bytes and time in nanoseconds. CPU-composed pictures and RGBA readback
+convert on the CPU before the upload. An eligible Vulkan timeline export
+can opt into GPU conversion and host NV12 readback with
+`FREEJ_EDITOR_GPU_NV12=1`. VA-API uploads to its encoder surfaces in
+either case.
 
 FLAC preserves the 24-bit samples exactly after rounding the
 mixed float samples. For a float mix that exceeds full scale, reduce the
@@ -1077,17 +1080,18 @@ are separate from the source-built SpiderMonkey musl build/smoke gate.
 
 ### Renderer selection and exact output
 
-Saved edits use CPU composition by default. On a Vulkan-enabled build, ask
-FreeJ to composite an eligible saved timeline on the GPU:
+Saved edits use CPU composition by default. Windows can still choose an
+accelerated display driver automatically for review. On a Vulkan-enabled
+build, ask FreeJ to composite an eligible saved timeline on the GPU:
 
 ```bash
 freej --gpu=vulkan edit render cut.yaml -o cut.mkv --json
 ```
 
 The reference preset writes lossless FFV1. The compositor uses the project
-clock and canonical canvas, then reads each picture back into system memory
-for the encoder. The GPU option leaves the preset, decoder, encoder
-selection and audio timing up to their usual rules.
+clock and canonical canvas, then reads each picture back into system
+memory for the encoder. Offline delivery keeps software decoding.
+Encoder selection and audio timing follow the preset.
 
 To try a saved sequence with a live JavaScript clip, run this from the
 FreeJ source tree:
@@ -1116,11 +1120,11 @@ these rasters with the video in timeline order and reuses their uploads
 while the raster and its placement remain current. The report counts
 total source and coordinate-map uploads in `composition_gpu_source_upload_bytes`.
 WebM, version-1 extraction, standalone shows, geometry cues, mixers, track
-effects and before-title effects use CPU composition. An eligible post-title
-chain of explicit native effects can run on Vulkan with `FREEJ_GPU_EFFECTS=ON`.
-The report's
-`composition_reason` identifies the fallback. In a timeline with eligible
-GPU layers, the CPU can apply a clip effect or Lanczos scaling to an
+effects and before-title effects use CPU composition. A Vulkan-enabled build
+configured with CMake `-DFREEJ_GPU_EFFECTS=ON` can run an eligible post-title
+chain of native effects on Vulkan. This build option defaults to `OFF`.
+The report's `composition_reason` identifies the fallback. In a timeline
+with eligible GPU layers, the CPU can apply a clip effect or Lanczos scaling to an
 isolated layer at full opacity. Frames that use those operations with
 other opacity values or have no other visible GPU layer use CPU
 composition and count toward `composition_cpu_fallback_frames`.
@@ -1156,9 +1160,9 @@ the completion stalls count how often the export waited for its oldest
 picture. Software Vulkan tests verify output and accounting. Performance
 depends on the device, driver and encoder.
 
-FreeJ gives each Vulkan editor compositor a 64 MiB limit by default. To
-render a 3840 × 2160 canvas with a single native-resolution source and
-readback, allow 192 MiB on a device with enough memory:
+FreeJ gives each Vulkan editor compositor a 64 MiB limit by default. For
+a 3840 × 2160 canvas with a single native-resolution source and readback,
+start with 192 MiB on a device with enough memory:
 
 ```bash
 FREEJ_EDITOR_GPU_BUDGET_MIB=192 freej --gpu=vulkan edit render cut.yaml -o cut.mkv --json
@@ -1178,16 +1182,21 @@ prepares another GPU frame. Review diagnostics include the canvas peak,
 budget and reason for a CPU fallback. A Vulkan export that cannot finish
 after admission fails with an output error and preserves the destination.
 
-The default is `--gpu off`; `auto` keeps unqualified hardware on CPU because
-the shipped qualification table is empty. Force `--gpu off` on the next launch
-to compare or roll back without migrating a project. Probe readiness from
-`--gpu-info` is not a scene-work measurement. Keep device/driver, frame hash,
-viewport, fallback reason and work/transfer counters with a mismatch report.
-See [benchmark rules](gpu-benchmarks.md) for measurements and eligibility.
-Renderer, codec, frei0r and Blender
-capabilities must be checked independently.
+The Linux editor defaults to `--gpu=off`. Automatic composition uses the
+shipped qualification table, which is empty. Windows review can select
+Vulkan, Direct3D 12 or Direct3D 11 for presentation in automatic mode.
+Choose `--gpu=off` on either platform for CPU composition. Windows
+also selects software presentation. The Linux editor still lets SDL
+choose its presentation renderer. Use `--gpu-info` to check the driver,
+then inspect scene draws and transfer counters. Keep the driver, frame hash, viewport
+and fallback reason with a mismatch report. See the [benchmark rules](gpu-benchmarks.md)
+and [cross-platform results](gpu-benchmarks.md#cross-platform-checks).
+Check renderer, codec, frei0r and Blender capabilities independently.
 
-Put editor rendering options after the editor command and project path:
+The global `--gpu=MODE` option before `edit` works on both platforms.
+Use that form on Windows, where it also selects the presentation driver.
+On Linux, `edit play` and `edit preview --screen` accept a command-local
+`--gpu MODE` after the project path:
 
 ```bash
 freej edit play project.json --gpu off
@@ -1195,8 +1204,8 @@ freej edit play project.json --gpu auto
 freej edit preview project.json --screen --gpu vulkan
 ```
 
-Editor `auto` stays on CPU before creating an adapter because the editor has
-no qualified hardware class. Interactive preview uses an eligible GPU path
+Editor `auto` leaves composition on the CPU because the editor has no
+qualified hardware class. Interactive preview uses an eligible GPU path
 when explicitly requested. Display-only frames stay on the GPU until a
 consumer such as a screenshot needs CPU pixels.
 

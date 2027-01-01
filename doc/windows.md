@@ -112,16 +112,41 @@ you plan to play the show.
 & $freej --gpu=off edit play cut.yaml
 ```
 
-`driver=vulkan draw=verified` means the display probe uploaded a test pixel,
-drew it, read it back and presented the window.
-If the probe exits with code 2, try `--gpu=auto` or `--gpu=off`. A remote
-session can expose different drivers from the local desktop.
+`driver=vulkan draw=verified` records a test upload, draw, readback and
+presentation call. Check actual scene work separately. If a forced driver
+returns code 2, try `--gpu=auto` or `--gpu=off`. A remote session can expose
+different drivers from the local desktop.
 
-Choose `--gpu=vulkan` to composite eligible timeline clips during playback
-or export. This covers placement, cropping, rotation and fades, including
-JavaScript clips. The script draws each source on the CPU. Titles, effects,
-Lanczos scaling and WebM export use CPU composition. Automatic mode and
-Direct3D accelerate display only. For playback details, add `--timings`.
+Choose `--gpu=vulkan` for eligible timeline composition during playback or
+export. Vulkan can place, crop, rotate and blend clips, including live script
+rasters and supported picture fades. JavaScript and title rasterisation run
+on the CPU. Vulkan can blend their resulting rasters and reuse unchanged
+uploads. An eligible post-title chain of native colour or spatial effects
+can run in a custom Vulkan build configured with CMake
+`-DFREEJ_GPU_EFFECTS=ON`. The build option defaults to `OFF` and the Windows
+package workflow uses that default. Vulkan can also composite a layer
+prepared by an unsupported clip effect or Lanczos scaling on the CPU when
+that layer has full opacity and the frame has other eligible GPU content.
+WebM, version-1 extraction, geometry cues, mixers, track effects and
+before-title effects use CPU composition.
+
+Automatic mode and Direct3D can accelerate presentation. Saved-edit
+composition stays on the CPU in those modes. Use `--gpu=off` for an explicit
+software comparison. For playback details, add `--timings`. For export, read
+`composition`, `composition_reason`, `composition_gpu_frames` and
+`composition_gpu_draws` in the JSON report. Put `--frame-stats=NEW_FILE`
+before `--gpu` when you need per-frame counters.
+
+The Vulkan editor compositor defaults to a 64 MiB payload budget.
+`FREEJ_EDITOR_GPU_BUDGET_MIB` accepts whole numbers from 1 to 1024. The
+working set includes uploads, scratch textures, readback and frames still
+in flight. An over-budget working set uses CPU composition. A forced
+Vulkan export that cannot start on an eligible timeline reports an error.
+A later failure preserves an existing destination.
+
+For staged hardware decode during playback, see the
+[hardware video guide](https://github.com/dyne/freej/blob/master/doc/hardware-video.md).
+Offline timeline delivery uses the software decoder.
 
 ### Play or capture a standalone show
 
@@ -162,15 +187,28 @@ leases leave the device free to present newer pictures.
 & $freej edit render --show show.js --size 320 192 --fps 25 --duration 4 --preset h264 -o show-h264.mkv
 ```
 
-The project report lists `composition` and `video_encoder`. Export reads
-the composed frames back to system memory for color conversion. FreeJ
-tries Intel Quick Sync, NVIDIA NVENC, AMD AMF and finally software x264.
-To require one encoder, set `$env:FREEJ_H264_ENCODER` to `h264_qsv`,
-`h264_nvenc`, `h264_amf` or `libx264`. Remove the variable to restore
-automatic selection. Encoder choice is independent of the display driver.
+The project report lists `composition` and the `video_encoder` that
+opened. FreeJ tries Intel Quick Sync, NVIDIA NVENC, AMD AMF and finally
+software x264. To require an encoder, set `$env:FREEJ_H264_ENCODER` to
+`h264_qsv`, `h264_nvenc`, `h264_amf` or `libx264`. Remove the variable to
+restore automatic selection. A forced encoder that cannot open at the
+requested size fails before the output is written. Encoder choice is
+independent of the display driver.
+
+Vulkan timeline export reads back each composed picture. By default it
+reads RGBA for host colour conversion. Set `$env:FREEJ_EDITOR_GPU_NV12 = '1'`
+to opt in to NV12 readback for eligible H.264 timeline output. The GPU
+converts the picture and transfers the planes through host memory to the
+encoder. Standalone show export uses CPU composition.
 
 H.264 is lossy and needs even dimensions. Omit `--preset h264` for lossless
 FFV1. Standalone shows export silent video. Saved edits include the audio mix.
+
+Matched Windows CI exercised software x264 and forced encoder errors.
+Headless Windows checks exercised Vulkan composition and matched CPU
+output. Physical presentation, staged hardware decoding and Quick Sync,
+AMF and NVENC remain unverified in the
+[cross-platform checks](https://github.com/dyne/freej/blob/master/doc/gpu-benchmarks.md#cross-platform-checks).
 
 ## Build dependencies
 
