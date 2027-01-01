@@ -3,7 +3,10 @@
 #include "review_inputs.h"
 #include "play_profile.h"
 #include "play_progress.h"
+#include "../media/hardware_decode.h"
+#include "../media/nv12_frame.h"
 #include <config.h>
+#include <SDL3/SDL_log.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -162,10 +165,14 @@ struct Decoder {
   std::function<bool()> cancelled;
   Input input;
   AVStream *stream;
+  freej_media::HardwareDecode hardware;
   Codec codec;
   Packet packet{av_packet_alloc()};
   Frame frame{av_frame_alloc()};
-  Decoder(const std::filesystem::path &path,int index,const std::function<bool()> &stop):
+  Frame staged;
+  std::string decode_diagnostic;
+  Decoder(const std::filesystem::path &path,int index,const std::function<bool()> &stop,
+      const freej_media::MovieDecoder::DecodeOptions &options={}):
       cancelled(stop),input(open(path,&cancelled)) {
     if (index<0 || unsigned(index)>=input->nb_streams)
       throw Error("invalid_request","/stream","stream index is outside the source");
@@ -178,22 +185,62 @@ struct Decoder {
     if (status<0) fail("copy decoder parameters",status);
     codec->pkt_timebase=stream->time_base;
     if (stream->codecpar->codec_type==AVMEDIA_TYPE_AUDIO) codec->flags2|=AV_CODEC_FLAG2_SKIP_MANUAL;
-    if ((status=avcodec_open2(codec.get(),decoder,nullptr))<0) fail("open decoder",status);
+    if (stream->codecpar->codec_type==AVMEDIA_TYPE_VIDEO && options.backend!=freej_media::DecodeBackend::software) {
+      staged.reset(av_frame_alloc());
+      if (!staged) throw std::bad_alloc();
+      auto *raw=codec.release();
+      status=freej_media::open_video_decoder(&raw,decoder,stream->codecpar,stream->time_base,hardware,options);
+      codec.reset(raw);
+    } else {
+      status=avcodec_open2(codec.get(),decoder,nullptr);
+    }
+    if (status<0) fail("open decoder",status);
   }
   void seek(std::int64_t pts) {
     PlayProgress::Phase progress("seeking media");
     int status=av_seek_frame(input.get(),stream->index,pts,AVSEEK_FLAG_BACKWARD);
     if (status<0) fail("seek earlier decode point",status);
     avcodec_flush_buffers(codec.get());
+    if (staged) {
+      av_frame_unref(staged.get());
+      hardware.reset_observation();
+    }
+  }
+  void log_decode() {
+    const auto &report=hardware.report;
+    const auto diagnostic=report.pixel_format+":"+report.device+":"+report.reason;
+    if (diagnostic==decode_diagnostic) return;
+    SDL_Log("Editor decode: stream=%d format=%s hardware=%d device=%s staged=%llu reason=%s",
+        stream->index,report.pixel_format.c_str(),report.hardware,report.device.c_str(),
+        static_cast<unsigned long long>(report.staged_frames),report.reason.c_str());
+    decode_diagnostic=diagnostic;
   }
   // Receive before reading another packet, including delayed frames after drain.
   bool next() {
     for (;;) {
       if (preview_interrupted() || (cancelled && cancelled())) fail("decode media",AVERROR_EXIT);
       int status=avcodec_receive_frame(codec.get(),frame.get());
-      if (status>=0) return true;
+      if (status>=0) {
+        if (staged) {
+          const AVFrame *picture=nullptr;
+          status=hardware.stage(*frame,*staged,picture);
+          log_decode();
+          if (status<0) fail("stage hardware frame",status);
+          if (picture==staged.get()) {
+            av_frame_unref(frame.get());
+            av_frame_move_ref(frame.get(),staged.get());
+          }
+        }
+        return true;
+      }
       if (status==AVERROR_EOF) return false;
-      if (status!=AVERROR(EAGAIN)) fail("receive decoded frame",status);
+      if (status!=AVERROR(EAGAIN)) {
+        if (staged) {
+          hardware.report.reason="video-receive-failed";
+          log_decode();
+        }
+        fail("receive decoded frame",status);
+      }
       status=av_read_frame(input.get(),packet.get());
       if (status==AVERROR_EOF) status=avcodec_send_packet(codec.get(),nullptr);
       else if (status<0) fail("read media",status);
@@ -201,7 +248,13 @@ struct Decoder {
         status=packet->stream_index==stream->index ? avcodec_send_packet(codec.get(),packet.get()) : 0;
         av_packet_unref(packet.get());
       }
-      if (status<0) fail("send media packet",status);
+      if (status<0) {
+        if (staged) {
+          hardware.report.reason="video-send-failed";
+          log_decode();
+        }
+        fail("send media packet",status);
+      }
     }
   }
 };
@@ -214,7 +267,8 @@ void decode(const std::filesystem::path &path,int index,std::optional<std::int64
   while (decoder.next()) if (consume(*decoder.frame,*decoder.stream)) return;
 }
 enum class PictureColor { legacy, measurement, delivery };
-void fill_picture(VideoPicture &picture,const AVFrame &frame,PictureColor color,const AVCodecParameters *stream=nullptr) {
+void fill_picture(VideoPicture &picture,const AVFrame &frame,PictureColor color,const AVCodecParameters *stream=nullptr,
+    bool visible_crop=false) {
   PlayProgress::Phase progress("converting picture");
   if (frame.width<=0 || frame.height<=0 || frame.width>16384 || frame.height>16384)
     throw Error("unavailable_capability","/frame","unsupported source picture dimensions");
@@ -262,6 +316,20 @@ void fill_picture(VideoPicture &picture,const AVFrame &frame,PictureColor color,
   progress.work("rows",frame.height);
   int rows=sws_scale(scaler.get(),frame.data,frame.linesize,0,frame.height,output,strides);
   if (rows!=frame.height) throw Error("media_error","/frame","pixel conversion did not produce a complete picture");
+  if (visible_crop && (frame.crop_left || frame.crop_top || frame.crop_right || frame.crop_bottom)) {
+    const std::size_t coded_width=frame.width,coded_height=frame.height;
+    if (frame.crop_left>=coded_width || frame.crop_right>=coded_width-frame.crop_left ||
+        frame.crop_top>=coded_height || frame.crop_bottom>=coded_height-frame.crop_top)
+      throw Error("media_error","/frame","invalid decoded crop");
+    const auto width=coded_width-frame.crop_left-frame.crop_right;
+    const auto height=coded_height-frame.crop_top-frame.crop_bottom;
+    for (std::size_t row=0;row<height;++row) {
+      const auto offset=(row+frame.crop_top)*coded_width+frame.crop_left;
+      std::memmove(picture.rgb.data()+row*width*3,picture.rgb.data()+offset*3,width*3);
+    }
+    picture.width=int(width);picture.height=int(height);
+    picture.rgb.resize(width*height*3);
+  }
   progress.update(rows);
 }
 }
@@ -582,13 +650,25 @@ VideoPicture read_picture(const std::filesystem::path &path,int stream,
 struct PictureReader::State {
   std::filesystem::path path;
   int stream;
+  freej_media::MovieDecoder::DecodeOptions options;
   std::unique_ptr<Decoder> decoder;
   std::int64_t next=-1;
 };
-PictureReader::PictureReader(const std::filesystem::path &path,int stream):state_(new State{path,stream,{}}) {}
+PictureReader::PictureReader(const std::filesystem::path &path,int stream)
+    :PictureReader(path,stream,freej_media::DecodeUse::reference) {}
+PictureReader::PictureReader(const std::filesystem::path &path,int stream,freej_media::DecodeUse use)
+    :state_(new State{path,stream,freej_media::decode_options(use),{}}) {}
 PictureReader::~PictureReader()=default;
 VideoPicture PictureReader::read(const std::vector<FrameStamp> &frames,std::int64_t index,
                                  const std::function<bool()> &cancelled,bool delivery_color) {
+  return read_frame(frames,index,cancelled,delivery_color,false).picture;
+}
+PreviewVideoPicture PictureReader::read_preview(const std::vector<FrameStamp> &frames,std::int64_t index,
+                                 const std::function<bool()> &cancelled) {
+  return read_frame(frames,index,cancelled,false,true);
+}
+PreviewVideoPicture PictureReader::read_frame(const std::vector<FrameStamp> &frames,std::int64_t index,
+                                 const std::function<bool()> &cancelled,bool delivery_color,bool preview) {
   auto &s=*state_;
   PlayProgress::Phase progress("decoding picture",s.path,s.stream);
   progress.work("frames",std::nullopt);
@@ -596,24 +676,45 @@ VideoPicture PictureReader::read(const std::vector<FrameStamp> &frames,std::int6
   auto *profile=PlayProfile::active;
   PlayTimer timer(profile ? &profile->picture_ms : nullptr);
   const auto &target=frames.at(index);
-  VideoPicture picture;
+  PreviewVideoPicture result;
+  auto &picture=result.picture;
   try {
-    if (!s.decoder) s.decoder=std::make_unique<Decoder>(s.path,s.stream,cancelled);
+    if (!s.decoder) s.decoder=std::make_unique<Decoder>(s.path,s.stream,cancelled,s.options);
     s.decoder->cancelled=cancelled;
     if (s.next!=index) {
       PlayProgress::Phase seeking("seeking picture",s.path,s.stream);
       s.decoder->seek(target.seek_pts);
     }
+    const auto staged_before=s.decoder->hardware.report.staged_frames;
     while (s.decoder->next()) {
       const auto &frame=*s.decoder->frame;
+      if (!decoded) picture.first_decoded_pts=frame.pts;
       if (profile) ++profile->picture_frames;
       const auto base=s.decoder->stream->time_base;
       progress.update(++decoded,double(frame.pts)*base.num/base.den);
-      if (frame.pts!=target.pts) continue;
-      fill_picture(picture,frame,delivery_color ? PictureColor::delivery : PictureColor::legacy,s.decoder->stream->codecpar);
+      result.staged_frames=s.decoder->hardware.report.staged_frames-staged_before;
+      if (frame.pts!=target.pts) {
+        result.staged_preroll=result.staged_frames;
+        continue;
+      }
+      const auto *stream=s.decoder->stream->codecpar;
+      const bool opted_in=preview && s.options.backend!=freej_media::DecodeBackend::software;
+      if (opted_in && frame.format==AV_PIX_FMT_NV12) {
+        auto input=freej_media::copy_nv12(frame,stream->width,stream->height,stream);
+        if (input.invalid) throw Error("media_error","/frame",input.reason);
+        result.planes=std::move(input.planes);
+      }
+      if (result.planes) {
+        picture.width=int(result.planes->visible_width());
+        picture.height=int(result.planes->visible_height());
+      } else {
+        fill_picture(picture,frame,delivery_color ? PictureColor::delivery : PictureColor::legacy,stream,opted_in);
+      }
+      picture.seek_pts=target.seek_pts;
+      picture.decoded_count=decoded;
       s.next=index+1;
       s.decoder->cancelled={};
-      return picture;
+      return result;
     }
     throw Error("media_error","/frame","decoder did not reproduce the indexed presentation frame");
   } catch (...) {

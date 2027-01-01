@@ -1,6 +1,7 @@
 add_library(freej_movie_decoder OBJECT media/movie_decoder.cpp)
 set_target_properties(freej_movie_decoder PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(freej_movie_decoder PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/media")
+target_include_directories(freej_movie_decoder PRIVATE "${PROJECT_BINARY_DIR}")
 target_link_libraries(freej_movie_decoder PRIVATE freej_movie_dependencies)
 
 set(freej_script_sources jsparser.cpp context_js.cpp show_script.cpp script_values.cpp show_contract.cpp

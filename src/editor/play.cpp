@@ -926,8 +926,9 @@ private:
     options.interrupted=InterruptSignal::requested;
     options.interruption=interruption_;
     options.request_at=[&p](auto n,const auto &r){return p.request(n,r.epoch);};
-    if(devices_.gpu)return sequence_preview_clock(p,layout,options);
-    std::vector<std::shared_ptr<CompositionSource>> sources{review_picture_source(p,layout)};
+    constexpr auto decode_use=freej_media::DecodeUse::interactive;
+    if(devices_.gpu)return sequence_preview_clock(p,layout,options,false,false,true,2,decode_use);
+    std::vector<std::shared_ptr<CompositionSource>> sources{review_picture_source(p,layout,false,decode_use)};
     std::vector<CompositionView> views{{unsigned(layout.width),unsigned(layout.height),{0}}};
     return std::make_unique<CompositionClock>(std::move(sources),std::move(views),options);
   }

@@ -11,7 +11,7 @@ inline void require_sequence_scripts(const Project &p) {
 }
 
 inline const char *sequence_preview_reason(const Project &p,const SequenceLayout &layout,bool delivery_color=false,
-    bool download=false,std::uint64_t budget=freej_gpu::configured_editor_budget()) {
+    bool download=false,std::uint64_t budget=freej_gpu::configured_editor_budget(),bool plane_input=false) {
   if(!p.sequence)return "editor-not-sequence";
   if(delivery_color)return "editor-color-policy";
   if(layout.width<=0 || layout.height<=0 || layout.width>8192 || layout.height>8192)return "editor-output-extent";
@@ -36,6 +36,15 @@ inline const char *sequence_preview_reason(const Project &p,const SequenceLayout
     std::uint64_t image=0,upload=0;
     if (!rgba_resource_bytes(*w,*h,image) || !add_upload_bytes(upload,image) || !add_upload_bytes(upload,coordinates))
       return "editor-size-overflow";
+    if (plane_input) {
+      // At probe time only the visible extent is known. The owner checks the
+      // actual coded plane allocation, including crop padding, before upload.
+      const auto packed=std::uint64_t(((*w+1)/2)*2)*(*h+(*h+1)/2);
+      std::uint64_t plane_upload=0;
+      if (!add_upload_bytes(plane_upload,image,packed) || !add_upload_bytes(plane_upload,coordinates))
+        return "editor-size-overflow";
+      upload=std::max(upload,plane_upload);
+    }
     events.push_back({c.at,upload,1});events.push_back({c.at+(c.end-c.begin),upload,-1});
   }
   std::sort(events.begin(),events.end(),[](const auto &a,const auto &b){return a.at==b.at?a.count<b.count:a.at<b.at;});
@@ -70,6 +79,8 @@ struct SequencePreviewStats {
   std::uint64_t resolutions=0,preparations=0,source_pixels=0,coordinate_pixels=0,cpu_paint_pixels=0;
   std::uint64_t cached_sources=0,cached_source_bytes=0,cached_readers=0;
   std::uint64_t show_leases=0,show_rgb24_copies=0,show_rgb24_bytes=0;
+  std::uint64_t plane_publications=0,plane_bytes=0,cpu_plane_materializations=0;
+  std::uint64_t decode_staged=0,decode_staged_preroll=0;
 };
 // Private worker boundary. No device handle; admission is pure and must precede
 // preparation. Rejection lets the caller retain its complete CPU source chain.
@@ -99,8 +110,8 @@ inline std::shared_ptr<freej_engine::PreparedPicture> prepare_sequence_picture(S
 }
 inline std::unique_ptr<freej_engine::CompositionClock> sequence_preview_clock(const Project &project,const SequenceLayout &layout,
     freej_engine::CompositionOptions options={},bool transparent=false,bool include_audio=false,bool defer=true,
-    unsigned retained_gpu_ticks=2) {
-  auto source=sequence_source(project,layout,false,include_audio,transparent);
+    unsigned retained_gpu_ticks=2,freej_media::DecodeUse decode_use=freej_media::DecodeUse::reference) {
+  auto source=sequence_source(project,layout,false,include_audio,transparent,decode_use);
   auto sequence=std::dynamic_pointer_cast<SequencePreviewSource>(source);
   options.prepare_picture={};
   if(defer && sequence && std::strcmp(sequence->preview_reason(),"none")==0) {

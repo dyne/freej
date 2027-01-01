@@ -1,6 +1,7 @@
 #ifndef FREEJ_EDITOR_MEDIA_H
 #define FREEJ_EDITOR_MEDIA_H
 #include "json.h"
+#include "../media/movie_decoder.h"
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -42,13 +43,23 @@ struct VideoPicture {
   int width=0, height=0;
   std::int64_t seek_pts=0, first_decoded_pts=0, decoded_count=0;
 };
+struct PreviewVideoPicture {
+  VideoPicture picture;
+  std::shared_ptr<const freej_media::Nv12> planes;
+  std::uint64_t staged_frames=0,staged_preroll=0;
+};
 class PictureReader {
 public:
   PictureReader(const std::filesystem::path &path,int stream);
+  PictureReader(const std::filesystem::path &path,int stream,freej_media::DecodeUse use);
   ~PictureReader();
   VideoPicture read(const std::vector<FrameStamp> &frames,std::int64_t index,
                     const std::function<bool()> &cancelled,bool delivery_color);
+  PreviewVideoPicture read_preview(const std::vector<FrameStamp> &frames,std::int64_t index,
+                    const std::function<bool()> &cancelled);
 private:
+  PreviewVideoPicture read_frame(const std::vector<FrameStamp> &frames,std::int64_t index,
+      const std::function<bool()> &cancelled,bool delivery_color,bool preview);
   struct State;
   std::unique_ptr<State> state_;
 };

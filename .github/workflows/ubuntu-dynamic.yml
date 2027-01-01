@@ -78,9 +78,13 @@ jobs:
             -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib/freej
           cmake --build "$build" --parallel "$FREEJ_CI_JOBS" \
             --target freej freej-jsdoc freej-script-test movie-replay-test mixer-reference-driver ubuntu-vulkan-observe \
-              gpu-auto-matrix gpu-auto-identity-driver gpu-policy-driver gpu-editor-auto-driver
+              gpu-auto-matrix gpu-auto-identity-driver gpu-policy-driver gpu-editor-auto-driver \
+              gpu-decode-policy-driver gpu-decode-fallback-driver gpu-decode-staging-driver gpu-editor-decode-driver
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test "${#icds[@]}" = 1 && test -f "${icds[0]}"
+          export FREEJ_GPU_TEST_ICD="${icds[0]}"
           ctest --test-dir "$build" --output-on-failure --no-tests=error \
-            -R '^(freej-script-(scheduling|show-unload|show-reload|running-stop)|svg-js-(lifetime|animation)|movie-replay-test|mixer-reference|windows-show)$'
+            -R '^(freej-script-(scheduling|show-unload|show-reload|running-stop)|svg-js-(lifetime|animation)|movie-replay-test|mixer-reference|windows-show|gpu-decode-(policy|fallback|interop|midstream|delayed-reference)|gpu-editor-decode-seek)$'
       - name: Short Vulkan policy smoke
         run: |
           icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)

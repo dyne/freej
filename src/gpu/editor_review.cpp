@@ -38,11 +38,12 @@ public:
     auto stats=owner_.resource_stats();
     freej_edit::PlayDiagnostics::print("review_gpu presents=%llu preparations=%llu ui_upload_bytes=%llu downloads=%llu",
         (unsigned long long)presents_,(unsigned long long)preparations_,(unsigned long long)ui_bytes_,(unsigned long long)stats.download_bytes);
-    std::uint64_t uploaded=0;
-    owner_.operate(owner_.generation(),[&](auto*){uploaded=owner_.resources(owner_.generation()).uploads().upload_bytes;});
-    freej_edit::PlayDiagnostics::print("review_gpu draws=%llu pipeline_builds=%llu source_upload_bytes=%llu ui_peak_bytes=%llu canvas_peak_bytes=%llu canvas_budget_bytes=%llu",
-        (unsigned long long)owner_.editor_draws(),(unsigned long long)owner_.editor_pipeline_builds(),(unsigned long long)uploaded,
-        (unsigned long long)ui_peak_bytes_,(unsigned long long)stats.peak_bytes,(unsigned long long)stats.limit);
+    UploadCounters uploads;
+    owner_.operate(owner_.generation(),[&](auto*){uploads=owner_.resources(owner_.generation()).uploads();});
+    freej_edit::PlayDiagnostics::print("review_gpu draws=%llu pipeline_builds=%llu source_upload_bytes=%llu ui_peak_bytes=%llu canvas_peak_bytes=%llu canvas_budget_bytes=%llu nv12_uploads=%llu",
+        (unsigned long long)owner_.editor_draws(),(unsigned long long)owner_.editor_pipeline_builds(),
+        (unsigned long long)uploads.upload_bytes,(unsigned long long)ui_peak_bytes_,
+        (unsigned long long)stats.peak_bytes,(unsigned long long)stats.limit,(unsigned long long)uploads.nv12_uploads);
     session_->release(frame_);session_.reset();
     owner_.operate(owner_.generation(),[&](auto *d){
       clear_ui(d);

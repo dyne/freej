@@ -340,8 +340,12 @@ std::shared_ptr<freej_engine::CompositionSource> project_source(const Project &p
 }
 std::shared_ptr<freej_engine::CompositionSource> review_picture_source(const Project &project,const SequenceLayout &layout,
     bool transparent) {
+  return review_picture_source(project,layout,transparent,freej_media::DecodeUse::reference);
+}
+std::shared_ptr<freej_engine::CompositionSource> review_picture_source(const Project &project,const SequenceLayout &layout,
+    bool transparent,freej_media::DecodeUse decode_use) {
   return effect_source(project,title_source(project,layout,pre_title_effect_source(project,
-      sequence_source(project,layout,false,false,transparent),layout.width,layout.height),transparent),
+      sequence_source(project,layout,false,false,transparent,decode_use),layout.width,layout.height),transparent),
       layout.width,layout.height);
 }
 namespace {

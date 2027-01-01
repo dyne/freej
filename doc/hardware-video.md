@@ -1,21 +1,26 @@
-# Optional live hardware decoding
+# Optional hardware decoding for playback
 
-Live MovieLayer input can opt in with `FREEJ_MOVIE_DECODE=vaapi`; use
-`FREEJ_MOVIE_DEVICE=/dev/dri/renderD128` to select a VA-API render node.
-Unset the policy or set it to `off` for the software default. This is independent
-of `--gpu`. Editor media and offline decoder callers retain software decoding.
-Strict static and WASM builds ignore this live opt-in and retain CPU decoding.
-MovieLayer requires its live worker and is rejected by exact show exports;
-recorded reference media uses the separate software editor path. Live recording
-of an explicitly opted-in movie receives the staged hardware pixels.
+Native playback uses software decoding by default. On Linux, set
+`FREEJ_MOVIE_DECODE=vaapi` for live MovieLayer input or interactive editor playback.
+Use `FREEJ_MOVIE_DEVICE=/dev/dri/renderD128` to select a VA-API render node.
+On Windows, set `FREEJ_MOVIE_DECODE=d3d11va` for native movie playback, live
+shows or interactive editor playback. `FREEJ_MOVIE_DEVICE` can select an adapter
+by its FFmpeg adapter index, such as `0`. Leaving it unset uses FFmpeg's default.
+Set the policy to `off` to use software. The decoder setting is independent
+of `--gpu`. Strict static builds, WebAssembly, editor indexing and offline delivery
+retain software decoding. Live recording of an opted-in MovieLayer can receive
+the staged hardware pixels.
 
 The decoder checks the codec's FFmpeg hardware configurations and creates a
 device before reading packets. Missing configurations or devices retain the
-software timeline, including the first frame. Format negotiation accepts only
-an offered format and otherwise chooses an offered software format. A decoded
-hardware frame, rather than a device or offered format, establishes hardware
-use. Live diagnostics report actual pixel format, fallback reason and staged
-frame count. Unsupported policy values fail live input open.
+software timeline, including the first frame. Format negotiation accepts the
+requested hardware format when FFmpeg offers it and can select an offered
+software format otherwise. FFmpeg identifies hardware use in the returned frame.
+Playback diagnostics report the decoded format, device type from the frame
+context when available, staging count at the reported observation and reason.
+Unsupported policy values fail when opening playback input. D3D11VA requires
+a codec configuration with FFmpeg's D3D11 format and device-context support.
+The portable Windows test exercises configuration and fallback with doubles.
 
 Hardware frames pass through counted `av_hwframe_transfer_data` staging.
 With an attached native GPU display, the private MovieLayer worker publishes
@@ -23,6 +28,23 @@ eligible NV12 planes without expanding them to CPU RGB. SDL's native owner
 uploads a packed R8 plane texture and converts it to an RGBA texture. This is
 available independently of optional GPU effects. Display-only rendering has
 no full-frame downloads. Direct `feed()` calls keep their RGBA contract.
+
+Interactive editor playback can publish the selected NV12 picture and its
+placement map to the Vulkan compositor. The software index still selects the
+frame by its original presentation timestamp. Seek preroll counts every
+hardware transfer, including pictures discarded before the selected frame.
+The upload budget charges the packed coded planes, their transfer buffer and
+the visible RGBA target. A CPU display or observable frame request converts
+the retained planes from that same frame. Filters, unsupported colour data
+and geometry follow the CPU path. The offline render path uses its original
+software decoder and pixel conversion.
+
+The Windows single-movie player can hand uncropped, even-sized NV12 pictures
+to SDL's Vulkan renderer when it advertises a native NV12 texture. It supplies the
+range, matrix and chroma position when creating that texture. Capture, mixed
+layers, software presentation and CPU filters use the CPU pixel view. A
+renderer that cannot create, upload or present the texture also uses that
+view. Native Windows presentation still needs physical qualification.
 
 The plane path accepts 8-bit SDR BT.601 or BT.709, limited or full range,
 with left or centered chroma reconstructed by nearest 2×2 replication.
@@ -104,7 +126,7 @@ planes; recovery uses those bytes without re-feeding the source.
 
 Qualification distinguishes actual software Vulkan upload/presentation from
 the controlled FFmpeg hardware-format/transfer doubles. The doubles use real
-software demux/decode/seek, then label the received frame as VAAPI and supply
+software demux/decode/seek, then label the received frame as VAAPI or D3D11 and supply
 an explicit reference-copy transfer implementation. They prove timeline,
 transfer accounting, error handling and delayed AVFrame release, and do not
 prove hardware decoding, DMA timing or external synchronization. Both prepared

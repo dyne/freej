@@ -10,6 +10,7 @@ namespace freej_engine {
 class FilterChain {
 public:
   void add(std::shared_ptr<FilterInstance> instance);
+  bool empty() const { return filters_.empty(); }
   freej_mixer::Frame process(freej_mixer::Frame frame, double seconds);
 private:
   std::vector<std::shared_ptr<FilterInstance>> filters_;

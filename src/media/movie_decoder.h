@@ -9,6 +9,8 @@
 
 namespace freej_media {
 struct Nv12;
+enum class DecodeBackend { software, vaapi, d3d11va };
+enum class DecodeUse { reference, live, interactive };
 
 class MovieDecoder {
 public:
@@ -16,7 +18,7 @@ public:
   struct DecodeOptions {
     __attribute__((visibility("hidden"))) DecodeOptions() = default;
     __attribute__((visibility("hidden"))) ~DecodeOptions() = default;
-    bool vaapi = false;
+    DecodeBackend backend = DecodeBackend::software;
     bool direct_import = false; // Private request; rejected before input/device work.
     std::string device; // Empty selects FFmpeg's default device.
   };
@@ -26,6 +28,7 @@ public:
     bool requested = false;
     bool hardware = false; // True only after receiving an actual hardware frame.
     std::string pixel_format = "unknown";
+    std::string device = "unknown";
     std::string reason = "software-default";
     std::uint64_t staged_frames = 0;
     std::uint64_t imported_frames = 0;

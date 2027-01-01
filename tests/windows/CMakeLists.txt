@@ -25,6 +25,14 @@ add_test(NAME windows-decoder COMMAND windows-decoder
     "${CMAKE_CURRENT_BINARY_DIR}/decoder-fixtures")
 set_tests_properties(windows-decoder PROPERTIES TIMEOUT 120)
 
+add_executable(windows-decode-policy ../gpu/decode_policy.cpp)
+target_include_directories(windows-decode-policy PRIVATE "${PROJECT_BINARY_DIR}")
+target_link_libraries(windows-decode-policy PRIVATE freej_movie_decoder freej_movie_dependencies)
+add_test(NAME windows-decode-policy COMMAND windows-decode-policy
+    "${PROJECT_SOURCE_DIR}/tests/show-replay/movie-av.mov")
+set_tests_properties(windows-decode-policy PROPERTIES TIMEOUT 20
+    ENVIRONMENT "FREEJ_MOVIE_DECODE=d3d11va;FREEJ_MOVIE_DEVICE=fixture")
+
 set(FREEJ_WINDOWS_ENGINE_FILTER_ID brightness CACHE STRING "Packaged parameterized filter ID to exercise")
 add_executable(windows-engine-probe engine.cpp)
 target_link_libraries(windows-engine-probe PRIVATE
