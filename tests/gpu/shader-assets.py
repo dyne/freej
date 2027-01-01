@@ -53,16 +53,51 @@ with tempfile.TemporaryDirectory(prefix='freej-shader-assets-') as tmp:
     reject('source hash')
 print('gpu-shader-assets: 6 controls passed (valid, corrupt hash, corrupt magic, wrong stage, truncated entry, stale source)')
 
+spec = importlib.util.spec_from_file_location('nv12', repo / 'tools/gpu/nv12_shader.py')
+nv12 = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(nv12)
+with tempfile.TemporaryDirectory(prefix='freej-nv12-assets-') as tmp:
+    root = Path(tmp)
+    for name in ('rgb_to_nv12.comp', 'rgb_to_nv12.comp.spv', 'rgb_to_nv12_shader.h', 'rgb_to_nv12-shader.json'):
+        shutil.copyfile(repo / 'src/gpu' / name, root / name)
+    def check_nv12():
+        return nv12.check_asset(root, 'rgb_to_nv12', '.comp', 'compute')
+    def reject_nv12(expected):
+        try:
+            check_nv12()
+        except ValueError as error:
+            if expected not in str(error):
+                raise
+        else:
+            raise RuntimeError('invalid NV12 shader accepted: ' + expected)
+    check_nv12()
+    include = root / 'rgb_to_nv12_shader.h'
+    include.write_bytes(include.read_bytes() + b'// stale')
+    reject_nv12('lock mismatch')
+    lock = root / 'rgb_to_nv12-shader.json'
+    data = json.loads(lock.read_text())
+    data['header'] = nv12.digest(include.read_bytes())
+    lock.write_text(json.dumps(data))
+    reject_nv12('embedded bytes mismatch')
+    fragment = (repo / 'src/gpu/nv12.frag.spv').read_bytes()
+    (root / 'rgb_to_nv12.comp.spv').write_bytes(fragment)
+    data['artifact'] = nv12.digest(fragment)
+    lock.write_text(json.dumps(data))
+    reject_nv12('entry point stage')
+print('gpu-nv12-assets: 4 controls passed (valid, stale lock, stale header, wrong stage)')
+
 spec = importlib.util.spec_from_file_location('package_audit', repo / 'tests/ubuntu-package.py')
 package = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(package)
 with tempfile.TemporaryDirectory(prefix='freej-package-shaders-') as tmp:
     source = Path(tmp) / 'shaders'
     shutil.copytree(repo / 'src/gpu/shaders', source)
-    for name in ('nv12.frag', 'nv12.frag.spv', 'nv12_shader.h', 'nv12-shader.json'):
+    for name in ('nv12.frag', 'nv12.frag.spv', 'nv12_shader.h', 'nv12-shader.json',
+                 'rgb_to_nv12.comp', 'rgb_to_nv12.comp.spv', 'rgb_to_nv12_shader.h', 'rgb_to_nv12-shader.json'):
         shutil.copyfile(repo / 'src/gpu' / name, source.parent / name)
     library = b''.join((source / (name + '.spv')).read_bytes() for name, _, _ in module.SHADERS)
-    executable = (source.parent / 'nv12.frag.spv').read_bytes()
+    encode = (source.parent / 'rgb_to_nv12.comp.spv').read_bytes()
+    executable = (source.parent / 'nv12.frag.spv').read_bytes() + encode
     if package.embedded_shaders(library, executable, source) != len(module.SHADERS):
         raise RuntimeError('package shader inventory differs')
     def reject_package(expected, data=library, cli=executable):
@@ -76,6 +111,7 @@ with tempfile.TemporaryDirectory(prefix='freej-package-shaders-') as tmp:
     blob = (source / 'editor.frag.spv').read_bytes()
     reject_package('missing embedded shader: editor.frag.spv', library.replace(blob, b''))
     reject_package('missing embedded shader: nv12.frag.spv (CLI)', cli=b'')
+    reject_package('missing embedded shader: rgb_to_nv12.comp.spv (CLI)', cli=executable.removesuffix(encode))
     manifest_path = source / 'manifest.json'
     original = manifest_path.read_bytes()
     for mutation in ('schema', 'bool-schema', 'empty', 'duplicate'):
@@ -100,4 +136,4 @@ with tempfile.TemporaryDirectory(prefix='freej-package-shaders-') as tmp:
     lock['artifact'] = '0' * 64
     lock_path.write_text(json.dumps(lock))
     reject_package('NV12 shader lock mismatch')
-print('gpu-package-shaders: 10 controls passed (complete, missing compositor/CLI bytes, schema/type, empty/duplicate/extra set, artifact hash, NV12 lock)')
+print('gpu-package-shaders: 11 controls passed (complete, missing compositor/CLI bytes, schema/type, empty/duplicate/extra set, artifact hash, NV12 lock)')

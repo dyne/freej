@@ -1,5 +1,6 @@
 #include "resources.h"
 #include "device_owner.h"
+#include "rgb_to_nv12.h"
 #include "shader_registry.h"
 #include <algorithm>
 #include <cstring>
@@ -17,6 +18,9 @@ struct ResourcePool::Slot {
   unsigned width=0,height=0;
   SDL_GPUTexture *target=nullptr,*scratch=nullptr;
   SDL_GPUTransferBuffer *download=nullptr;
+  SDL_GPUBuffer *plane_storage=nullptr;
+  std::optional<Nv12Layout> nv12;
+  std::uint64_t download_bytes() const { return nv12 ? nv12->bytes() : std::uint64_t(width)*height*4; }
   SDL_GPUCommandBuffer *command=nullptr;
   SDL_GPUFence *fence=nullptr;
   bool completed=false,released=false,cancel_requested=false;
@@ -112,7 +116,8 @@ void ResourcePool::reset(Slot &slot) {
   if (slot.command) { SDL_CancelGPUCommandBuffer(slot.command); slot.command=nullptr; ++stats_.cancelled; }
   if (slot.fence) { SDL_ReleaseGPUFence(device_,slot.fence);slot.fence=nullptr;++stats_.fence_releases; }
   const auto bytes=std::uint64_t(slot.width)*slot.height*4;
-  if (slot.download) { SDL_ReleaseGPUTransferBuffer(device_,slot.download);slot.download=nullptr;released(stats_,bytes); }
+  if (slot.download) { SDL_ReleaseGPUTransferBuffer(device_,slot.download);slot.download=nullptr;released(stats_,slot.download_bytes()); }
+  if (slot.plane_storage) { SDL_ReleaseGPUBuffer(device_,slot.plane_storage);slot.plane_storage=nullptr;released(stats_,slot.download_bytes()); }
   if (slot.target) { SDL_ReleaseGPUTexture(device_,slot.target);slot.target=nullptr;released(stats_,bytes); }
   if (slot.scratch) { SDL_ReleaseGPUTexture(device_,slot.scratch);slot.scratch=nullptr;released(stats_,bytes); }
   if (slot.state!=Slot::idle) --stats_.inflight;
@@ -197,7 +202,7 @@ std::uint64_t ResourcePool::history_reserve(std::uint64_t output,std::uint64_t p
   }
   return shared?pending:0;
 }
-FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned height,bool download,const std::vector<FrozenDraw> &sources,bool scratch,unsigned slots,Target kind) {
+FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned height,bool download,const std::vector<FrozenDraw> &sources,bool scratch,unsigned slots,Target kind,bool prefer_nv12) {
   if (!DeviceOwner::is_native_thread() || lost_ || !alive_()) return {{},"owner-unavailable"};
   if (encoding_) return {{},"encode-reentry"};
   if(slots<(kind==Target::editor ? 1u : 2u) || slots>512)return {{},"slot-limit"};
@@ -225,15 +230,22 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
   if (editor && entry.single_slot && std::any_of(entry.slots.begin(),entry.slots.end(),
       [](const auto &candidate){return candidate.state!=Slot::idle;}))
     return {{},"byte-budget-pending"};
+  auto nv12=editor && download && prefer_nv12 ? nv12_layout(width,height) : std::nullopt;
+  if (nv12) {
+    if (!nv12_) nv12_=std::make_unique<Nv12Converter>(device_);
+    if (!*nv12_) nv12.reset();
+  }
+  const auto transfer_bytes=nv12 ? nv12->bytes() : bytes;
   Slot *slot=nullptr;
   for (auto &candidate:entry.slots) if (candidate.state==Slot::idle) {
     if (!slot) slot=&candidate;
     if (editor && candidate.target && candidate.width==width && candidate.height==height &&
-        (download || !candidate.download)) {slot=&candidate;break;}
+        (download || !candidate.download) && bool(candidate.nv12)==bool(nv12)) {slot=&candidate;break;}
     if (!editor) break;
   }
   if (!slot) return {{},"queue-full"};
-  if (slot->width!=width || slot->height!=height || (!download && slot->download)) reset(*slot);
+  if (slot->width!=width || slot->height!=height || (!download && slot->download) || bool(slot->nv12)!=bool(nv12))
+    reset(*slot);
   std::vector<UploadResult> images;
   images.reserve(sources.size());
   for (const auto &draw:sources) {
@@ -248,7 +260,8 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
   if(history && bytes>stats_.limit/2)return {{},"byte-budget"};
   const auto reserve=history_reserve(output,history && !download && !scratch && !slot->scratch?bytes:0);
   auto output_bytes=reserve;
-  if (!add_frame_bytes(output_bytes,bytes,!slot->target,scratch && !slot->scratch,download && !slot->download))
+  if (!add_frame_bytes(output_bytes,bytes,!slot->target,scratch && !slot->scratch,false) ||
+      !add_resource_bytes(output_bytes,transfer_bytes,unsigned(download && !slot->download)+unsigned(nv12 && !slot->plane_storage)))
     return {{},"size-overflow"};
   auto required=output_bytes;
   if (!add_resource_bytes(required,estimate.bytes)) return {{},"size-overflow"};
@@ -278,7 +291,7 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
   }
   // Admission above includes every source upload/texture and target/download.
   // Cached hits are pinned before misses can recycle any idle source entry.
-  slot->width=width;slot->height=height;
+  slot->width=width;slot->height=height;slot->nv12=nv12;
   for (std::size_t n=0;n<sources.size();++n) if (!images[n]) {
     images[n]=uploads_.get(sources[n]);
     if (!images[n]) {
@@ -295,10 +308,16 @@ FrameAdmission ResourcePool::begin(std::uint64_t output,unsigned width,unsigned 
     allocated(stats_,bytes);
   }
   if (download && !slot->download) {
-    const SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,Uint32(bytes),0};
+    const SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,Uint32(transfer_bytes),0};
     if (allowed_allocation()) slot->download=SDL_CreateGPUTransferBuffer(device_,&info);
     if (!slot->download) { reset(*slot);return {{},"download-allocation"}; }
-    allocated(stats_,bytes);
+    allocated(stats_,transfer_bytes);
+  }
+  if (nv12 && !slot->plane_storage) {
+    const SDL_GPUBufferCreateInfo info{SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE,Uint32(transfer_bytes),0};
+    if (allowed_allocation()) slot->plane_storage=SDL_CreateGPUBuffer(device_,&info);
+    if (!slot->plane_storage) { reset(*slot);return {{},"plane-buffer-allocation"}; }
+    allocated(stats_,transfer_bytes);
   }
   if (scratch && !slot->scratch) {
     SDL_GPUTextureCreateInfo info{};info.type=SDL_GPU_TEXTURETYPE_2D;info.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -342,7 +361,12 @@ bool ResourcePool::submit(FrameToken token,const Encode &encode) {
   catch (...) { encoding_=false;reset(*slot);throw; }
   encoding_=false;
   if (lost_ || !alive_() || slot->cancel_requested) { reset(*slot);poll();return false; }
-  if (slot->download) {
+  if (slot->nv12) {
+    if (!nv12_->record(slot->command,slot->target,slot->plane_storage,slot->download,*slot->nv12)) {
+      reset(*slot);return false;
+    }
+    slot->download_queued=true;
+  } else if (slot->download) {
     auto *copy=SDL_BeginGPUCopyPass(slot->command);
     if (!copy) { reset(*slot);return false; }
     const SDL_GPUTextureRegion region{slot->target,0,0,0,0,0,slot->width,slot->height,1};
@@ -361,7 +385,12 @@ bool ResourcePool::submit(FrameToken token,const Encode &encode) {
 #endif
   slot->fence=SDL_SubmitGPUCommandBufferAndAcquireFence(command);
   if (!slot->fence) { abandon();lost_callback_();return false; }
-  if(slot->download_queued){++stats_.downloads;stats_.download_bytes+=std::uint64_t(slot->width)*slot->height*4;}
+  if (slot->download_queued) {
+    ++stats_.downloads;
+    stats_.download_bytes+=slot->download_bytes();
+    stats_.download_logical_bytes+=slot->nv12 ? slot->nv12->logical_bytes() : slot->download_bytes();
+    if (slot->nv12) ++stats_.nv12_downloads;
+  }
   ++stats_.fences;++stats_.submitted;slot->state=Slot::submitted;return true;
 }
 bool ResourcePool::submit_composite(FrameToken token,const CompositeEncode &encode) {
@@ -631,22 +660,25 @@ bool ResourcePool::hold_frame_for_test(FrameToken token,bool hold) {
   return true;
 }
 #endif
-bool ResourcePool::read(FrameToken token,std::vector<unsigned char> &bytes) {
+bool ResourcePool::read(FrameToken token,std::vector<unsigned char> &bytes,unsigned *nv12_stride) {
   if (!DeviceOwner::is_native_thread() || encoding_) return false;
   poll();auto *slot=find(token);
-  if (!slot || !slot->completed || slot->released || !slot->download || !slot->download_queued) return false;
+  if (!slot || !slot->completed || slot->released || !slot->download || !slot->download_queued ||
+      (slot->nv12 && !nv12_stride)) return false;
 #ifdef FREEJ_GPU_TESTING
   if (throw_read_) throw std::runtime_error("injected GPU readback exception");
 #endif
-  const auto count=std::size_t(slot->width)*slot->height*4;
+  const auto count=slot->download_bytes();
   bytes.resize(count);
   const auto *mapped=SDL_MapGPUTransferBuffer(device_,slot->download,false);
   if (!mapped) return false;
-  std::memcpy(bytes.data(),mapped,count);SDL_UnmapGPUTransferBuffer(device_,slot->download);return true;
+  std::memcpy(bytes.data(),mapped,count);SDL_UnmapGPUTransferBuffer(device_,slot->download);
+  if (nv12_stride) *nv12_stride=slot->nv12 ? slot->nv12->stride : 0;
+  return true;
 }
 bool ResourcePool::materialize(FrameToken token,std::vector<unsigned char> &bytes) {
   if(!DeviceOwner::is_native_thread() || encoding_)return false;
-  auto *slot=find(token);if(!slot || slot->state!=Slot::submitted || slot->released)return false;
+  auto *slot=find(token);if(!slot || slot->state!=Slot::submitted || slot->released || slot->nv12)return false;
 #ifdef FREEJ_GPU_TESTING
   if(throw_read_)throw std::runtime_error("injected GPU readback exception");
 #endif
@@ -697,7 +729,7 @@ bool ResourcePool::materialize(FrameToken token,std::vector<unsigned char> &byte
     if(!fence){abandon();lost_callback_();return false;}
     if(slot->fence){SDL_ReleaseGPUFence(device_,slot->fence);++stats_.fence_releases;}
     slot->fence=fence;slot->completed=false;slot->download_queued=true;
-    ++stats_.fences;++stats_.downloads;stats_.download_bytes+=count;
+    ++stats_.fences;++stats_.downloads;stats_.download_bytes+=count;stats_.download_logical_bytes+=count;
   }
 #ifdef FREEJ_GPU_TESTING
   if(fail_wait_){abandon();lost_callback_();return false;}

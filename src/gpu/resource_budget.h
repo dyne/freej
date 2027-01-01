@@ -63,6 +63,7 @@ struct ResourceStats {
   std::uint64_t inflight = 0, peak_inflight = 0, submitted = 0, cancelled = 0;
   std::uint64_t completion_queries = 0, held_signals = 0, drains = 0;
   std::uint64_t downloads = 0, download_bytes = 0;
+  std::uint64_t download_logical_bytes = 0, nv12_downloads = 0;
 };
 inline bool fits(const ResourceStats &stats, std::uint64_t bytes) {
   return stats.bytes <= stats.limit && bytes <= stats.limit - stats.bytes;

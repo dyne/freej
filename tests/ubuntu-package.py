@@ -47,6 +47,8 @@ def embedded_shaders(library, executable, source):
     shaders.base.validate_stage(artifact, "fragment")
     require(include == shaders.header(artifact), "NV12 embedded bytes mismatch")
     require(artifact in executable, "missing embedded shader: nv12.frag.spv (CLI)")
+    encode = shaders.check_asset(nv12, "rgb_to_nv12", ".comp", "compute")
+    require(encode in executable, "missing embedded shader: rgb_to_nv12.comp.spv (CLI)")
     return len(expected)
 
 
@@ -83,7 +85,7 @@ def audit(package, arch, distribution, forbidden=()):
         source = Path(__file__).resolve().parents[1] / "src/gpu/shaders"
         count = embedded_shaders((libraries / "libfreej.so.2").read_bytes(),
                                  (root / "usr/bin/freej").read_bytes(), source)
-    print(f"Package audit passed: {distribution} {arch}; system dependencies, {count} compositor shaders + NV12 CLI shader, relocatable ELF.")
+    print(f"Package audit passed: {distribution} {arch}; system dependencies, {count} compositor shaders + two NV12 CLI shaders, relocatable ELF.")
 
 
 if __name__ == "__main__":

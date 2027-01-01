@@ -1,0 +1,14 @@
+{
+  "source": "2db77aad681eebef8e4756ff2aebc97ef51dcd8d0ccdc5f94354c0e986d4bb0c",
+  "artifact": "dfcb6971a1e9e5f353880378e468cccf69dc6275ca6467a514a8f899383057dc",
+  "header": "a170be5bd37dad375917063101e31a30e58d97cac2d4c90072cbd729ee8dbe42",
+  "compiler": "Glslang Version: 11:15.2.0",
+  "validator": "SPIRV-Tools v2025.1",
+  "flags": [
+    "-V",
+    "--target-env",
+    "vulkan1.0",
+    "-e",
+    "main"
+  ]
+}

@@ -62,9 +62,11 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${FREEJ_GPU_RESOLVED};${FREEJ_GPU_VULKA
 inline void SDL_CreateGPUDevice() {}
 inline void SDL_CreateGPUShader() {}
 inline void SDL_CreateGPUGraphicsPipeline() {}
+inline void SDL_CreateGPUComputePipeline() {}
 inline void SDL_AcquireGPUCommandBuffer() {}
 inline void SDL_SubmitGPUCommandBuffer() {}
 inline void SDL_DownloadFromGPUTexture() {}
+inline void SDL_DownloadFromGPUBuffer() {}
 inline void SDL_WaitForGPUFences() {}
 ''')
     configure('missing-shaders', ['-DFREEJ_GPU=ON'], failure='embedded shader inputs are unavailable')

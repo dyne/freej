@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D rgba;
+layout(std430, set = 1, binding = 0) writeonly buffer Planes {
+    uint words[];
+};
+layout(std140, set = 2, binding = 0) uniform Layout {
+    ivec4 frame; // width, height, stride in words, reserved
+};
+
+const ivec3 y709 = ivec3(748, 2516, 254);
+const ivec3 cb709 = ivec3(-412, -1387, 1799);
+const ivec3 cr709 = ivec3(1799, -1634, -165);
+const int taps[8] = int[8](-9, -27, 77, 279, 279, 77, -27, -9);
+
+ivec3 pixel(int x, int row)
+{
+    return ivec3(texelFetch(rgba, ivec2(x, row), 0).rgb * 255.0 + 0.5);
+}
+
+int matrix(ivec3 rgb, ivec3 coefficients)
+{
+    ivec3 channels = rgb * coefficients;
+    return channels.r + channels.g + channels.b;
+}
+
+uint luma(int x, int row)
+{
+    return uint(16 + (matrix(pixel(x, row), y709) + 2048) / 4096);
+}
+
+uint chroma(ivec3 weighted, ivec3 coefficients)
+{
+    // Two pixels horizontally and taps summing to 640 vertically.
+    const int scale = 4096 * 1280;
+    return uint((clamp(matrix(weighted, coefficients) + 128 * scale,
+                       0, 255 * scale) + scale / 2) / scale);
+}
+
+void main()
+{
+    ivec2 block = ivec2(gl_GlobalInvocationID.xy);
+    int x = block.x * 4;
+    int y = block.y * 2;
+    if (x >= frame.x || y >= frame.y) return;
+
+    uint upper = 0u;
+    uint lower = 0u;
+    uint uv = 0u;
+    for (int pair = 0; pair < 2 && x + pair * 2 < frame.x; ++pair) {
+        int left = x + pair * 2;
+        int shift = pair * 16;
+        upper |= (luma(left, y) | (luma(left + 1, y) << 8)) << shift;
+        lower |= (luma(left, y + 1) | (luma(left + 1, y + 1) << 8)) << shift;
+
+        ivec3 weighted = ivec3(0);
+        for (int tap = 0; tap < 8; ++tap) {
+            int row = clamp(y + tap - 3, 0, frame.y - 1);
+            weighted += taps[tap] * (pixel(left, row) + pixel(left + 1, row));
+        }
+        uv |= (chroma(weighted, cb709) | (chroma(weighted, cr709) << 8)) << shift;
+    }
+
+    int stride = frame.z;
+    words[y * stride + block.x] = upper;
+    words[(y + 1) * stride + block.x] = lower;
+    words[(frame.y + block.y) * stride + block.x] = uv;
+}

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise saved-edit file delivery through the production CPU and Vulkan routes."""
 import copy
+from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -26,6 +27,7 @@ root = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
 (parent / "latest.json").write_text(json.dumps({"path": str(root)}))
 env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_VIDEODRIVER="offscreen",
            SDL_AUDIO_DRIVER="dummy", SDL_AUDIODRIVER="dummy", MESA_SHADER_CACHE_DISABLE="true")
+env.pop("FREEJ_EDITOR_GPU_NV12", None)
 forced = env.get("FREEJ_GPU_TEST_ICD")
 if forced:
     env.update(VK_DRIVER_FILES=forced, VK_ICD_FILENAMES=forced)
@@ -39,6 +41,8 @@ def run(name, command, *, status=0, data=None, environment=env):
     (root / f"{name}.stdout").write_bytes(result.stdout)
     (root / f"{name}.stderr").write_bytes(result.stderr)
     checks.append(dict(name=name, command=command, status=result.returncode,
+                       parameters={key: environment[key] for key in ("FREEJ_EDITOR_GPU_NV12", "FREEJ_H264_ENCODER",
+                                   "FREEJ_TEST_CAPTURE_NV12", "FREEJ_TEST_EXPORT_FAULT") if key in environment},
                        observed_at=datetime.now(timezone.utc).isoformat()))
     (root / "commands.json").write_text(json.dumps(checks, indent=2) + "\n")
     if status is not None:
@@ -100,14 +104,14 @@ timeline = dict(
 cut = save("overlap", timeline)
 
 
-def export(name, project, mode, *, preset="reference", allow=False, status=0, suffix=".mkv"):
+def export(name, project, mode, *, preset="reference", allow=False, status=0, suffix=".mkv", environment=env):
     target = root / (name + suffix)
     stats = root / (name + ".jsonl")
     command = [cli, f"--frame-stats={stats}", f"--gpu={mode}", "edit", "render", project,
                "--preset", preset, "-o", target, "--json"]
     if allow:
         command.append("--allow-scripts")
-    result = run(name, command, status=status)
+    result = run(name, command, status=status, environment=environment)
     return target, json.loads(result.stdout), result.stderr
 
 
@@ -126,6 +130,119 @@ def capture(name, movie, video_size, samples):
                   environment=media_env).stdout
         assert len(pcm) == samples * 4 and any(pcm), name
     return rgba, pcm, timing
+
+
+def difference(a, b):
+    assert len(a) == len(b) and a, (len(a), len(b))
+    counts = Counter(abs(x - y) for x, y in zip(a, b))
+    rank = (99 * len(a) + 99) // 100
+    for delta, count in sorted(counts.items()):
+        rank -= count
+        if rank <= 0:
+            p99 = delta
+            break
+    return max(counts), p99, sum(d * n for d, n in counts.items()) / len(a)
+
+
+def compare_nv12(name, project, width, height, frames, samples, *, eligible=True, allow=False):
+    opt_in = dict(env, FREEJ_H264_ENCODER="libx264", FREEJ_EDITOR_GPU_NV12="1",
+                  LD_PRELOAD=str(fault_hook))
+    logical = width * height * 3 // 2 * frames
+    rgb = width * height * 4 * frames
+    actual = ((width + 3) & ~3) * height * 3 // 2 * frames if eligible else rgb
+    paths = {}
+    captured = {}
+    modes = [("off", True), ("vulkan", True)]
+    if name == "overlap":
+        modes.append(("vulkan", False))
+    for mode, requested in modes:
+        label = f"{name}-{mode}" + ("" if requested else "-default")
+        tap = root / (label + ".pre-nv12")
+        settings = dict(opt_in, FREEJ_TEST_CAPTURE_NV12=str(tap))
+        if not requested:
+            del settings["FREEJ_EDITOR_GPU_NV12"]
+        movie, report, _ = export(label, project, mode, preset="h264", allow=allow, environment=settings)
+        paths[label] = movie
+        chosen = eligible and requested and mode == "vulkan"
+        assert report["frames"] == report["video_encoder_submitted_frames"] == frames, report
+        assert report["samples"] == samples and report["video_encoder"] == "libx264", report
+        assert report["composition"] == ("cpu" if mode == "off" else "vulkan"), report
+        assert report["video_encoder_nv12_input_copy_bytes"] == (logical if chosen else 0), report
+        assert report["video_encoder_vaapi_uploads"] == report["video_encoder_vaapi_upload_bytes"] == 0, report
+        if mode == "vulkan":
+            assert report["composition_gpu_frames"] == frames, report
+            assert report["composition_gpu_nv12_frames"] == (frames if chosen else 0), report
+            assert report["composition_gpu_readback_logical_bytes"] == (logical if chosen else rgb), report
+            assert report["composition_gpu_readback_bytes"] == report["composition_gpu_readback_copy_bytes"] == (actual if chosen else rgb), report
+        captured[label] = tap.read_bytes()
+        assert len(captured[label]) == logical, (label, len(captured[label]), logical)
+    for label, preencode in captured.items():
+        assert difference(captured[f"{name}-off"], preencode)[0] <= (1 if eligible and label.endswith("-vulkan") else 0), label
+
+    def decode(label, path):
+        probe = json.loads(run(label + "-timing", ["ffprobe", "-v", "error", "-show_packets", "-show_streams",
+            "-show_entries", "packet=stream_index,pts,dts,duration:stream=codec_name,pix_fmt,color_range,color_space,color_transfer,color_primaries,time_base",
+            "-of", "json", path], environment=media_env).stdout)
+        video = probe["streams"][0]
+        assert video["codec_name"] == "h264" and video["pix_fmt"] == "yuv420p" and video["color_range"] == "tv", video
+        assert video["color_space"] == video["color_transfer"] == video["color_primaries"] == "bt709", video
+        packets = [packet for packet in probe["packets"] if packet["stream_index"] == 0]
+        assert len(packets) == frames and all(p["pts"] == p["dts"] == 40 * i and p["duration"] == 40
+                                              for i, p in enumerate(packets)), packets
+        raw = run(label + "-decoded", ["ffmpeg", "-v", "error", "-i", path, "-map", "0:v:0", "-fps_mode",
+            "passthrough", "-pix_fmt", "nv12", "-threads", "1", "-f", "rawvideo", "-"], environment=media_env).stdout
+        assert len(raw) == logical, (label, len(raw), logical)
+        pcm = run(label + "-audio", ["ffmpeg", "-v", "error", "-i", path, "-map", "0:a:0", "-f",
+                  "f32le", "-"], environment=media_env).stdout if samples else b""
+        assert len(pcm) == samples * 4, (label, len(pcm), samples)
+        return raw, pcm, probe
+
+    reference = decode(f"{name}-off", paths.pop(f"{name}-off"))
+    for label, path in paths.items():
+        output = decode(label, path)
+        assert output[1:] == reference[1:], label
+        maximum, p99, mean = difference(output[0], reference[0])
+        if eligible and label.endswith("-vulkan"):
+            # L1 CPU reference with +/-1 pre-encode controls reached 27/2/1.0.
+            assert maximum <= 32 and p99 <= 3 and mean <= 1.0, (label, maximum, p99, mean)
+        else:
+            assert maximum == 0, (label, maximum)
+        print(f"PASS {label}: {frames} frames, decoded max={maximum} p99={p99} mean={mean:.6f}, "
+              f"matched colour metadata, timestamps and {samples} PCM samples")
+
+
+if len(sys.argv) > 5 and sys.argv[5] == "--nv12":
+    presets = json.loads(run("presets", [cli, "edit", "render", "--preset", "list", "--json"]).stdout)
+    if "libx264" not in presets["presets"]["h264"]["registered_encoders"]:
+        print("libx264 unavailable for native NV12 delivery comparison")
+        sys.exit(77)
+    compare_nv12("overlap", cut, 20, 18, 9, 9 * rate // 25)
+    padded = copy.deepcopy(timeline)
+    padded["canvas"]["width"] = 22
+    compare_nv12("padded", save("padded", padded), 22, 18, 9, 9 * rate // 25)
+    short = copy.deepcopy(timeline)
+    short["canvas"]["height"] = 8
+    compare_nv12("short", save("short", short), 20, 8, 9, 9 * rate // 25, eligible=False)
+    for filename in ("live.yaml", "show.js"):
+        shutil.copyfile(repo / "doc/windows-sdk" / filename, root / filename)
+    compare_nv12("live", root / "live.yaml", 320, 192, 100, 0, allow=True)
+
+    off, _, _ = export("lossless-off", cut, "off")
+    vulkan, report, _ = export("lossless-vulkan", cut, "vulkan", environment=dict(env, FREEJ_EDITOR_GPU_NV12="1"))
+    assert report["video_encoder"] == "ffv1" and report["composition_gpu_nv12_frames"] == 0, report
+    assert report["composition_gpu_readback_bytes"] == 9 * 20 * 18 * 4, report
+    assert off.read_bytes() == vulkan.read_bytes(), "opt-in changed FFV1, PCM or timing"
+
+    destination = root / "cancelled-nv12.mkv"
+    previous = b"previous delivery bytes"
+    destination.write_bytes(previous)
+    _, report, log = export("cancelled-nv12", cut, "vulkan", preset="h264", status=2,
+                           environment=dict(env, FREEJ_H264_ENCODER="libx264", FREEJ_EDITOR_GPU_NV12="1",
+                                            FREEJ_TEST_EXPORT_FAULT="cancel-write", LD_PRELOAD=str(fault_hook)))
+    assert b"export fault cancel-write at picture 1" in log and report["error"]["code"] == "interrupted", report
+    assert destination.read_bytes() == previous and not list(root.glob(".cancelled-nv12.mkv.freej-*"))
+    print("PASS NV12 opt-in preserved lossless output and cancellation preserved the previous destination")
+    sys.exit(0)
 
 
 def compare(name, project, width, height, expected_draws, samples=0, allow=False, expected_pixels=None):

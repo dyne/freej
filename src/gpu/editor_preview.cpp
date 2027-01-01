@@ -55,7 +55,7 @@ public:
   }
 };
 FrameAdmission render_editor_preview(DeviceOwner &owner,std::uint64_t output,const freej_edit::SequencePreview &preview,
-                                    bool download,std::shared_ptr<const void> admission,unsigned slots) {
+                                    bool download,std::shared_ptr<const void> admission,unsigned slots,bool prefer_nv12) {
   if(!output || !preview.width || !preview.height || preview.width>8192 || preview.height>8192 || preview.draws.size()>128)return {{},"editor-extent"};
   for(const auto &draw:preview.draws) {
     if(!draw.source || !draw.coordinates || draw.draw.alpha.num<0 || draw.draw.alpha.den<1 || draw.draw.alpha.den<draw.draw.alpha.num ||
@@ -70,7 +70,7 @@ FrameAdmission render_editor_preview(DeviceOwner &owner,std::uint64_t output,con
       FrozenDraw frozen;frozen.frame=frame;frozen.image={frame->source_incarnation,epoch,frame->generation,frame->layout};sources.push_back(std::move(frozen));
     }
     auto &pool=owner.resources(epoch);
-    result=pool.begin(output,preview.width,preview.height,download,sources,true,slots,ResourcePool::Target::editor);
+    result=pool.begin(output,preview.width,preview.height,download,sources,true,slots,ResourcePool::Target::editor,prefer_nv12);
     if(!result.token)return;
     if(admission && !pool.retain_admission(result.token,std::move(admission))) {pool.cancel(result.token);result={{},"editor-admission"};return;}
     try {
@@ -87,14 +87,14 @@ FrameAdmission render_editor_preview(DeviceOwner &owner,std::uint64_t output,con
   });return result;
 }
 FrameAdmission submit_editor_picture(DeviceOwner &owner,std::uint64_t output,const freej_engine::CompositionLease &completed,
-                                    bool download,unsigned slots) {
+                                    bool download,unsigned slots,bool prefer_nv12) {
   if(!completed || completed->prepared_views.size()!=1 || !completed->views.empty())return {{},"editor-view"};
   const auto &prepared=completed->prepared_views.front();
   if(!prepared || prepared->request!=completed->request || std::strcmp(prepared->kind,"freej-editor-sequence"))
     return {{},"editor-stale"};
   const auto data=std::static_pointer_cast<const freej_edit::SequencePreview>(prepared->payload);
   if(!data || data->request!=completed->request)return {{},"editor-stale"};
-  return render_editor_preview(owner,output,*data,download,prepared,slots);
+  return render_editor_preview(owner,output,*data,download,prepared,slots,prefer_nv12);
 }
 EditorPreviewSession::EditorPreviewSession(DeviceOwner &owner,std::uint64_t output):owner_(owner),output_(output),epoch_(owner.generation()) {
   if(!DeviceOwner::is_native_thread() || !output_)throw std::invalid_argument("invalid preview owner/output");

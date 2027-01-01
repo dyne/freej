@@ -1,4 +1,6 @@
 #include "gpu/shader_registry.h"
+#include "gpu/rgb_to_nv12.h"
+#include "gpu/rgb_to_nv12_shader.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -37,5 +39,15 @@ int main(int argc, char** argv) {
         std::printf("%s: %zu bytes, stage=%u samplers=%u uniforms=%u\n", shader.name,
                     shader.info.code_size, shader.info.stage, shader.info.num_samplers, shader.info.num_uniform_buffers);
     }
-    std::printf("gpu-shader-linked: %zu controls passed\n", shaders.size() * 3);
+    auto compute = freej_gpu::nv12_compute_shader();
+    if (compute.code_size != sizeof(freej_gpu::rgb_to_nv12_spirv) ||
+        reinterpret_cast<std::uintptr_t>(compute.code) % 4 ||
+        std::memcmp(compute.code, freej_gpu::rgb_to_nv12_spirv, compute.code_size) ||
+        std::strcmp(compute.entrypoint, "main") || compute.format != SDL_GPU_SHADERFORMAT_SPIRV ||
+        compute.num_samplers != 1 || compute.num_uniform_buffers != 1 ||
+        compute.num_readwrite_storage_buffers != 1 || compute.num_readwrite_storage_textures ||
+        compute.num_readonly_storage_textures || compute.num_readonly_storage_buffers ||
+        compute.threadcount_x != 8 || compute.threadcount_y != 8 || compute.threadcount_z != 1 ||
+        compute.props) return 7;
+    std::printf("gpu-shader-linked: %zu graphics controls and NV12 compute layout passed\n", shaders.size() * 3);
 }

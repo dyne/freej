@@ -132,6 +132,7 @@ class H264Writer {
 public:
   struct Stats {
     std::int64_t submitted = 0;
+    std::int64_t nv12_input_copy_bytes = 0;
     std::int64_t vaapi_uploads = 0;
     std::int64_t vaapi_upload_bytes = 0;
     std::int64_t vaapi_upload_ns = 0;
@@ -162,6 +163,8 @@ public:
   void prepare(const H264Picture &picture) {
     if (prepared_ || drained_) throw std::logic_error("cannot prepare another H.264 picture");
     prepared_ = &converter_.prepare(picture);
+    if (picture.format == H264PixelFormat::nv12)
+      stats_.nv12_input_copy_bytes += std::int64_t(picture.width) * picture.height * 3 / 2;
   }
 
   void write(std::int64_t pts, std::int64_t duration) {

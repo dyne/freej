@@ -6,6 +6,7 @@
 #include <set>
 
 namespace freej_gpu {
+class Nv12Converter;
 struct FrameToken {
   std::uint64_t epoch=0, output=0, serial=0;
   explicit operator bool() const { return serial!=0; }
@@ -22,7 +23,7 @@ public:
   enum class Target { transient, history, editor };
   FrameAdmission begin(std::uint64_t output,unsigned width,unsigned height,bool download,
                        const std::vector<FrozenDraw>& sources,bool scratch=false,unsigned slots=2,
-                       Target kind=Target::transient);
+                       Target kind=Target::transient,bool prefer_nv12=false);
   using Encode=std::function<void(SDL_GPUCommandBuffer*,SDL_GPUTexture*,const std::vector<SDL_GPUTexture*>&)>;
   bool submit(FrameToken,const Encode&);
   using CompositeEncode=std::function<void(SDL_GPUCommandBuffer*,SDL_GPUTexture*,SDL_GPUTexture*,const std::vector<SDL_GPUTexture*>&)>;
@@ -43,7 +44,7 @@ public:
   bool retain_admission(FrameToken,std::shared_ptr<const void>);
   enum class Completion { failed, pending, ready };
   Completion completion(FrameToken);
-  bool read(FrameToken,std::vector<unsigned char>&);
+  bool read(FrameToken,std::vector<unsigned char>&,unsigned *nv12_stride=nullptr);
   bool materialize(FrameToken,std::vector<unsigned char>&); // Explicit CPU consumer, may wait.
   enum class Present { failed, deferred, submitted };
   Present present(FrameToken,SDL_Window*);
@@ -80,6 +81,7 @@ private:
   struct Output;
   struct Presentation;
   std::unique_ptr<Presentation> presentation_;
+  std::unique_ptr<Nv12Converter> nv12_;
   Slot *find(FrameToken);
   Slot *locate(FrameToken);
   void unpin_parent(Slot&);
