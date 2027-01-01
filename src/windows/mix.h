@@ -23,6 +23,10 @@ public:
   void add_filter(MixLayer layer, std::shared_ptr<FilterInstance> filter) {
     state_[std::size_t(layer)].filters.add(std::move(filter));
   }
+  bool plain_base() const {
+    const auto &base=state_[std::size_t(MixLayer::base)];
+    return base.visible && base.opacity==255 && base.effect==MixEffect::none && base.filters.empty();
+  }
   freej_mixer::Draw draw(MixLayer layer, freej_mixer::Draw frame, double seconds = 0) {
     auto &state = state_[std::size_t(layer)];
     frame.frame = state.filters.process(frame.frame, seconds);

@@ -5,6 +5,7 @@
 #include "../gpu/editor_review.h"
 #endif
 #include "../engine/frame_diagnostics.h"
+#include "../media/nv12.h"
 #include <layout_fit.h>
 #include <cstdlib>
 #include <iostream>
@@ -112,6 +113,74 @@ void Presenter::open(SDL_Window *window) {
   renderer.reset(create_display(window,selected_display()));
   if (!display_driver.empty())
     std::cerr << "FreeJ display=" << (renderer ? SDL_GetRendererName(renderer.get()) : "cpu") << '\n';
+}
+
+bool Presenter::supports_nv12() const {
+  if (!renderer) return false;
+  const char *driver=SDL_GetRendererName(renderer.get());
+  // SDL's Vulkan YCbCr sampler consumes the specified chroma location.
+  // Other renderers may expose NV12 but use a fixed chroma sampling rule.
+  if (!driver || std::string_view(driver)!="vulkan") return false;
+  auto *formats=static_cast<const SDL_PixelFormat *>(SDL_GetPointerProperty(
+      SDL_GetRendererProperties(renderer.get()),SDL_PROP_RENDERER_TEXTURE_FORMATS_POINTER,nullptr));
+  if (formats)
+    for (;*formats!=SDL_PIXELFORMAT_UNKNOWN;++formats)
+      if (*formats==SDL_PIXELFORMAT_NV12) return true;
+  return false;
+}
+
+bool Presenter::present_nv12(const std::shared_ptr<const freej_media::Nv12> &planes) {
+  // Keep cropped or odd textures on the plane-aware CPU view where sampling
+  // can retain the original coded coordinates across renderer backends.
+  if (!planes || !planes->valid() || !supports_nv12() ||
+      planes->left || planes->top || planes->right || planes->bottom ||
+      (planes->width&1) || (planes->height&1)) return false;
+  const auto base=planes->bt709 ?
+      (planes->full ? SDL_COLORSPACE_BT709_FULL : SDL_COLORSPACE_BT709_LIMITED) :
+      (planes->full ? SDL_COLORSPACE_BT601_FULL : SDL_COLORSPACE_BT601_LIMITED);
+  const auto chroma=planes->chroma==freej_media::Nv12::Chroma::center ? SDL_CHROMA_LOCATION_CENTER : SDL_CHROMA_LOCATION_LEFT;
+  const auto color=static_cast<SDL_Colorspace>(SDL_DEFINE_COLORSPACE(SDL_COLORSPACETYPE(base),SDL_COLORSPACERANGE(base),
+      SDL_COLORSPACEPRIMARIES(base),SDL_COLORSPACETRANSFER(base),SDL_COLORSPACEMATRIX(base),chroma));
+  const int w=int(planes->width),h=int(planes->height);
+  auto *r=renderer.get();
+  if (!plane_texture || plane_texture->w!=w || plane_texture->h!=h || plane_color!=color) {
+    const auto properties=SDL_CreateProperties();
+    if (!properties) return false;
+    const bool configured=SDL_SetNumberProperty(properties,SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER,color) &&
+      SDL_SetNumberProperty(properties,SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER,SDL_PIXELFORMAT_NV12) &&
+      SDL_SetNumberProperty(properties,SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER,SDL_TEXTUREACCESS_STREAMING) &&
+      SDL_SetNumberProperty(properties,SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER,w) &&
+      SDL_SetNumberProperty(properties,SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER,h);
+    plane_texture.reset(configured ? SDL_CreateTextureWithProperties(r,properties) : nullptr);
+    SDL_DestroyProperties(properties);
+    uploaded_planes.reset();
+    if (!plane_texture ||
+        SDL_GetNumberProperty(SDL_GetTextureProperties(plane_texture.get()),SDL_PROP_TEXTURE_COLORSPACE_NUMBER,0)!=color ||
+        !SDL_SetTextureBlendMode(plane_texture.get(),SDL_BLENDMODE_NONE) ||
+        !SDL_SetTextureScaleMode(plane_texture.get(),SDL_SCALEMODE_NEAREST)) {
+      plane_texture.reset();
+      return false;
+    }
+    plane_color=color;
+  }
+  int width,height;
+  if (!SDL_GetRenderOutputSize(r,&width,&height)) return false;
+  if (width<=0 || height<=0) return true;
+  namespace observation=freej_engine::observation;
+  observation::Phase presenting(observation::Stage::present);
+  if (uploaded_planes.lock()!=planes) {
+    observation::Phase upload(observation::Stage::transfer);
+    if (!SDL_UpdateNVTexture(plane_texture.get(),nullptr,planes->y.data(),w,planes->uv.data(),int(planes->pitch())))
+      return false;
+    upload.payload(planes->y.size()+planes->uv.size());
+    uploaded_planes=planes;
+  }
+  SDL_Rect box{0,0,width,height};contain_layout_rect(box,w,h);
+  const SDL_FRect dst{float(box.x),float(box.y),float(box.w),float(box.h)};
+  const bool presented=SDL_SetRenderDrawColor(r,0,0,0,255) && SDL_RenderClear(r) &&
+      SDL_RenderTexture(r,plane_texture.get(),nullptr,&dst) && SDL_RenderPresent(r);
+  if (presented) presenting.count(observation::Counter::calls,1);
+  return presented;
 }
 
 freej_show::Presentation Presenter::present(SDL_Window &window, SDL_Surface &canvas,

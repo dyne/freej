@@ -65,7 +65,8 @@ int main(int argc,char **argv)try {
   std::vector<std::uint32_t> expected;
   for(unsigned mode=0;mode<4;++mode) {
     MovieDecoder movie;MovieDecoder::DecodeOptions options;
-    options.vaapi=mode!=0;options.device="/freej-missing-render-node";
+    if (mode!=0) options.backend=freej_media::DecodeBackend::vaapi;
+    options.device="/freej-missing-render-node";
     check(movie.open(argv[1],options),movie.last_error());movie.set_plane_output(mode>=2);
     for(unsigned seek=0;seek<2;++seek) {
       if(seek)check(movie.seek(0),"seek0");

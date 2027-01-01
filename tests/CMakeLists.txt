@@ -55,6 +55,7 @@ if(NOT FREEJ_STRICT_STATIC AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_tests_properties(gpu-vaapi-frames PROPERTIES TIMEOUT 20)
 endif()
 add_executable(gpu-decode-policy-driver gpu/decode_policy.cpp)
+target_include_directories(gpu-decode-policy-driver PRIVATE "${PROJECT_BINARY_DIR}")
 target_link_libraries(gpu-decode-policy-driver PRIVATE freej_movie_dependencies)
 if(FREEJ_STRICT_STATIC)
     freej_link_static_profile(gpu-decode-policy-driver)
@@ -63,7 +64,8 @@ else()
 endif()
 add_test(NAME gpu-decode-policy COMMAND gpu-decode-policy-driver
     "${CMAKE_CURRENT_SOURCE_DIR}/show-replay/movie-av.mov")
-set_tests_properties(gpu-decode-policy PROPERTIES TIMEOUT 20)
+set_tests_properties(gpu-decode-policy PROPERTIES TIMEOUT 20
+    ENVIRONMENT "FREEJ_MOVIE_DECODE=vaapi;FREEJ_MOVIE_DEVICE=fixture")
 add_test(NAME gpu-decode-shader COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/decode_shader.py")
 set_tests_properties(gpu-decode-shader PROPERTIES TIMEOUT 20)
 add_executable(gpu-decode-planes-cpu-driver gpu/decode_planes_cpu.cpp)
@@ -111,10 +113,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(gpu-decode-staging-driver PRIVATE freej_movie_decoder)
     endif()
     target_link_options(gpu-decode-staging-driver PRIVATE "-Wl,--wrap=avcodec_receive_frame"
-        "-Wl,--wrap=av_hwframe_transfer_data" "-Wl,--wrap=avformat_open_input" "-Wl,--wrap=av_hwdevice_ctx_create")
+        "-Wl,--wrap=avcodec_send_packet" "-Wl,--wrap=av_hwframe_transfer_data"
+        "-Wl,--wrap=avformat_open_input" "-Wl,--wrap=av_hwdevice_ctx_create")
     add_test(NAME gpu-decode-interop COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/decode_interop.py"
         "$<TARGET_FILE:gpu-decode-staging-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-decode-interop")
     set_tests_properties(gpu-decode-interop PROPERTIES TIMEOUT 30)
+    add_test(NAME gpu-decode-midstream COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/decode_interop.py"
+        "$<TARGET_FILE:gpu-decode-staging-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-decode-midstream" midstream)
+    add_test(NAME gpu-decode-delayed-reference COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/decode_interop.py"
+        "$<TARGET_FILE:gpu-decode-staging-driver>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-decode-delayed-reference" delayed)
+    set_tests_properties(gpu-decode-midstream gpu-decode-delayed-reference PROPERTIES TIMEOUT 30)
 endif()
 set(editor_lifetime_gpu_args)
 add_executable(edit-lifetime-cpu-driver gpu/editor_lifetime.cpp)
@@ -166,6 +174,21 @@ add_test(NAME gpu-edit-offscreen COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURREN
     "${FREEJ_FREI0R_BUNDLE}/modules" ${editor_gpu_args})
 set_tests_properties(gpu-edit-offscreen PROPERTIES TIMEOUT 240)
 if(FREEJ_GPU_VULKAN_RESOLVED AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(gpu-editor-decode-driver gpu/editor_decode.cpp
+        "${PROJECT_SOURCE_DIR}/src/gpu/editor_preview.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gpu/device_policy.cpp")
+    set_target_properties(gpu-editor-decode-driver PROPERTIES ENABLE_EXPORTS TRUE)
+    target_include_directories(gpu-editor-decode-driver PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/include")
+    target_link_libraries(gpu-editor-decode-driver PRIVATE libfreej freej_gpu freej_movie_dependencies ${CMAKE_DL_LIBS})
+    if(FREEJ_USE_SYSTEM_MOZJS AND NOT FREEJ_STRICT_STATIC)
+        target_link_libraries(gpu-editor-decode-driver PRIVATE "-Wl,--push-state,--no-as-needed"
+            "$<TARGET_PROPERTY:PkgConfig::SYSTEM_MOZJS,INTERFACE_LINK_LIBRARIES>" "-Wl,--pop-state")
+    endif()
+    add_test(NAME gpu-editor-decode-seek COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu/editor_decode.py"
+        "$<TARGET_FILE:gpu-editor-decode-driver>" "$<TARGET_FILE:freej>" "${CMAKE_CURRENT_BINARY_DIR}/gpu-editor-decode-seek"
+        "${FREEJ_FREI0R_BUNDLE}/modules")
+    set_tests_properties(gpu-editor-decode-seek PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
     add_executable(gpu-editor-export-ring-driver gpu/editor_export_ring.cpp "${PROJECT_SOURCE_DIR}/src/gpu/editor_export.cpp"
         "${PROJECT_SOURCE_DIR}/src/gpu/editor_preview.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/resources.cpp"
         "${PROJECT_SOURCE_DIR}/src/gpu/upload.cpp" "${PROJECT_SOURCE_DIR}/src/gpu/device_owner.cpp"

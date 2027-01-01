@@ -4,6 +4,8 @@
 #include "../engine/show_tick.h"
 #include "../engine/vector_diagnostics.h"
 #include "movie_decoder.h"
+#include "../media/decode_policy.h"
+#include "../media/nv12.h"
 #include "mixer.h"
 #include "mix.h"
 #include <plugger.h>
@@ -232,12 +234,22 @@ struct Source {
   bool has_audio = false, ended = false;
   std::int64_t last_end = 0;
   std::size_t picture_limit = 64;
-  explicit Source(const std::string &path) : name(path) {
-    if (!decoder.open(path.c_str())) throw std::runtime_error("open movie '"+path+"': "+decoder.last_error());
+  std::string decode_diagnostic;
+  explicit Source(const std::string &path, freej_media::DecodeUse use) : name(path) {
+    const auto options=freej_media::decode_options(use);
+    if (!decoder.open(path.c_str(), options))
+      throw std::runtime_error("open movie '"+path+"': "+decoder.last_error());
+    decoder.set_plane_output(options.backend!=freej_media::DecodeBackend::software);
     if (decoder.width() <= 0 || decoder.height() <= 0) throw std::runtime_error("movie has no video: "+path);
     picture_limit = std::clamp<std::size_t>(64*1024*1024/
       (std::size_t(decoder.width())*decoder.height()*4), 2, 64);
   }
+  static void materialize(Decoder::Frame &frame) {
+    if (!frame.planes) return;
+    frame.pixels=frame.planes->rgb();
+    frame.planes.reset();
+  }
+  bool has_picture() const {return current.planes || !current.pixels.empty();}
   void pump(std::int64_t time, Audio *audio) {
     // Like VideoLayer::feed, always yield after a fixed amount of decode work.
     // A separate hard picture cap bounds pathological/interleaved input.
@@ -250,8 +262,25 @@ struct Source {
       if (!pictures.empty() && pictures.back().timestamp > time+250000 &&
           (!audio || !audio->stream || audio->ahead() >= 250000)) return;
       Decoder::Frame frame;
-      switch (decoder.next(frame)) {
+      const auto result = decoder.next(frame);
+      if (result == Decoder::Result::video || result == Decoder::Result::error) {
+        const auto report = decoder.decode_report();
+        if (report.requested) {
+          const auto diagnostic = report.pixel_format + ":" + report.device + ":" + report.reason;
+          if (diagnostic != decode_diagnostic) {
+            SDL_Log("Movie decode: format=%s hardware=%d device=%s staged=%llu reason=%s",
+                    report.pixel_format.c_str(), report.hardware, report.device.c_str(),
+                    static_cast<unsigned long long>(report.staged_frames), report.reason.c_str());
+            decode_diagnostic = diagnostic;
+          }
+        }
+      }
+      switch (result) {
       case Decoder::Result::video:
+        // The existing queue cap assumes four bytes per visible pixel. A
+        // deeply cropped coded surface can exceed that even in NV12.
+        if (frame.planes && frame.planes->y.size()+frame.planes->uv.size() >
+            std::size_t(decoder.width())*decoder.height()*4) materialize(frame);
         last_end = frame.timestamp+std::int64_t(million/std::max(1.0,decoder.frame_rate()));
         pictures.push_back(std::move(frame)); break;
       case Decoder::Result::audio:
@@ -269,9 +298,12 @@ struct Source {
       current = std::move(pictures.front()); pictures.pop_front();
     }
   }
+  freej_mixer::Frame cpu_picture() {
+    materialize(current);
+    return {current.pixels.data(), decoder.width(), decoder.height(), decoder.width()*4};
+  }
   freej_mixer::Draw draw(int width, int height, Uint8 opacity) {
-    return {{current.pixels.data(), decoder.width(), decoder.height(), decoder.width()*4},
-            {0,0,width,height}, LayoutFit::contain, opacity};
+    return {cpu_picture(),{0,0,width,height},LayoutFit::contain,opacity};
   }
 };
 #ifdef FREEJ_PLAYBACK_TESTING
@@ -298,9 +330,9 @@ void test_controls(MixControls &controls, std::int64_t clock) {
 int play(const std::string &base_path, const std::string &second_path, const std::string &overlay_path) {
   struct Cleanup { ~Cleanup() { SDL_Quit(); } } cleanup;
   try {
-    Source base(base_path);
+    Source base(base_path, freej_media::DecodeUse::interactive);
     std::unique_ptr<Source> second;
-    if (!second_path.empty()) second = std::make_unique<Source>(second_path);
+    if (!second_path.empty()) second = std::make_unique<Source>(second_path, freej_media::DecodeUse::interactive);
     check(SDL_Init(SDL_INIT_VIDEO), "initialize SDL video");
     freej_mixer::Surface overlay{nullptr, SDL_DestroySurface};
     if (!overlay_path.empty()) {
@@ -317,9 +349,8 @@ int play(const std::string &base_path, const std::string &second_path, const std
     check(bool(window), "create playback window");
     Presenter presenter;
     presenter.open(window.get());
-    freej_mixer::Surface surface{SDL_CreateSurface(base.decoder.width(), base.decoder.height(),
-        freej_mixer::pixel_format()), SDL_DestroySurface};
-    check(bool(surface), "create composition surface");
+    const bool allow_planes=!second && !overlay && !capture.trace.is_open() && presenter.supports_nv12();
+    freej_mixer::Surface surface{nullptr, SDL_DestroySurface};
     freej_mixer::Renderer mixer;
     MixControls controls;
 #ifdef FREEJ_PLAYBACK_TESTING
@@ -393,43 +424,50 @@ int play(const std::string &base_path, const std::string &second_path, const std
 #ifdef FREEJ_PLAYBACK_TESTING
       test_controls(controls, clock);
 #endif
-      check(SDL_ClearSurface(surface.get(),0,0,0,1), "clear composition surface");
-      std::vector<freej_mixer::Draw> draws;
-      if (!base.current.pixels.empty()) draws.push_back(controls.draw(MixLayer::base, base.draw(surface->w,surface->h,255), double(clock)/million));
-      if (second && !second->current.pixels.empty()) {
-        auto draw = second->draw(surface->w,surface->h,255);
-#ifdef FREEJ_PLAYBACK_TESTING
-        if (SDL_getenv("FREEJ_TEST_REFERENCE_PLACEMENT")) {
-          draw.destination = {1,1,4,2}; draw.fit = LayoutFit::stretch;
+      const bool native=allow_planes && controls.plain_base() && presenter.present_nv12(base.current.planes);
+      if (!native) {
+        if (!surface) {
+          surface.reset(SDL_CreateSurface(base.decoder.width(),base.decoder.height(),freej_mixer::pixel_format()));
+          check(bool(surface),"create composition surface");
         }
-#endif
-        draws.push_back(controls.draw(MixLayer::second,draw,double(clock)/million));
-      }
-      if (overlay) {
-        freej_mixer::Draw draw{{overlay->pixels, overlay->w, overlay->h, overlay->pitch},
-          {0,0,surface->w,surface->h}, LayoutFit::contain, 255, freej_mixer::Operation::source_alpha};
+        check(SDL_ClearSurface(surface.get(),0,0,0,1), "clear composition surface");
+        std::vector<freej_mixer::Draw> draws;
+        if (base.has_picture()) draws.push_back(controls.draw(MixLayer::base, base.draw(surface->w,surface->h,255), double(clock)/million));
+        if (second && second->has_picture()) {
+          auto draw = second->draw(surface->w,surface->h,255);
 #ifdef FREEJ_PLAYBACK_TESTING
-        if (SDL_getenv("FREEJ_TEST_REFERENCE_PLACEMENT")) {
-          draw.destination = {1,1,3,2}; draw.fit = LayoutFit::stretch;
-        }
+          if (SDL_getenv("FREEJ_TEST_REFERENCE_PLACEMENT")) {
+            draw.destination = {1,1,4,2}; draw.fit = LayoutFit::stretch;
+          }
 #endif
-        draws.push_back(controls.draw(MixLayer::overlay,draw,double(clock)/million));
+          draws.push_back(controls.draw(MixLayer::second,draw,double(clock)/million));
+        }
+        if (overlay) {
+          freej_mixer::Draw draw{{overlay->pixels, overlay->w, overlay->h, overlay->pitch},
+            {0,0,surface->w,surface->h}, LayoutFit::contain, 255, freej_mixer::Operation::source_alpha};
+#ifdef FREEJ_PLAYBACK_TESTING
+          if (SDL_getenv("FREEJ_TEST_REFERENCE_PLACEMENT")) {
+            draw.destination = {1,1,3,2}; draw.fit = LayoutFit::stretch;
+          }
+#endif
+          draws.push_back(controls.draw(MixLayer::overlay,draw,double(clock)/million));
+        }
+        if (const auto *error = mixer.render(surface.get(), draws)) throw std::runtime_error(error);
+        const auto [width, height, destination] = presenter.present(*window, *surface);
+        if (capture.trace && clock-last_capture >= 10000 && started) {
+          capture.trace << clock << ',' << (base.current.pixels.empty() ? -1 : base.current.timestamp) << ','
+            << (!second || second->current.pixels.empty() ? -1 : second->current.timestamp) << ','
+            << audio.queued() << ',' << audio.submitted << ','
+            << (base.current.pixels.empty() ? 0 : base.current.pixels[0]) << ','
+            << (!second || second->current.pixels.empty() ? 0 : second->current.pixels[0]) << ','
+            << width << ',' << height << ',' << destination.x << ',' << destination.y << ','
+            << destination.w << ',' << destination.h << '\n';
+          captured_pixels.resize(std::size_t(surface->w)*surface->h*4);
+          check(SDL_ConvertPixels(surface->w, surface->h, surface->format, surface->pixels,
+            surface->pitch, SDL_PIXELFORMAT_RGBA32, captured_pixels.data(), surface->w*4), "capture RGBA frame");
+          capture.frames.write(reinterpret_cast<const char *>(captured_pixels.data()),captured_pixels.size());
+          last_capture = clock;
       }
-      if (const auto *error = mixer.render(surface.get(), draws)) throw std::runtime_error(error);
-      const auto [width, height, destination] = presenter.present(*window, *surface);
-      if (capture.trace && clock-last_capture >= 10000 && started) {
-        capture.trace << clock << ',' << (base.current.pixels.empty() ? -1 : base.current.timestamp) << ','
-          << (!second || second->current.pixels.empty() ? -1 : second->current.timestamp) << ','
-          << audio.queued() << ',' << audio.submitted << ','
-          << (base.current.pixels.empty() ? 0 : base.current.pixels[0]) << ','
-          << (!second || second->current.pixels.empty() ? 0 : second->current.pixels[0]) << ','
-          << width << ',' << height << ',' << destination.x << ',' << destination.y << ','
-          << destination.w << ',' << destination.h << '\n';
-        captured_pixels.resize(std::size_t(surface->w)*surface->h*4);
-        check(SDL_ConvertPixels(surface->w, surface->h, surface->format, surface->pixels,
-          surface->pitch, SDL_PIXELFORMAT_RGBA32, captured_pixels.data(), surface->w*4), "capture RGBA frame");
-        capture.frames.write(reinterpret_cast<const char *>(captured_pixels.data()),captured_pixels.size());
-        last_capture = clock;
       }
       if (base.ended && base.pictures.empty() && clock >= base.last_end && !audio.queued()) {
         std::cerr << "freej: normal EOF; primary sound drained\n"; break;
@@ -555,8 +593,8 @@ struct ShowHost::State {
         const auto local=std::max<std::int64_t>(0,clock-layer->start_time);
         layer->movie->pump(local,layer==primary ? audio.get():nullptr);
         layer->movie->select(local);
-        if (layer->movie->current.pixels.empty()) continue;
-        frame={layer->movie->current.pixels.data(),layer->movie->decoder.width(),layer->movie->decoder.height(),layer->movie->decoder.width()*4};
+        if (!layer->movie->has_picture()) continue;
+        frame=layer->movie->cpu_picture();
       } else if (layer->image) {
         frame = {layer->image->pixels, layer->image->w, layer->image->h, layer->image->pitch};
       } else if (layer->drawing) {
@@ -658,7 +696,7 @@ ShowLayer *ShowHost::load(bool image,const std::string &file) {
       layer->width=layer->image->w;layer->height=layer->image->h;
       layer->operation=freej_mixer::Operation::source_alpha;
     } else {
-      layer->movie=std::make_unique<Source>(file);
+      layer->movie=std::make_unique<Source>(file,state_->output ? freej_media::DecodeUse::reference : freej_media::DecodeUse::live);
       layer->width=layer->movie->decoder.width();layer->height=layer->movie->decoder.height();
     }
     result = state_->own(std::move(layer));

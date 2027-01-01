@@ -36,6 +36,7 @@
 #endif
 
 #include "media/movie_decoder.h"
+#include "media/decode_policy.h"
 #include "media/movie_registration.h"
 #include "media/nv12.h"
 #include "engine/live_viewport.h"
@@ -93,19 +94,12 @@ bool VideoLayer::_init() { return true; }
 bool VideoLayer::open(const char *file) {
   std::unique_ptr<freej_media::MovieDecoder> decoder(new freej_media::MovieDecoder);
   freej_media::MovieDecoder::DecodeOptions options;
-#if !defined(FREEJ_STRICT_STATIC) && !defined(__EMSCRIPTEN__)
-  const char *policy = std::getenv("FREEJ_MOVIE_DECODE");
-  if (policy && std::string(policy) != "off") {
-    if (std::string(policy) != "vaapi") {
-      error("VideoLayer: FREEJ_MOVIE_DECODE expects off or vaapi");
-      return false;
-    }
-    options.vaapi = true;
-    const char *device = std::getenv("FREEJ_MOVIE_DEVICE");
-    if (device)
-      options.device = device;
+  try {
+    options = freej_media::decode_options(freej_media::DecodeUse::live);
+  } catch (const std::invalid_argument &invalid) {
+    error("VideoLayer: %s", invalid.what());
+    return false;
   }
-#endif
   if (!decoder->open(file, options)) {
     error("VideoLayer: cannot open '%s': %s", file ? file : "(null)",
           decoder->last_error().c_str());
@@ -185,7 +179,7 @@ void *VideoLayer::feed() {
   {
     std::lock_guard<Layer> state_lock(*this);
     std::lock_guard<Linklist<FilterInstance>> filter_lock(filters);
-    plane_output=publication && p.decode_options.vaapi && screen &&
+    plane_output=publication && p.decode_options.backend != freej_media::DecodeBackend::software && screen &&
       freej_engine::live_viewport_attached(*screen) && !filters.len();
   }
   p.decoder->set_plane_output(plane_output);
@@ -243,18 +237,20 @@ void *VideoLayer::feed() {
   // of decoded audio frames handed off before the worker yields.
   for (int work = 0; work < 32; ++work) {
     const auto result = p.decoder->next(p.frame);
-    if (result == Result::video) {
-      if (p.decode_options.vaapi) {
+    if (result == Result::video || result == Result::error) {
+      if (p.decode_options.backend != freej_media::DecodeBackend::software) {
         const auto report = p.decoder->decode_report();
-        const auto diagnostic = report.pixel_format + ":" + report.reason;
+        const auto diagnostic = report.pixel_format + ":" + report.device + ":" + report.reason;
         if (diagnostic != p.decode_diagnostic) {
-          warning("VideoLayer decode: format=%s hardware=%d staged=%llu imported=%llu import=%s reason=%s",
-                  report.pixel_format.c_str(), report.hardware,
+          warning("VideoLayer decode: format=%s hardware=%d device=%s staged=%llu imported=%llu import=%s reason=%s",
+                  report.pixel_format.c_str(), report.hardware, report.device.c_str(),
                   static_cast<unsigned long long>(report.staged_frames),
                   static_cast<unsigned long long>(report.imported_frames), report.import_reason, report.reason.c_str());
           p.decode_diagnostic = diagnostic;
         }
       }
+    }
+    if (result == Result::video) {
       p.position = p.frame.timestamp;
       p.planes=std::move(p.frame.planes);
       if(p.planes)p.pixels.clear();

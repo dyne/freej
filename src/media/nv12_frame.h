@@ -1,6 +1,7 @@
 #pragma once
 #include "nv12.h"
 extern "C" {
+#include <libavcodec/codec_par.h>
 #include <libavutil/frame.h>
 }
 namespace freej_media {
@@ -29,7 +30,8 @@ inline __attribute__((visibility("hidden"))) bool nv12_rows(const AVFrame &f,int
   if(delta>end-data)return false;
   return bytes<=end-data-delta;
 }
-inline __attribute__((visibility("hidden"))) Nv12Input copy_nv12(const AVFrame &source,unsigned width,unsigned height) {
+inline __attribute__((visibility("hidden"))) Nv12Input copy_nv12(const AVFrame &source,unsigned width,unsigned height,
+    const AVCodecParameters *stream=nullptr) {
   if(source.width<=0 || source.height<=0)
     return {{},"nv12-extent",true};
   const unsigned w=source.width,h=source.height,pitch=((w+1)/2)*2;
@@ -55,16 +57,24 @@ inline __attribute__((visibility("hidden"))) Nv12Input copy_nv12(const AVFrame &
       AV_FRAME_DATA_DYNAMIC_HDR_PLUS,AV_FRAME_DATA_DYNAMIC_HDR_VIVID,AV_FRAME_DATA_DOVI_RPU_BUFFER,
       AV_FRAME_DATA_DOVI_METADATA,AV_FRAME_DATA_ICC_PROFILE})
     if(av_frame_get_side_data(&source,kind))return {{},"nv12-hdr-or-profile-fallback",false};
-  const bool matrix=source.colorspace==AVCOL_SPC_UNSPECIFIED || source.colorspace==AVCOL_SPC_BT709 ||
-    source.colorspace==AVCOL_SPC_BT470BG || source.colorspace==AVCOL_SPC_SMPTE170M;
-  const bool transfer=source.color_trc==AVCOL_TRC_UNSPECIFIED || source.color_trc==AVCOL_TRC_BT709 ||
-    source.color_trc==AVCOL_TRC_GAMMA22 || source.color_trc==AVCOL_TRC_GAMMA28 ||
-    source.color_trc==AVCOL_TRC_SMPTE170M || source.color_trc==AVCOL_TRC_IEC61966_2_1;
-  const bool primaries=source.color_primaries==AVCOL_PRI_UNSPECIFIED || source.color_primaries==AVCOL_PRI_BT709 ||
-    source.color_primaries==AVCOL_PRI_BT470BG || source.color_primaries==AVCOL_PRI_SMPTE170M;
-  const bool chroma=source.chroma_location==AVCHROMA_LOC_UNSPECIFIED ||
-    source.chroma_location==AVCHROMA_LOC_LEFT || source.chroma_location==AVCHROMA_LOC_CENTER;
-  const bool range=source.color_range==AVCOL_RANGE_UNSPECIFIED || source.color_range==AVCOL_RANGE_MPEG || source.color_range==AVCOL_RANGE_JPEG;
+  if(stream)
+    for(auto kind:{AV_PKT_DATA_MASTERING_DISPLAY_METADATA,AV_PKT_DATA_CONTENT_LIGHT_LEVEL,
+        AV_PKT_DATA_DYNAMIC_HDR10_PLUS,AV_PKT_DATA_DOVI_CONF,AV_PKT_DATA_ICC_PROFILE})
+      if(av_packet_side_data_get(stream->coded_side_data,stream->nb_coded_side_data,kind))
+        return {{},"nv12-hdr-or-profile-fallback",false};
+  const auto space=stream && source.colorspace==AVCOL_SPC_UNSPECIFIED ? stream->color_space : source.colorspace;
+  const auto trc=stream && source.color_trc==AVCOL_TRC_UNSPECIFIED ? stream->color_trc : source.color_trc;
+  const auto prim=stream && source.color_primaries==AVCOL_PRI_UNSPECIFIED ? stream->color_primaries : source.color_primaries;
+  const auto location=stream && source.chroma_location==AVCHROMA_LOC_UNSPECIFIED ? stream->chroma_location : source.chroma_location;
+  const auto levels=stream && source.color_range==AVCOL_RANGE_UNSPECIFIED ? stream->color_range : source.color_range;
+  const bool matrix=space==AVCOL_SPC_UNSPECIFIED || space==AVCOL_SPC_BT709 ||
+    space==AVCOL_SPC_BT470BG || space==AVCOL_SPC_SMPTE170M;
+  const bool transfer=trc==AVCOL_TRC_UNSPECIFIED || trc==AVCOL_TRC_BT709 || trc==AVCOL_TRC_GAMMA22 ||
+    trc==AVCOL_TRC_GAMMA28 || trc==AVCOL_TRC_SMPTE170M || trc==AVCOL_TRC_IEC61966_2_1;
+  const bool primaries=prim==AVCOL_PRI_UNSPECIFIED || prim==AVCOL_PRI_BT709 ||
+    prim==AVCOL_PRI_BT470BG || prim==AVCOL_PRI_SMPTE170M;
+  const bool chroma=location==AVCHROMA_LOC_UNSPECIFIED || location==AVCHROMA_LOC_LEFT || location==AVCHROMA_LOC_CENTER;
+  const bool range=levels==AVCOL_RANGE_UNSPECIFIED || levels==AVCOL_RANGE_MPEG || levels==AVCOL_RANGE_JPEG;
   if(!matrix || !transfer || !primaries || !chroma || !range)return {};
   AVFrame *retained=av_frame_clone(&source);
   if(!retained)return {{},"nv12-retain",true};
@@ -73,8 +83,9 @@ inline __attribute__((visibility("hidden"))) Nv12Input copy_nv12(const AVFrame &
   planes->width=w;planes->height=h;
   planes->left=source.crop_left;planes->right=source.crop_right;
   planes->top=source.crop_top;planes->bottom=source.crop_bottom;
-  planes->bt709=source.colorspace==AVCOL_SPC_BT709;
-  planes->full=source.color_range==AVCOL_RANGE_JPEG;
+  planes->bt709=space==AVCOL_SPC_BT709;
+  planes->full=levels==AVCOL_RANGE_JPEG;
+  planes->chroma=location==AVCHROMA_LOC_CENTER ? Nv12::Chroma::center : Nv12::Chroma::left;
   planes->y.resize(std::size_t(w)*h);planes->uv.resize(std::size_t(pitch)*((h+1)/2));
   for(unsigned row=0;row<h;++row)
     std::copy_n(retained->data[0]+std::ptrdiff_t(row)*retained->linesize[0],w,planes->y.data()+std::size_t(row)*w);

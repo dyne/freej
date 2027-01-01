@@ -20,8 +20,12 @@ std::shared_ptr<freej_engine::CompositionSource> title_source(const Project &pro
     std::shared_ptr<freej_engine::CompositionSource> source,bool transparent=false);
 std::shared_ptr<freej_engine::CompositionSource> sequence_source(const Project &project,
     const SequenceLayout &layout,bool delivery_color,bool include_audio=true,bool transparent=false);
+std::shared_ptr<freej_engine::CompositionSource> sequence_source(const Project &project,
+    const SequenceLayout &layout,bool delivery_color,bool include_audio,bool transparent,freej_media::DecodeUse decode_use);
 std::shared_ptr<freej_engine::CompositionSource> review_picture_source(const Project &project,const SequenceLayout &layout,
     bool transparent=false);
+std::shared_ptr<freej_engine::CompositionSource> review_picture_source(const Project &project,const SequenceLayout &layout,
+    bool transparent,freej_media::DecodeUse decode_use);
 // Project must outlive the context-local source and its settled preparation.
 std::shared_ptr<freej_engine::CompositionSource> project_source(const Project &project);
 std::shared_ptr<freej_engine::CompositionSource> project_source(const Project &project,

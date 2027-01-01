@@ -549,11 +549,13 @@ PackedRgb scale_lanczos(Scaler &scaler,const VideoPicture &pic,const SequenceCli
 
 class SequenceSource final : public SequencePreviewSource {
 public:
-  SequenceSource(const Project &p,const SequenceLayout &layout,bool delivery_color,bool include_audio,bool transparent)
-    :p_(p),layout_(layout),pictures_(p.clips.size()),indices_(p.clips.size(),-1),readers_(p.clips.size()),
+  SequenceSource(const Project &p,const SequenceLayout &layout,bool delivery_color,bool include_audio,bool transparent,
+      freej_media::DecodeUse decode_use)
+    :p_(p),layout_(layout),pictures_(p.clips.size()),movie_planes_(p.clips.size()),indices_(p.clips.size(),-1),readers_(p.clips.size()),
      shows_(p.clips.size()),show_pictures_(p.clips.size()),
-      mixer_handles_ready_(p.mixers.size()),delivery_color_(delivery_color),transparent_(transparent) {
-    preview_reason_=sequence_preview_reason(p,layout,delivery_color);
+      mixer_handles_ready_(p.mixers.size()),delivery_color_(delivery_color),transparent_(transparent),decode_use_(decode_use) {
+    preview_reason_=sequence_preview_reason(p,layout,delivery_color,false,freej_gpu::configured_editor_budget(),
+        decode_use_==freej_media::DecodeUse::interactive);
     preview_stores_.resize(p.clips.size());preview_indices_.resize(p.clips.size(),-1);
     require_sequence_scripts(p);
     if (include_audio && p.audio_channels) mix_.emplace(p);
@@ -566,7 +568,10 @@ public:
     auto stats=preview_stats_;
     for(std::size_t n=0;n<preview_stores_.size();++n) {
       if(readers_[n])++stats.cached_readers;
-      if(preview_stores_[n])if(auto frame=preview_stores_[n]->acquire()) {++stats.cached_sources;stats.cached_source_bytes+=frame->pixels.size()*4;}
+      if(preview_stores_[n])if(auto frame=preview_stores_[n]->acquire()) {
+        ++stats.cached_sources;
+        stats.cached_source_bytes+=frame->planes ? frame->planes->y.size()+frame->planes->uv.size() : frame->pixels.size()*4;
+      }
     }
     return stats;
   }
@@ -586,25 +591,35 @@ public:
       check();prepare_pixels(request,draw.clip,check,control.stop);
       const auto &pic=pictures_[draw.clip];
       const auto &show=show_pictures_[draw.clip];
+      const auto &planes=movie_planes_[draw.clip];
       const auto &stream=p_.clips[draw.clip].source.streams.at(p_.clips[draw.clip].stream);
       if(pic.width<1 || pic.height<1 || pic.width>8192 || pic.height>8192 ||
           pic.width!=std::get<std::int64_t>(stream.at("width").value) || pic.height!=std::get<std::int64_t>(stream.at("height").value) ||
-          (!show && pic.rgb.size()!=std::size_t(pic.width)*pic.height*3))
+          (!show && !planes && pic.rgb.size()!=std::size_t(pic.width)*pic.height*3))
         throw Error("media_error","/preview","source geometry changed");
       auto &store=preview_stores_[draw.clip];if(!store)store=std::make_unique<freej_engine::FrameStore>();
       if(preview_indices_[draw.clip]!=indices_[draw.clip]) {
-        auto frame=std::make_shared<freej_engine::Frame>();
-        frame->layout={unsigned(pic.width),unsigned(pic.height),std::size_t(pic.width)*4,freej_engine::FrameFormat::rgba32};
-        frame->pixels.resize(std::size_t(pic.width)*pic.height);
-        for(std::size_t i=0;i<frame->pixels.size();++i) {
-          if(i%4096==0)check();
-          if (show) frame->pixels[i]=show->pixels[i]|0xff000000u;
-          else {
-            const auto *rgb=pic.rgb.data()+i*3;
-            frame->pixels[i]=0xff000000u|(std::uint32_t(rgb[0])<<16)|(std::uint32_t(rgb[1])<<8)|rgb[2];
+        std::shared_ptr<freej_engine::Frame> frame;
+        if (planes) {
+          frame=store->prepare_planes(planes);
+          if(!frame) throw Error("media_error","/preview","invalid owned decoder planes");
+          ++preview_stats_.plane_publications;
+          preview_stats_.plane_bytes+=planes->y.size()+planes->uv.size();
+        } else {
+          frame=std::make_shared<freej_engine::Frame>();
+          frame->layout={unsigned(pic.width),unsigned(pic.height),std::size_t(pic.width)*4,freej_engine::FrameFormat::rgba32};
+          frame->pixels.resize(std::size_t(pic.width)*pic.height);
+          for(std::size_t i=0;i<frame->pixels.size();++i) {
+            if(i%4096==0)check();
+            if (show) frame->pixels[i]=show->pixels[i]|0xff000000u;
+            else {
+              const auto *rgb=pic.rgb.data()+i*3;
+              frame->pixels[i]=0xff000000u|(std::uint32_t(rgb[0])<<16)|(std::uint32_t(rgb[1])<<8)|rgb[2];
+            }
           }
+          preview_stats_.source_pixels+=frame->pixels.size();
         }
-        preview_stats_.source_pixels+=frame->pixels.size();store->publish(std::move(frame));preview_indices_[draw.clip]=indices_[draw.clip];
+        store->publish(std::move(frame));preview_indices_[draw.clip]=indices_[draw.clip];
       }
       // Separable nearest maps preserve host double rounding exactly without
       // preparing any canvas pixels. Rotation exchanges the two source axes.
@@ -661,6 +676,7 @@ public:
     for(auto &reader:readers_) reader.reset();
     for(auto &show:shows_) show.reset();
     for(auto &picture:show_pictures_) picture.reset();
+    for(auto &planes:movie_planes_) planes.reset();
     std::fill(indices_.begin(),indices_.end(),-1);
     for(auto &pic:pictures_) pic={};
     for(auto &store:preview_stores_)store.reset();std::fill(preview_indices_.begin(),preview_indices_.end(),-1);
@@ -671,6 +687,7 @@ private:
     readers_[n].reset();
     shows_[n].reset();
     show_pictures_[n].reset();
+    movie_planes_[n].reset();
     pictures_[n]={};indices_[n]=-1;
     preview_stores_[n].reset();preview_indices_[n]=-1;
   }
@@ -759,8 +776,17 @@ private:
         const auto &frames=c.preview_video ? c.preview_video->frames() : c.video_frames();
         auto index=frame_at_source(draw.source_time,frames);
         if (index!=indices_[n]) {
-          if (!readers_[n]) readers_[n]=std::make_unique<PictureReader>(c.source.input_path(),c.stream);
-          pictures_[n]=readers_[n]->read(frames,index,[&]{if(check) check();return false;},delivery_color_);
+          if (!readers_[n]) readers_[n]=std::make_unique<PictureReader>(c.source.input_path(),c.stream,decode_use_);
+          const auto cancelled=[&]{if(check) check();return false;};
+          if (decode_use_==freej_media::DecodeUse::interactive && !delivery_color_) {
+            auto view=readers_[n]->read_preview(frames,index,cancelled);
+            preview_stats_.decode_staged+=view.staged_frames;
+            preview_stats_.decode_staged_preroll+=view.staged_preroll;
+            pictures_[n]=std::move(view.picture);
+            movie_planes_[n]=std::move(view.planes);
+          } else {
+            pictures_[n]=readers_[n]->read(frames,index,cancelled,delivery_color_);
+          }
           indices_[n]=index;
         }
         if (ready.owns_lock()) ready.unlock();
@@ -790,6 +816,15 @@ private:
         return;
       }
       prepare_pixels(request,n,check,stop);
+      if (const auto &planes=movie_planes_[n]; planes && pictures_[n].rgb.empty()) {
+        std::vector<std::uint8_t> rgb(std::size_t(planes->visible_width())*planes->visible_height()*3);
+        planes->each_rgb([&](std::size_t i,unsigned r,unsigned g,unsigned b) {
+          if (check && i%4096==0) check();
+          rgb[i*3]=r;rgb[i*3+1]=g;rgb[i*3+2]=b;
+        });
+        pictures_[n].rgb=std::move(rgb);
+        ++preview_stats_.cpu_plane_materializations;
+      }
       const auto &pic=pictures_[n];
       const auto &show=show_pictures_[n];
       // Extend the input's edge envelope over its trimmed handle. Existing
@@ -916,6 +951,7 @@ private:
   std::vector<std::unique_ptr<freej_engine::FrameStore>> preview_stores_;
   std::vector<std::int64_t> preview_indices_;
   std::vector<VideoPicture> pictures_;
+  std::vector<std::shared_ptr<const freej_media::Nv12>> movie_planes_;
   std::vector<std::int64_t> indices_;
   std::vector<std::unique_ptr<PictureReader>> readers_;
   std::vector<std::unique_ptr<TimelineShow>> shows_;
@@ -927,6 +963,7 @@ private:
   Scaler scaler_{nullptr,sws_freeContext};
   std::optional<AudioWindow> mix_;
   bool delivery_color_,transparent_;
+  freej_media::DecodeUse decode_use_;
 };
 }
 
@@ -940,11 +977,12 @@ freej_engine::FrameLease materialize_sequence_preview(const SequencePreview &pre
   frame->pixels.resize(std::size_t(preview.width)*preview.height,preview.transparent?0u:0xff000000u);
   for(const auto &item:preview.draws) {
     if(!item.draw.alpha.num)continue;
+    const auto source=freej_engine::FrameAccess::cpu(item.source);
     for(unsigned y=0;y<preview.height;++y) {
       check_preview_interrupt();
       for(unsigned x=0;x<preview.width;++x) {
         int sx,sy;if(!item.draw.placement.sample(x,y,sx,sy))continue;
-        const auto value=item.source->pixels.at(std::size_t(sy)*item.source->layout.width+sx);
+        const auto value=source->pixels.at(std::size_t(sy)*source->layout.width+sx);
         const std::uint8_t rgb[]={std::uint8_t(value>>16),std::uint8_t(value>>8),std::uint8_t(value)};
         blend_rgb(frame->pixels[std::size_t(y)*preview.width+x],rgb,item.draw.alpha);
       }
@@ -1287,6 +1325,10 @@ Json sequence_explain(const Project &p,std::int64_t index) {
 }
 std::shared_ptr<freej_engine::CompositionSource> sequence_source(const Project &p,const SequenceLayout &layout,
     bool delivery_color,bool include_audio,bool transparent) {
-  return std::make_shared<SequenceSource>(p,layout,delivery_color,include_audio,transparent);
+  return sequence_source(p,layout,delivery_color,include_audio,transparent,freej_media::DecodeUse::reference);
+}
+std::shared_ptr<freej_engine::CompositionSource> sequence_source(const Project &p,const SequenceLayout &layout,
+    bool delivery_color,bool include_audio,bool transparent,freej_media::DecodeUse decode_use) {
+  return std::make_shared<SequenceSource>(p,layout,delivery_color,include_audio,transparent,decode_use);
 }
 }
