@@ -1,3 +1,5 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
 #include <metal_stdlib>
 #include <simd/simd.h>
 
@@ -17,6 +19,26 @@ struct main0_out
     float4 pixel [[color(0)]];
 };
 
+static inline __attribute__((always_inline))
+int4 linearBytes(thread const int2& at, constant Placement& placement, texture2d<float> image, sampler imageSmplr)
+{
+    int2 stepSize = placement._inverse.xw;
+    int2 size = placement.base_size.zw;
+    int2 point = clamp((((stepSize + int2(1)) / int2(2)) - int2(32768)) + (at * stepSize), int2(0), (size - int2(1)) * int2(65536));
+    int2 lo = point >> int2(16);
+    int2 hi = min((lo + int2(1)), (size - int2(1)));
+    lo += placement.base_size.xy;
+    hi += placement.base_size.xy;
+    int2 weight = (point >> int2(9)) & int2(127);
+    int4 a = int4(round(image.read(uint2(lo), 0) * 255.0));
+    int4 b = int4(round(image.read(uint2(int2(lo.x, hi.y)), 0) * 255.0));
+    int4 c = int4(round(image.read(uint2(int2(hi.x, lo.y)), 0) * 255.0));
+    int4 d = int4(round(image.read(uint2(hi), 0) * 255.0));
+    int4 left = (a * int4(128 - weight.y)) + (b * int4(weight.y));
+    int4 right = (c * int4(128 - weight.y)) + (d * int4(weight.y));
+    return ((left * int4(128 - weight.x)) + (right * int4(weight.x))) >> int4(14);
+}
+
 fragment main0_out main0(constant Placement& placement [[buffer(0)]], texture2d<float> image [[texture(0)]], texture2d<float> previous [[texture(1)]], sampler imageSmplr [[sampler(0)]], sampler previousSmplr [[sampler(1)]], float4 gl_FragCoord [[position]])
 {
     main0_out out = {};
@@ -27,45 +49,45 @@ fragment main0_out main0(constant Placement& placement [[buffer(0)]], texture2d<
         int2 size = placement.base_size.zw;
         int flags = placement.origin_mode_flip.w;
         int turns = flags & 3;
-        int2 _58;
+        int2 _214;
         if ((turns & 1) != 0)
         {
-            _58 = size.yx;
+            _214 = size.yx;
         }
         else
         {
-            _58 = size;
+            _214 = size;
         }
-        int2 oriented = _58;
+        int2 oriented = _214;
         int2 texel = (((int2(2) * at) + int2(1)) * oriented) / (int2(2) * placement._inverse.xy);
-        int2 _82;
+        int2 _238;
         if (turns == 1)
         {
-            _82 = int2(texel.y, (size.y - 1) - texel.x);
+            _238 = int2(texel.y, (size.y - 1) - texel.x);
         }
         else
         {
-            int2 _99;
+            int2 _253;
             if (turns == 2)
             {
-                _99 = (size - int2(1)) - texel;
+                _253 = (size - int2(1)) - texel;
             }
             else
             {
-                int2 _110;
+                int2 _264;
                 if (turns == 3)
                 {
-                    _110 = int2((size.x - 1) - texel.y, texel.x);
+                    _264 = int2((size.x - 1) - texel.y, texel.x);
                 }
                 else
                 {
-                    _110 = texel;
+                    _264 = texel;
                 }
-                _99 = _110;
+                _253 = _264;
             }
-            _82 = _99;
+            _238 = _253;
         }
-        source = _82;
+        source = _238;
         if ((flags & 4) != 0)
         {
             source.x = (size.x - 1) - source.x;
@@ -89,7 +111,17 @@ fragment main0_out main0(constant Placement& placement [[buffer(0)]], texture2d<
         }
         return out;
     }
-    if (placement.origin_mode_flip.z != 0)
+    bool _391 = placement.origin_mode_flip.z != 0;
+    bool _397;
+    if (_391)
+    {
+        _397 = placement.origin_mode_flip.z != 4;
+    }
+    else
+    {
+        _397 = _391;
+    }
+    if (_397)
     {
         source = (int2((placement._inverse.x * at.x) + (placement._inverse.y * at.y), (placement._inverse.z * at.x) + (placement._inverse.w * at.y)) + placement.base_size.xy) >> int2(16);
     }
@@ -102,31 +134,39 @@ fragment main0_out main0(constant Placement& placement [[buffer(0)]], texture2d<
         source.y = (placement.base_size.w - 1) - source.y;
     }
     int4 sampleBytes = int4(0);
-    bool _309 = all(source >= int2(0));
-    bool _318;
-    if (_309)
+    if (placement.origin_mode_flip.z == 4)
     {
-        _318 = all(source < placement.base_size.zw);
+        int2 param = at;
+        sampleBytes = linearBytes(param, placement, image, imageSmplr);
     }
     else
     {
-        _318 = _309;
+        bool _469 = all(source >= int2(0));
+        bool _478;
+        if (_469)
+        {
+            _478 = all(source < placement.base_size.zw);
+        }
+        else
+        {
+            _478 = _469;
+        }
+        if (_478)
+        {
+            sampleBytes = int4(round(image.read(uint2(source), 0) * 255.0));
+        }
     }
-    if (_318)
+    bool _490 = placement.blend.x == 0;
+    bool _496;
+    if (_490)
     {
-        sampleBytes = int4(round(image.read(uint2(source), 0) * 255.0));
-    }
-    bool _330 = placement.blend.x == 0;
-    bool _336;
-    if (_330)
-    {
-        _336 = placement.blend.z == 255;
+        _496 = placement.blend.z == 255;
     }
     else
     {
-        _336 = _330;
+        _496 = _490;
     }
-    if (_336)
+    if (_496)
     {
         out.pixel = float4(float3(sampleBytes.xyz) / float3(255.0), 1.0);
         return out;
@@ -162,38 +202,38 @@ fragment main0_out main0(constant Placement& placement [[buffer(0)]], texture2d<
     {
         if (placement.blend.x != 0)
         {
-            int _444;
+            int _604;
             if (placement.blend.x == 1)
             {
-                _444 = placement.blend.y;
+                _604 = placement.blend.y;
             }
             else
             {
-                _444 = sampleBytes.w;
+                _604 = sampleBytes.w;
             }
-            int alpha_1 = _444;
+            int alpha_1 = _604;
             after = ((after * int4(alpha_1)) + (before * int4(255 - alpha_1))) / int4(255);
             if (placement.blend.x == 1)
             {
                 after.w = 255;
                 if ((placement.blend.w == 0) && (alpha_1 == 128))
                 {
-                    int3 _486 = (sampleBytes.xyz + before.xyz) / int3(2);
-                    after.x = _486.x;
-                    after.y = _486.y;
-                    after.z = _486.z;
+                    int3 _645 = (sampleBytes.xyz + before.xyz) / int3(2);
+                    after.x = _645.x;
+                    after.y = _645.y;
+                    after.z = _645.z;
                 }
-                bool _498 = (placement.blend.w == 1) && (alpha_1 != 255);
-                bool _515;
-                if (_498)
+                bool _657 = (placement.blend.w == 1) && (alpha_1 != 255);
+                bool _674;
+                if (_657)
                 {
-                    _515 = (int(gl_FragCoord.x) - placement.clip.x) >= (placement.clip.y - (placement.clip.y % 4));
+                    _674 = (int(gl_FragCoord.x) - placement.clip.x) >= (placement.clip.y - (placement.clip.y % 4));
                 }
                 else
                 {
-                    _515 = _498;
+                    _674 = _657;
                 }
-                if (_515)
+                if (_674)
                 {
                     after.x = before.xyw.x;
                     after.y = before.xyw.y;

@@ -62,6 +62,17 @@ foreach(diagnostics_case IN ITEMS disabled wide paths)
     add_test(NAME frame-diagnostics-${diagnostics_case} COMMAND frame-diagnostics-driver ${diagnostics_case})
     set_tests_properties(frame-diagnostics-${diagnostics_case} PROPERTIES TIMEOUT 20)
 endforeach()
+# Opt in on a machine with a real Vulkan display. Headless CI uses SDL dummy.
+if(FREEJ_GPU_VULKAN_RESOLVED)
+    add_executable(windows-live-placement EXCLUDE_FROM_ALL live-placement.cpp
+        ../../src/geometry.cpp ../../src/engine/frame_storage.cpp
+        ../../src/gpu/device_owner.cpp ../../src/gpu/device_policy.cpp
+        ../../src/gpu/resources.cpp ../../src/gpu/upload.cpp ../../src/gpu/history.cpp
+        ../../src/gpu/placement.cpp ../../src/gpu/show_live.cpp)
+    target_include_directories(windows-live-placement PRIVATE "${PROJECT_BINARY_DIR}" "${PROJECT_SOURCE_DIR}/src")
+    target_compile_definitions(windows-live-placement PRIVATE FREEJ_WINDOWS_SHOW_HOST)
+    target_link_libraries(windows-live-placement PRIVATE freej_gpu freej_mixer freej_dependencies)
+endif()
 add_executable(gpu-windows-policy ../gpu/windows_policy.cpp)
 target_include_directories(gpu-windows-policy PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME gpu-platforms-windows COMMAND gpu-windows-policy)

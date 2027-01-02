@@ -2,6 +2,7 @@
 #include "show_live.h"
 #include "../engine/frame_diagnostics.h"
 #include <blitter.h>
+#include <cstring>
 #include <stdexcept>
 
 namespace freej_gpu {
@@ -17,7 +18,8 @@ freej_engine::FrameLease freeze(freej_engine::FrameStore &frames, freej_mixer::F
   return frames.acquire();
 }
 
-bool prepare(CanvasInput &input, std::span<const freej_mixer::Draw> draws, obs::LiveWork &work) {
+bool prepare(CanvasInput &input, std::span<const freej_mixer::Draw> draws, obs::LiveWork &work,
+             const std::optional<CanvasInput> &previous) {
   work.fallback="draw-limit";
   if(draws.size()>256)return false;
   std::uint64_t recovery_bytes=0;
@@ -37,7 +39,7 @@ bool prepare(CanvasInput &input, std::span<const freej_mixer::Draw> draws, obs::
     frozen.blit_name=draw.operation==Operation::source_alpha?"SRCALPHA":"SDL";
     const auto &box=draw.destination;
     frozen.placement={true,box.x,box.y,box.w,box.h,int(draw.fit),draw.opacity};
-    const auto placement=plan_placement(frozen,input.width,input.height);
+    const auto placement=plan_placement(frozen,input.width,input.height,true);
     if(!placement.supported() || f.width!=box.w || f.height!=box.h) {
       work.layer=int(&draw-draws.data());
       work.sw=f.width;work.sh=f.height;work.dw=box.w;work.dh=box.h;
@@ -48,7 +50,16 @@ bool prepare(CanvasInput &input, std::span<const freej_mixer::Draw> draws, obs::
     work.fallback="recovery-budget";
     if(recovery_bytes>default_resource_budget)return false;
     work.fallback="snapshot-unavailable";
-    frozen.frame=freeze(frames,f);
+    // Previous recovery pixels are immutable. Compare the post-filter bytes,
+    // never a mutable producer pointer, before reusing an upload generation.
+    const auto index=input.draws.size();
+    if(previous && index<previous->draws.size() && f.pitch==f.width*4) {
+      const auto &old=previous->draws[index].frame;
+      if(old && old->layout.width==unsigned(f.width) && old->layout.height==unsigned(f.height) &&
+          !std::memcmp(old->pixels.data(),f.pixels,std::size_t(f.pitch)*f.height))
+        frozen.frame=old;
+    }
+    if(!frozen.frame)frozen.frame=freeze(frames,f);
     if(!frozen.frame)return false;
     const auto &image=*frozen.frame;
     frozen.image={image.source_incarnation,0,image.generation,image.layout};
@@ -60,7 +71,8 @@ bool prepare(CanvasInput &input, std::span<const freej_mixer::Draw> draws, obs::
 }
 
 LiveShow::LiveShow(SDL_Window &window,std::uint64_t budget)
-    :window_(window),owner_(budget),canvas_(owner_,output,[](const char*){}) {
+  // Two in-flight canvases, blend scratch and staged 1920x1200 layers.
+    :window_(window),owner_(budget?budget:128*mib),canvas_(owner_,output,[](const char*){}) {
   const auto started=owner_.start(Mode::vulkan);
   if(owner_.state()!=DeviceState::ready)
     throw std::runtime_error(std::string("vulkan display unavailable: ")+started.stage);
@@ -174,6 +186,7 @@ LiveShow::Display LiveShow::render(SDL_Surface &target,const Sample &sample,
   input.height=target.h;
   input.clear=true;
   input.opaque_clear=true;
+  input.linear_placement=true;
   input.timestamp=timestamp;
 
   const auto before=canvas_.costs();
@@ -196,7 +209,7 @@ LiveShow::Display LiveShow::render(SDL_Surface &target,const Sample &sample,
     return display;
   };
   Attempt result=Attempt::refused;
-  const bool frozen=owner_.state()==DeviceState::ready && clear && !cpu_required && prepare(input,draws,work);
+  const bool frozen=owner_.state()==DeviceState::ready && clear && !cpu_required && prepare(input,draws,work,latest_);
   if(frozen) {
     for(auto &draw:input.draws)draw.image.epoch=owner_.generation();
     result=present(input);

@@ -220,6 +220,23 @@ Clay for layout and SDL_gfx for geometry. Their notices ship with FreeJ,
 along with the DejaVu font licence. `FREEJ_GPU=AUTO` in CMake builds the Vulkan
 compositor when SDL and the bundled shaders are available.
 
+## Live show placement and diagnostics
+
+With `--gpu=vulkan`, a clear live show can composite scaled image and
+vector layers, including stretch, contain and cover. Admission checks SDL
+pixel alpha and linear sampling. Unsupported operations and exhausted
+resources use CPU composition. The live Vulkan payload limit is 128 MiB.
+Recording still uses the CPU show path. Unchanged post-filter pixels can
+reuse their preceding upload across position and opacity changes.
+
+Read `compositor` and `presenter` separately in frame statistics. Check
+`fallback`, `layer_index`, `source_size`, `placement_size`, `upload_bytes`,
+`upload_cache_hits`, `draw_passes` and `cpu_filter_calls`. A frame with
+`detail_complete: false` can still have complete stage totals. Device
+execution time remains unavailable. For a hardware check, build the
+`windows-live-placement` target and run `tests/windows/windows-live-placement.exe`
+from the build tree. It compares Vulkan readback to the CPU mixer.
+
 ## Test a native Windows build
 
 The Windows suite checks the editor, playback and show export. Setup and

@@ -10,6 +10,26 @@ layout(std140, set = 3, binding = 0) uniform Placement {
     ivec4 blend;
     ivec4 clip;
 } placement;
+// Match SDL linear placement: 16.16 pixel centers, seven fraction bits.
+// Keep both interpolation products until the final byte truncation.
+ivec4 linearBytes(ivec2 at) {
+    ivec2 stepSize = placement.inverse.xw;
+    ivec2 size = placement.base_size.zw;
+    ivec2 point = clamp((stepSize + 1) / 2 - 32768 + at * stepSize,
+                        ivec2(0), (size - 1) * 65536);
+    ivec2 lo = point >> 16;
+    ivec2 hi = min(lo + 1, size - 1);
+    lo += placement.base_size.xy;
+    hi += placement.base_size.xy;
+    ivec2 weight = (point >> 9) & 127;
+    ivec4 a = ivec4(round(texelFetch(image, lo, 0) * 255.0));
+    ivec4 b = ivec4(round(texelFetch(image, ivec2(lo.x, hi.y), 0) * 255.0));
+    ivec4 c = ivec4(round(texelFetch(image, ivec2(hi.x, lo.y), 0) * 255.0));
+    ivec4 d = ivec4(round(texelFetch(image, hi, 0) * 255.0));
+    ivec4 left = a * (128 - weight.y) + b * weight.y;
+    ivec4 right = c * (128 - weight.y) + d * weight.y;
+    return (left * (128 - weight.x) + right * weight.x) >> 14;
+}
 void main() {
     ivec2 at = ivec2(gl_FragCoord.xy) - placement.origin_mode_flip.xy;
     ivec2 source = at;
@@ -34,7 +54,7 @@ void main() {
                               (alpha + 127) / 255)) / 255.0;
         return;
     }
-    if (placement.origin_mode_flip.z != 0) {
+    if (placement.origin_mode_flip.z != 0 && placement.origin_mode_flip.z != 4) {
         source = (ivec2(placement.inverse.x * at.x + placement.inverse.y * at.y,
                        placement.inverse.z * at.x + placement.inverse.w * at.y)
                        + placement.base_size.xy) >> 16;
@@ -44,7 +64,8 @@ void main() {
     // SDL copy wraps the transformed surface without an alpha mask: blank
     // rotated texels have zero RGB but copy as opaque, just like source texels.
     ivec4 sampleBytes=ivec4(0);
-    if (all(greaterThanEqual(source,ivec2(0))) && all(lessThan(source,placement.base_size.zw)))
+    if (placement.origin_mode_flip.z == 4) sampleBytes = linearBytes(at);
+    else if (all(greaterThanEqual(source,ivec2(0))) && all(lessThan(source,placement.base_size.zw)))
         sampleBytes=ivec4(round(texelFetch(image,source,0)*255.0));
     if(placement.blend.x==0 && placement.blend.z==255) {
         pixel=vec4(vec3(sampleBytes.rgb)/255.0,1);return;

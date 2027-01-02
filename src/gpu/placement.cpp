@@ -60,9 +60,19 @@ bool qualified_linear(const LinearMode &mode,blit_f *callback) {
   return callback && callback==profile;
 #endif
 }
-int qualify_blend() {
+// Some SDL builds truncate the vertical interpolation before the horizontal
+// pass. Only admit the single-truncation profile used by placement.frag.
+bool linear_profile() {
+  std::uint32_t input[4]={0,0x01010101,0x01010101,0x02020202};
+  freej_mixer::Surface scratch(nullptr,SDL_DestroySurface);
+  freej_mixer::Placed result{};
+  if(!freej_mixer::place({input,2,2,8},{0,0,1,1},LayoutFit::stretch,scratch,result))return false;
+  return static_cast<const std::uint32_t*>(result.frame.pixels)[0]==0x01010101;
+}
+int qualify_blend(bool source_only=false) {
   bool scalar=true,simd=true;
   for(bool sourceAlpha:{false,true})for(int width:{3,5,8,9})for(unsigned alpha:{0,1,127,128,254,255}) {
+    if(source_only && !sourceAlpha)continue;
     std::vector<std::uint32_t> input(width*3),output(width*3);
     for(unsigned i=0;i<input.size();++i) {
       input[i]=((i*71+alpha)%256<<24)|0x00f70040u;
@@ -94,7 +104,7 @@ int qualify_blend() {
 }
 int blend_profile() { static const int profile=qualify_blend();return profile; }
 bool Placement::supported() const { return std::strcmp(reason,"none")==0; }
-Placement plan_placement(const FrozenDraw &draw,int width,int height) {
+Placement plan_placement(const FrozenDraw &draw,int width,int height,bool live_show) {
   Placement p;
   const auto reject=[&](const char *why) { p.reason=why;return p; };
   if (!draw.cpu_reason.empty()) return reject("snapshot-unavailable");
@@ -136,7 +146,12 @@ Placement plan_placement(const FrozenDraw &draw,int width,int height) {
     alpha=static_cast<unsigned char>(live);
   } else if(draw.blit_name=="SRCALPHA")operation=2;
   else if(draw.blit_name!="SDL")return reject("unsupported-operation");
-  const int profile=blend_profile();
+  // SDL can select different implementations for surface and pixel alpha.
+  int profile=blend_profile();
+  if(live_show && operation==2 && profile<0) {
+    static const int source_profile=qualify_blend(true);
+    profile=source_profile;
+  }
   if(operation>0 && operation<3 && profile<0)return reject("unqualified-blend");
   const int opacity=draw.placement.enabled?draw.placement.opacity:255;
   // hidden records the previous CPU crop, not visibility at this show tick.
@@ -189,7 +204,15 @@ Placement plan_placement(const FrozenDraw &draw,int width,int height) {
     SDL_Rect crop{0,0,dw,dh},dest{box.x,box.y,box.width,box.height};
     fit_layout_rects(crop,dest,static_cast<LayoutFit>(box.fit));
     // CPU place() bypasses resampling on this exact condition, including cover.
-    if (dest.w!=dw || dest.h!=dh) return reject("filtered-layout");
+    if (dest.w!=dw || dest.h!=dh) {
+      if (!live_show || transformed || (operation!=0 && operation!=2)) return reject("filtered-layout");
+      static const bool qualified=linear_profile();
+      if(!qualified)return reject("unqualified-linear-sampling");
+      dw=dest.w;dh=dest.h;
+      mode=4;
+      a=crop.w*65536/dw;d=crop.h*65536/dh;
+      bx=crop.x;by=crop.y;sw=crop.w;sh=crop.h;
+    }
     x=dest.x;y=dest.y;
   }
   p.destination={int(x),int(y),dw,dh};
