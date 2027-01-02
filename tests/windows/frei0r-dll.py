@@ -59,6 +59,7 @@ def main():
             assert pixels == bytes(expected) * 256, (name, pixels[:4], expected)
 
         check("generator", "", (217, 83, 49, 255))
+        check("mixed-case", "DlL:BrIgHtNeSs", (31, 217, 49, 255))
         check("dll", "dll:brightness", (31, 217, 49, 255))
         check("bare", "brightness", (31, 217, 49, 255))
         check("bundled", "builtin:brightness", (217, 83, 49, 255))

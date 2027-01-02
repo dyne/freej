@@ -201,7 +201,7 @@ a mixer that takes its output as one of the inputs.
 - For the ordinary live layer stack, create `new Filter(registration)`, attach
   it with `layer.add_filter(filter)`, then inspect `filter.parameters` for
   names, types and descriptions. `filter.set_parameter(name,value)` takes the
-  exact display name for numeric, Boolean and position controls. Use the
+  display name for numeric, Boolean and position controls. Use the
   Picture API for its supported typed controls, including colors.
 
 Saved edits put one-input filters in [clip, track or master chains](automation.md).
@@ -224,6 +224,7 @@ light.add_filter(glow);
 glow.set_parameter("radius", 2);
 ```
 
+Live Filter names, prefixes and parameter names ignore ASCII case.
 Bare names prefer GPU, native CPU, then frei0r. GPU and native live
 implementations cover Sobel and glow. Use `gpu:glow` to require GPU
 execution or raise an error, `native:glow` for CPU, and `frei0r:sobel`

@@ -78,6 +78,7 @@ bool parameter(JSContext *cx,FilterInstance &instance,unsigned argc,const JS::Ha
     auto glow=native->effect.glow;
     std::string name;
     if (!argv[0].isNumber() && !js_get_string(cx,argv[0],name)) return false;
+    SDL_strlwr(name.data());
     const double index=argv[0].isNumber()?argv[0].toNumber():0;
     if (name=="radius" || index==1) glow.radius=value;
     else if (name=="threshold" || index==2) glow.threshold=value;
@@ -343,8 +344,14 @@ bool filter_options(JSContext *cx,FilterInstance &filter,unsigned argc,const JS:
 }
 
 bool read_filter_registration(JSContext *cx, unsigned argc, const JS::HandleValueArray &argv, std::string &id) {
-  if (argc)
-    return js_get_string(cx, argv[0], id);
+  if (argc) {
+    if (!js_get_string(cx,argv[0],id)) return false;
+    // Keep the plugin spelling for exact matches and diagnostics.
+    const auto colon=id.find(':');
+    if (colon!=std::string::npos)
+      for (size_t i=0;i<colon;++i) id[i]=SDL_tolower(static_cast<unsigned char>(id[i]));
+    return true;
+  }
   JS_ReportErrorUTF8(cx, "%s", strict_objects() ? "Filter requires a registration ID"
                                                : "in function 'filter_constructor': 'missing argument'");
   return false;

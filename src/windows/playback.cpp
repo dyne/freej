@@ -929,33 +929,34 @@ std::shared_ptr<FilterInstance> ShowHost::filter(const std::string &id) {
   std::shared_ptr<FilterInstance> result;
   state_->invoke([&] {
     using freej_engine::LiveEffect;
-    const auto split=id.find(':');
-    const auto name=split==std::string::npos ? id : id.substr(split+1);
-    const bool gpu=id.starts_with("gpu:");
-    const bool cpu=id.starts_with("native:");
-    if (gpu || cpu || split==std::string::npos) {
-      LiveEffect effect;
-      if (name=="sobel") effect.operation=freej_ops::Operation::sobel;
-      else if (name=="glow") effect.operation=freej_ops::Operation::glow;
-      else if (gpu || cpu) throw std::runtime_error("unknown filter registration: "+id);
-      if (effect) {
-        bool available=false;
-#if defined(FREEJ_GPU_SHOW) && FREEJ_NATIVE_GPU_EFFECTS
-        available=bool(state_->gpu_show);
-#endif
-        if (gpu && !available)
-          throw std::runtime_error(id+" requires live Vulkan playback with GPU effects enabled");
-        if (gpu) effect.route=LiveEffect::Route::gpu;
-        else if (cpu || !available) effect.route=LiveEffect::Route::cpu;
-        result=std::make_shared<freej_engine::NativeFilter>(effect);
-        return;
-      }
-    }
     if (id.starts_with("frei0r:")) {
+      const auto name=id.substr(7);
       if (name.empty() || name.find(':')!=std::string::npos)
         throw std::runtime_error("invalid frei0r filter name");
       result=state_->registry.create_filter(name);
-    } else result=state_->registry.create_filter(id);
+      return;
+    }
+    const bool gpu=id.starts_with("gpu:");
+    const bool cpu=id.starts_with("native:");
+    const char *name=id.c_str();
+    if (gpu || cpu) name+=id.find(':')+1;
+    LiveEffect effect;
+    if (!SDL_strcasecmp(name,"sobel")) effect.operation=freej_ops::Operation::sobel;
+    else if (!SDL_strcasecmp(name,"glow")) effect.operation=freej_ops::Operation::glow;
+    else {
+      if (gpu || cpu) throw std::runtime_error("unknown filter registration: "+id);
+      result=state_->registry.create_filter(id);
+      return;
+    }
+    bool available=false;
+#if defined(FREEJ_GPU_SHOW) && FREEJ_NATIVE_GPU_EFFECTS
+    available=bool(state_->gpu_show);
+#endif
+    if (gpu && !available)
+      throw std::runtime_error(id+" requires live Vulkan playback with GPU effects enabled");
+    if (gpu) effect.route=LiveEffect::Route::gpu;
+    else if (cpu || !available) effect.route=LiveEffect::Route::cpu;
+    result=std::make_shared<freej_engine::NativeFilter>(effect);
   });
   return result;
 }
