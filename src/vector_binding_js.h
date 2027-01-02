@@ -16,6 +16,7 @@ bool execute(JSContext *cx, VectorOp op, const JS::HandleValueArray &args, Targe
     freej_path_js::Stroke stroke;
     return args.length() <= 2 && freej_path_js::read_stroke(cx, args.length(), args, stroke) &&
       target.apply([&](VectorPainter &painter) {
+        freej_engine::observation::Phase drawing(freej_engine::observation::Stage::raster);
         return painter.stroke_path(*stroke.path, stroke.end, stroke.offset, stroke.ink);
       }, false);
   }
