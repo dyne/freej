@@ -41,7 +41,7 @@ struct Draw {
   Uint8 opacity = 255;
   Operation operation = Operation::sdl;
   Uint8 alpha = 255; // Surface alpha for Operation::alpha; ignored for source alpha.
-  freej_engine::LiveEffect effect{};
+  std::vector<freej_engine::LiveEffect> effects{};
 };
 
 // Retains bounded opacity strips and the most recent scaled frame. Inputs are

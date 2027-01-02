@@ -33,10 +33,10 @@ bool prepare(CanvasInput &input, std::span<const freej_mixer::Draw> draws, obs::
        f.pitch<f.width*4 || f.pitch%4 || draw.destination.w<0 || draw.destination.h<0)return false;
     if(!draw.opacity || !draw.destination.w || !draw.destination.h)continue;
 #if !FREEJ_NATIVE_GPU_EFFECTS
-    if (draw.effect) { work.fallback="gpu-effects-disabled";return false; }
+    if (!draw.effects.empty()) { work.fallback="gpu-effects-disabled";return false; }
 #endif
     FrozenDraw frozen;
-    frozen.effect=draw.effect;
+    frozen.effects=draw.effects;
     frozen.geometry.w=f.width;
     frozen.geometry.h=f.height;
     frozen.blit_type=Blit::SDL;
@@ -139,7 +139,7 @@ void LiveShow::render_frozen(SDL_Surface &target,const CanvasInput &input) {
     draws.push_back({{const_cast<std::uint32_t*>(frame.pixels.data()),int(frame.layout.width),
         int(frame.layout.height),int(frame.layout.stride_bytes)},
         {place.x,place.y,place.width,place.height},LayoutFit(place.fit),place.opacity,
-        frozen.blit_name=="SRCALPHA"?Operation::source_alpha:Operation::sdl,255,frozen.effect});
+        frozen.blit_name=="SRCALPHA"?Operation::source_alpha:Operation::sdl,255,frozen.effects});
   }
   render_cpu(target,draws,true);
 }
@@ -239,6 +239,10 @@ LiveShow::Display LiveShow::render(SDL_Surface &target,const Sample &sample,
   }
 
   if(frozen)work.fallback=canvas_.reason();
+  for (const auto &draw : draws)
+    for (const auto &effect : draw.effects)
+      if (effect.route==freej_engine::LiveEffect::Route::gpu)
+        throw std::runtime_error(std::string("required gpu: filter unavailable: ")+work.fallback);
   // Resolve the previous clear tick only when this one needs its pixels.
   // Both attempts use the outputs of the single sampling and filtering pass.
   if(!clear && latest_)render_frozen(target,*latest_);

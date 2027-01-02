@@ -504,7 +504,6 @@ struct ShowLayer {
   std::shared_ptr<FilterInstance> generator;
   int width = 0, height = 0;
   freej_engine::FilterChain filters;
-  freej_engine::LiveEffect effect;
   freej_show::Placement placement;
   freej_mixer::Operation operation=freej_mixer::Operation::sdl;
   bool attached=false,started=false,natural_size=false;
@@ -636,11 +635,12 @@ struct ShowHost::State {
         frame = {pixels, layer->width, layer->height, layer->width * 4};
       }
       if (!frame.pixels) continue;
-      frame=layer->filters.process(frame,double(clock)/million);
+      std::vector<freej_engine::LiveEffect> effects;
+      frame=layer->filters.process(frame,double(clock)/million,&effects);
       const SDL_Rect box = layer->natural_size ? SDL_Rect{layer->x, layer->y, frame.width, frame.height} :
                                                 SDL_Rect{0, 0, canvas->w, canvas->h};
       draws.push_back({frame,layer->placement.box.value_or(box),
-        layer->placement.fit,layer->placement.opacity,layer->operation,255,layer->effect});
+        layer->placement.fit,layer->placement.opacity,layer->operation,255,std::move(effects)});
     }
     return draws;
   }
@@ -800,8 +800,7 @@ ShowLayer *ShowHost::freeze(ShowLayer *source,double seconds) {
     auto layer=std::make_unique<ShowLayer>();
     layer->image.reset(SDL_CreateSurface(image->w,image->h,freej_mixer::pixel_format()));
     check(bool(layer->image),"allocate frozen image");
-    const auto filtered=source->filters.process({image->pixels,image->w,image->h,image->pitch},seconds);
-    const auto frame=state_->mixer.apply_effect(filtered,source->effect);
+    const auto frame=source->filters.process({image->pixels,image->w,image->h,image->pitch},seconds);
     // Filter output is borrowed until the next sample. Copy straight BGRA,
     // including transparent pixels, without applying placement or opacity.
     for (int y=0;y<frame.height;++y)
@@ -919,23 +918,46 @@ void ShowHost::blit(ShowLayer *layer,const std::string &operation) {
     else throw std::runtime_error("unsupported Windows blit: "+operation);
   });
 }
-void ShowHost::set_effect(ShowLayer *layer,freej_engine::LiveEffect effect) {
-  state_->invoke([&] {
-    if (std::none_of(state_->layers.begin(),state_->layers.end(),
-                     [layer](const auto &owned){ return owned.get()==layer; }))
-      throw std::runtime_error("expected a live layer");
-    layer->effect=effect;
-  });
-}
 void ShowHost::add_filter(ShowLayer *layer,const std::shared_ptr<FilterInstance> &filter) {
   state_->invoke([&] {
     if (!state_->attached_filters.insert(filter.get()).second) throw std::runtime_error("Filter is already attached to a layer");
-    layer->filters.add(filter);
+    try { layer->filters.add(filter); }
+    catch (...) { state_->attached_filters.erase(filter.get()); throw; }
   });
 }
 std::shared_ptr<FilterInstance> ShowHost::filter(const std::string &id) {
   std::shared_ptr<FilterInstance> result;
-  state_->invoke([&] { result=state_->registry.create_filter(id); });return result;
+  state_->invoke([&] {
+    using freej_engine::LiveEffect;
+    const auto split=id.find(':');
+    const auto name=split==std::string::npos ? id : id.substr(split+1);
+    const bool gpu=id.starts_with("gpu:");
+    const bool cpu=id.starts_with("native:");
+    if (gpu || cpu || split==std::string::npos) {
+      LiveEffect effect;
+      if (name=="sobel") effect.operation=freej_ops::Operation::sobel;
+      else if (name=="glow") effect.operation=freej_ops::Operation::glow;
+      else if (gpu || cpu) throw std::runtime_error("unknown filter registration: "+id);
+      if (effect) {
+        bool available=false;
+#if defined(FREEJ_GPU_SHOW) && FREEJ_NATIVE_GPU_EFFECTS
+        available=bool(state_->gpu_show);
+#endif
+        if (gpu && !available)
+          throw std::runtime_error(id+" requires live Vulkan playback with GPU effects enabled");
+        if (gpu) effect.route=LiveEffect::Route::gpu;
+        else if (cpu || !available) effect.route=LiveEffect::Route::cpu;
+        result=std::make_shared<freej_engine::NativeFilter>(effect);
+        return;
+      }
+    }
+    if (id.starts_with("frei0r:")) {
+      if (name.empty() || name.find(':')!=std::string::npos)
+        throw std::runtime_error("invalid frei0r filter name");
+      result=state_->registry.create_filter(name);
+    } else result=state_->registry.create_filter(id);
+  });
+  return result;
 }
 void ShowHost::run(double seconds) {
 #ifdef FREEJ_PLAYBACK_TESTING

@@ -1,7 +1,7 @@
 #include "picture_operation.h"
 #include "history.h"
 #if defined(FREEJ_WINDOWS_SHOW_HOST) && FREEJ_NATIVE_GPU_EFFECTS
-#include "spatial_gpu.h"
+#include "picture_render.h"
 #endif
 #include <algorithm>
 #include <stdexcept>
@@ -99,23 +99,40 @@ bool HistoryCanvas::begin(const CanvasInput &input) {
   unsigned output=1;
   for (unsigned i=0;i<input.draws.size();++i) {
     const auto &draw=input.draws[i];
-    if (!draw.effect) continue;
-    SpatialInput spatial;
-    spatial.frame=draw.frame;
-    if (draw.effect.operation==freej_ops::Operation::glow) spatial.glow=draw.effect.glow;
-    else spatial.filter=draw.effect.operation;
-    const auto effect=render_spatial(owner_,++output,spatial);
-    bool bound=false;
-    if (effect.token) owner_.operate(pool_epoch_,[&](auto*) {
-      auto &pool=owner_.resources(pool_epoch_);
-      bound=pool.bind_effect(pending_->token,i,effect.token);
-      pool.release(effect.token);
-    });
-    if (!bound) {
-      abort();
-      reason_=effect.token?"effect-bind":effect.reason;
-      return false;
+    if (draw.effects.empty()) continue;
+    FrameToken previous{};
+    for (const auto &effect : draw.effects) {
+      SpatialInput spatial;
+      spatial.frame=draw.frame;
+      if (effect.operation==freej_ops::Operation::glow) spatial.glow=effect.glow;
+      else spatial.filter=effect.operation;
+      const auto plan=plan_spatial(spatial);
+      FrameAdmission stage{{},plan.reason};
+      if (plan) owner_.operate(pool_epoch_,[&](auto*) {
+        stage=owner_.resources(pool_epoch_).begin(++output,plan.width,plan.height,false,{},plan.needs_scratch());
+      });
+      GraphTextureInput source{previous,{},0};
+      if (!previous) source.cpu=draw;
+      const bool submitted=stage.token && encode_picture_spatial(owner_,stage.token,plan,{source});
+      owner_.operate(pool_epoch_,[&](auto*) {
+        auto &pool=owner_.resources(pool_epoch_);
+        if (previous) pool.release(previous);
+        if (!submitted && stage.token) pool.cancel(stage.token);
+      });
+      if (!submitted) {
+        abort();
+        reason_=stage.token?"effect-submit":stage.reason;
+        return false;
+      }
+      previous=stage.token;
     }
+    bool bound=false;
+    owner_.operate(pool_epoch_,[&](auto*) {
+      auto &pool=owner_.resources(pool_epoch_);
+      bound=pool.bind_effect(pending_->token,i,previous);
+      pool.release(previous);
+    });
+    if (!bound) { abort();reason_="effect-bind";return false; }
   }
 #endif
   reason_="none";return true;

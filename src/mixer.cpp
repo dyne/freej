@@ -119,6 +119,8 @@ const char *surface_draw(void *, SDL_Rect *source, SDL_Surface *target, SDL_Rect
 
 Frame Renderer::apply_effect(Frame source, const freej_engine::LiveEffect &effect) {
   if (!effect) return source;
+  if (effect.route==freej_engine::LiveEffect::Route::gpu)
+    throw std::runtime_error("required gpu: filter cannot run on the CPU");
   namespace obs = freej_engine::observation;
   obs::Phase filtering(obs::Stage::filter);
   const auto w=source.width, h=source.height;
@@ -126,7 +128,7 @@ Frame Renderer::apply_effect(Frame source, const freej_engine::LiveEffect &effec
     throw std::runtime_error("invalid native effect dimensions");
   const auto count=std::size_t(w)*h;
   auto *pixels=static_cast<const uint32_t *>(source.pixels);
-  if (source.pitch!=w*4) {
+  if (source.pitch!=w*4 || pixels==filtered_.data()) {
     packed_.resize(count);
     for (int y=0;y<h;++y)
       std::memcpy(packed_.data()+y*w,static_cast<const Uint8*>(source.pixels)+std::size_t(y)*source.pitch,w*4);
@@ -151,7 +153,9 @@ const char *Renderer::render(SDL_Surface *target, std::span<const Draw> draws) {
     if (!valid(draw.frame) || draw.destination.w < 0 || draw.destination.h < 0) return "invalid mixer input";
     if (!draw.opacity || !draw.destination.w || !draw.destination.h) continue;
     Placed placed{};
-    if (!place(apply_effect(draw.frame,draw.effect), draw.destination, draw.fit, scaled_, placed)) return "place mixer frame";
+    auto frame=draw.frame;
+    for (const auto &effect : draw.effects) frame=apply_effect(frame,effect);
+    if (!place(frame, draw.destination, draw.fit, scaled_, placed)) return "place mixer frame";
     auto visible = clip(placed.frame.width, placed.frame.height, target->w, target->h,
                         placed.destination.x, placed.destination.y);
     if (!visible.destination.w || !visible.destination.h) continue;

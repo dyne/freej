@@ -29,9 +29,9 @@ const glow = new VectorLayer(640, 400);'''
         g.fillRect(i, 100, 100, 100);
     });'''
     yield 'glow', glow, motion
-    yield 'native-sobel', 'image.setNativeEffect("native:sobel");', ''
+    yield 'native-sobel', 'image.add_filter(new Filter("sobel"));', ''
     yield 'native-glow', glow + '''
-glow.setNativeEffect("native:glow", {radius: 4, color: 0x40eafe});''', motion
+glow.add_filter(new Filter("glow", {radius: 4, color: 0x40eafe}));''', motion
 
 
 def main():

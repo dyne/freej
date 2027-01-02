@@ -21,6 +21,7 @@ struct Placement;
 bool register_layer_members(JSContext *, JS::HandleObject);
 extern const JSFunctionSpec image_analysis_methods[];
 const JSFunctionSpec *filter_parameter_methods();
+bool filter_options(JSContext *, FilterInstance &, unsigned, const JS::HandleValueArray &);
 bool read_filter_registration(JSContext *, unsigned, const JS::HandleValueArray &, std::string &);
 
 namespace object_host {
