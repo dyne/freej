@@ -101,8 +101,14 @@ add_test(NAME windows-mix COMMAND "${Python3_EXECUTABLE}"
 set_tests_properties(windows-mix PROPERTIES TIMEOUT 90
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
 
+add_executable(workload-filter-boundary ../show-replay/workload-boundary.cpp)
+target_include_directories(workload-filter-boundary PRIVATE "${PROJECT_SOURCE_DIR}/src/engine")
+target_link_libraries(workload-filter-boundary PRIVATE freej_filters freej_mixer)
+add_test(NAME workload-filter-boundary COMMAND workload-filter-boundary)
+set_tests_properties(workload-filter-boundary PROPERTIES TIMEOUT 30 ENVIRONMENT "FREI0R_PATH=")
+
 add_executable(windows-bundle bundle.cpp ../../src/editor/json.cpp)
-set_target_properties(windows-bundle windows-engine-probe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/src")
+set_target_properties(windows-bundle windows-engine-probe workload-filter-boundary PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/src")
 target_link_libraries(windows-bundle PRIVATE freej_filters freej_mixer)
 add_test(NAME windows-bundle COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/bundle.py"
     --probe "$<TARGET_FILE:windows-bundle>" --stage "${FREEJ_FREI0R_INCLUDE}"

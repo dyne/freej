@@ -1,4 +1,8 @@
+#ifdef _WIN32
+#include <plugger.h>
+#else
 #include <context.h>
+#endif
 #include <frei0r_freej.h>
 #include "filter_chain.h"
 #include <algorithm>
@@ -18,16 +22,29 @@ void require(bool value, const char *message) {
 
 int main() {
   try {
+#ifdef _WIN32
+    Plugger registry;
+    freej_engine::FilterChain chain;
+    chain.add(registry.create_filter("builtin:invert0r"));
+#else
     Context context;
     auto *prototype = context.filters.search("Invert0r");
     require(prototype, "bundled Invert0r must be registered");
     freej_engine::FilterChain chain;
     chain.add(std::shared_ptr<FilterInstance>(prototype->new_instance()));
-    struct Invalid { const char *name; int width, height, pitch; bool null; };
+#endif
+    struct Invalid {
+      const char *name;
+      int width, height, pitch;
+      bool null;
+      const char *reason = "geometry requires";
+    };
     // Rejection must occur before any pointer is read or a plugin is called.
     const Invalid invalid[] = {
-      {"null",8,8,32,true}, {"short-stride",8,8,31,false},
-      {"negative-stride",8,8,-32,false}, {"zero-stride",8,8,0,false},
+      {"null",8,8,32,true,"invalid filter input"},
+      {"short-stride",8,8,31,false,"invalid filter input"},
+      {"negative-stride",8,8,-32,false,"invalid filter input"},
+      {"zero-stride",8,8,0,false,"invalid filter input"},
       {"small-width",7,8,32,false}, {"small-height",8,7,32,false},
       {"unaligned-width",9,8,36,false}, {"unaligned-height",8,9,32,false},
       {"oversize-width",2056,8,8224,false}, {"oversize-height",8,2056,32,false},
@@ -38,7 +55,9 @@ int main() {
       bool rejected = false;
       try { chain.process({row.null ? nullptr : &sentinel,row.width,row.height,row.pitch},0); }
       catch (const std::runtime_error &error) {
-        rejected = std::string(error.what()).find("geometry requires") != std::string::npos;
+        if (std::string(error.what()).find(row.reason) == std::string::npos)
+          throw std::runtime_error(std::string(row.name) + ": unexpected error: " + error.what());
+        rejected = true;
       }
       require(rejected && sentinel == 0xff123456, "invalid filter boundary admitted");
       std::printf("PASS %s rejected-before-dispatch\n",row.name);
