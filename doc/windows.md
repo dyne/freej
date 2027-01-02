@@ -280,8 +280,9 @@ from the build tree. It compares Vulkan readback to the CPU mixer.
 
 ### Native Sobel and glow
 
-Check `typeof layer.setNativeEffect === "function"` for this Windows
-show extension. The installed 2.31.0 package lacks it. Save the example
+Windows live shows use the same Filter constructor for GPU, native CPU
+and frei0r effects. The new prefixes and parameter dictionary require a
+build newer than 2.31.0. Save this example
 as `effects.js` beside a 1920 x 1200 PNG and run
 `freej --gpu=vulkan --pacing=deadline -j effects.js`.
 
@@ -289,8 +290,9 @@ as `effects.js` beside a 1920 x 1200 PNG and run
 set_fps(30);
 const edges = new ImageLayer("desktop.png");
 const light = new VectorLayer(640, 400);
-edges.setNativeEffect("native:sobel");
-light.setNativeEffect("native:glow", {radius: 4, color: 0x40eafe});
+edges.add_filter(new Filter("sobel"));
+const glow = new Filter("glow", {radius: 4, color: 0x40eafe});
+light.add_filter(glow);
 for (const layer of [edges, light]) {
     add_layer(layer);
     layer.start();
@@ -306,13 +308,28 @@ for (let i = 0; i < 300; ++i) {
 }
 ```
 
-Each layer has one native effect after its frei0r chain and before
-placement and opacity. Calling the method again replaces the effect.
-Pass `null` to remove it. Sobel keeps the outer pixels and alpha.
+Filters run in attachment order before placement and opacity.
+
+| Filter name | Windows live behavior |
+|---|---|
+| `sobel`, `glow` | Prefer GPU, then native CPU. Names without a matching implementation use the frei0r registry. |
+| `gpu:sobel`, `gpu:glow` | Require live GPU execution. Unavailable routes raise a script error. |
+| `native:sobel`, `native:glow` | Use the portable CPU implementation. |
+| `frei0r:sobel` | Use the frei0r plugin search path, including overrides. |
+| `builtin:sobel`, `dll:sobel` | Keep the packaged and DLL lookup rules. |
+
+Consecutive GPU effects at the end of a chain share textures. Earlier
+automatic effects run on the CPU when a later filter needs CPU pixels.
+Adding a CPU stage after a forced GPU filter raises an error. For
+`freeze()`, software playback or export, use automatic names. The
+Linux legacy layer host accepts `frei0r:` and rejects forced GPU and
+native requests. This API leaves Picture and timeline routing unchanged.
+
+Sobel keeps the outer pixels and alpha.
 Glow uses integer controls. Radius ranges from 0 to 8 source pixels,
 threshold, spread and gain from 0 to 255, and color is packed RGB.
 Defaults are 4, 192, 48, 255 and 0xffb05b respectively. Zero gain
-disables glow. For a fixed ImageLayer, `freeze(0)` includes the native
+leaves pixels unchanged. For a fixed ImageLayer, `freeze(0)` includes the native
 effect and avoids rendering it every step.
 
 GPU execution requires a Vulkan build with `-DFREEJ_GPU_EFFECTS=ON`
@@ -453,6 +470,10 @@ dimensions with `layer.w` and `layer.h`, or the canvas with `get_width()` and
 Create a unary effect with `new Filter("brightness")`, attach it with
 `layer.add_filter(effect)` and change it with
 `effect.set_parameter(1, 0.25)` or `effect.set_parameter("Brightness", 0.25)`.
+Set initial values with `new Filter("frei0r:brightness", {Brightness: 0.25})`
+or `new Filter("frei0r:brightness", null, {Brightness: 0.25})`.
+Use two-element arrays for frei0r positions and three for frei0r colors.
+Use `glow.set_parameter("radius", 2)` to animate a value after construction.
 Parameter indices start at one. Boolean, number, color, position and string
 controls share the native filter host. A filter instance attaches to one layer.
 All layer/filter wrappers remain rooted until the show ends, including after

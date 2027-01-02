@@ -214,20 +214,25 @@ on the same video track. The mixer receives full-canvas images.
 
 ### Native effects in Windows shows
 
-Check `typeof layer.setNativeEffect === "function"`. Windows 2.31.0
-lacks this extension. A layer accepts one native effect after its CPU
-filters and before placement. Use separate layers for edges and light.
+In Windows builds with unified live filters (after 2.31.0), prefer
+unprefixed names for portability between GPU and CPU playback.
 
 ```js
-edges.setNativeEffect("native:sobel");
-light.setNativeEffect("native:glow", {radius: 4, color: 0x40eafe});
+edges.add_filter(new Filter("sobel"));
+const glow = new Filter("glow", {radius: 4, color: 0x40eafe});
+light.add_filter(glow);
+glow.set_parameter("radius", 2);
 ```
 
-Pass `null` to remove the effect. Use `freeze(0)` on an ImageLayer for
-a still. Vulkan live effects require `-DFREEJ_GPU_EFFECTS=ON` at build
-time and `--gpu=vulkan` at playback. New Windows builds enable GPU effects by default.
-Check `gpu_effect_passes` in frame statistics. Ordinary frei0r filters
-keep their original CPU implementations. See the [runnable example](../guide/windows.md#native-sobel-and-glow).
+Bare names prefer GPU, native CPU, then frei0r. GPU and native live
+implementations cover Sobel and glow. Use `gpu:glow` to require GPU
+execution or raise an error, `native:glow` for CPU, and `frei0r:sobel`
+for the plugin. A dictionary also works in the third position with
+`new Filter("frei0r:brightness", null, {Brightness: 0.25})`.
+Attach CPU filters before forced GPU filters. For a detached still,
+use an automatic name and `freeze(0)`. Windows builds enable GPU
+effects by default. Run with `--gpu=vulkan` and check
+`gpu_effect_passes` in frame statistics. See the [runnable example](../guide/windows.md#native-sobel-and-glow).
 
 ### Freeze a Windows still
 
