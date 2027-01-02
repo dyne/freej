@@ -967,7 +967,7 @@ void Emit_BC4_Block_NEON(uint8_t block[16], uint8_t *&out_data) {
 
     EmitAlphaOnlyIndices_NEON(block, min_alpha, max_alpha, out_data);
 }
-#else
+#elif defined(RAY_CPU_X86)
 void Emit_BC1_Block_SSE2(const uint8_t block[64], uint8_t *&out_data) {
     alignas(16) uint8_t min_color[4], max_color[4];
     GetMinMaxColorByBBox_SSE2(block, min_color, max_color);
@@ -1072,6 +1072,7 @@ void Ray::CompressImage_BC1(const uint8_t img_src[], const int w, const int h, u
         Emit_BC1_Block_NEON(block, p_out);
     }
 #else
+#ifdef RAY_CPU_X86
     const CpuFeatures cpu = GetCpuFeatures();
     if (cpu.sse2_supported && cpu.ssse3_supported) {
         for (int j = 0; j < h_aligned; j += 4, img_src += 4 * w * SrcChannels) {
@@ -1100,7 +1101,9 @@ void Ray::CompressImage_BC1(const uint8_t img_src[], const int w, const int h, u
                                                        h % 4, block);
             Emit_BC1_Block_SSE2(block, p_out);
         }
-    } else {
+    } else
+#endif
+    {
         for (int j = 0; j < h_aligned; j += 4, img_src += 4 * w * SrcChannels) {
             for (int i = 0; i < w_aligned; i += 4) {
                 Extract4x4Block_Ref<SrcChannels>(&img_src[i * SrcChannels], w * SrcChannels, block);
@@ -1158,6 +1161,7 @@ void Ray::CompressImage_BC3(const uint8_t img_src[], const int w, const int h, u
         Emit_BC3_Block_NEON<Is_YCoCg>(block, p_out);
     }
 #else
+#ifdef RAY_CPU_X86
     const CpuFeatures cpu = GetCpuFeatures();
     if (cpu.sse2_supported && cpu.ssse3_supported) {
         for (int j = 0; j < h_aligned; j += 4, img_src += w * 4 * 4) {
@@ -1177,7 +1181,9 @@ void Ray::CompressImage_BC3(const uint8_t img_src[], const int w, const int h, u
             ExtractIncomplete4x4Block_Ref<4 /* SrcChannels */>(&img_src[i * 4], w * 4, _MIN(4, w - i), h % 4, block);
             Emit_BC3_Block_SSE2<Is_YCoCg>(block, p_out);
         }
-    } else {
+    } else
+#endif
+    {
         for (int j = 0; j < h_aligned; j += 4, img_src += w * 4 * 4) {
             for (int i = 0; i < w_aligned; i += 4) {
                 Extract4x4Block_Ref<4>(&img_src[i * 4], w * 4, block);
@@ -1235,6 +1241,7 @@ void Ray::CompressImage_BC4(const uint8_t img_src[], const int w, const int h, u
         Emit_BC4_Block_NEON(block, p_out);
     }
 #else
+#ifdef RAY_CPU_X86
     const CpuFeatures cpu = GetCpuFeatures();
     if (cpu.sse2_supported) {
         for (int j = 0; j < h_aligned; j += 4, img_src += w * 4 * SrcChannels) {
@@ -1256,7 +1263,9 @@ void Ray::CompressImage_BC4(const uint8_t img_src[], const int w, const int h, u
                                                           h % 4, block);
             Emit_BC4_Block_SSE2(block, p_out);
         }
-    } else {
+    } else
+#endif
+    {
         for (int j = 0; j < h_aligned; j += 4, img_src += w * 4 * SrcChannels) {
             for (int i = 0; i < w_aligned; i += 4) {
                 Extract4x4Block_Ref<SrcChannels, 1>(&img_src[i * SrcChannels], w * SrcChannels, block);
@@ -1330,6 +1339,7 @@ void Ray::CompressImage_BC5(const uint8_t img_src[], const int w, const int h, u
         Emit_BC4_Block_NEON(block2, p_out);
     }
 #else
+#ifdef RAY_CPU_X86
     const CpuFeatures cpu = GetCpuFeatures();
     if (cpu.sse2_supported) {
         for (int j = 0; j < h_aligned; j += 4, img_src += w * 4 * SrcChannels) {
@@ -1359,7 +1369,9 @@ void Ray::CompressImage_BC5(const uint8_t img_src[], const int w, const int h, u
             Emit_BC4_Block_SSE2(block1, p_out);
             Emit_BC4_Block_SSE2(block2, p_out);
         }
-    } else {
+    } else
+#endif
+    {
         for (int j = 0; j < h_aligned; j += 4, img_src += w * 4 * SrcChannels) {
             for (int i = 0; i < w_aligned; i += 4) {
                 Extract4x4Block_Ref<SrcChannels, 1>(&img_src[i * SrcChannels + 0], w * SrcChannels, block1);

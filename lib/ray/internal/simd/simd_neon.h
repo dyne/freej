@@ -120,7 +120,7 @@ template <> class fixed_size_simd<float, 4> {
     }
 
     force_inline fixed_size_simd<float, 4> &vectorcall operator|=(const fixed_size_simd<float, 4> rhs) {
-        vec_ = vorrq_u32(vreinterpretq_u32_f32(vec_), vreinterpretq_u32_f32(rhs.vec_));
+        vec_ = vreinterpretq_f32_u32(vorrq_u32(vreinterpretq_u32_f32(vec_), vreinterpretq_u32_f32(rhs.vec_)));
         return *this;
     }
 
@@ -147,7 +147,7 @@ template <> class fixed_size_simd<float, 4> {
     }
 
     force_inline fixed_size_simd<float, 4> vectorcall operator&=(const fixed_size_simd<float, 4> rhs) {
-        vec_ = vandq_u32(vreinterpretq_u32_f32(vec_), vreinterpretq_u32_f32(rhs.vec_));
+        vec_ = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(vec_), vreinterpretq_u32_f32(rhs.vec_)));
         return *this;
     }
 
