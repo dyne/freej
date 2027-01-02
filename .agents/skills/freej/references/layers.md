@@ -212,6 +212,23 @@ handles and drives an explicit progress parameter. A composite supplies
 `inputs` by clip occurrence ID. Each clip must cover the entire interval
 on the same video track. The mixer receives full-canvas images.
 
+### Native effects in Windows shows
+
+Check `typeof layer.setNativeEffect === "function"`. Windows 2.31.0
+lacks this extension. A layer accepts one native effect after its CPU
+filters and before placement. Use separate layers for edges and light.
+
+```js
+edges.setNativeEffect("native:sobel");
+light.setNativeEffect("native:glow", {radius: 4, color: 0x40eafe});
+```
+
+Pass `null` to remove the effect. Use `freeze(0)` on an ImageLayer for
+a still. Vulkan live effects require `-DFREEJ_GPU_EFFECTS=ON` at build
+time and `--gpu=vulkan` at playback. The default build uses CPU effects.
+Check `gpu_effect_passes` in frame statistics. Ordinary frei0r filters
+keep their original CPU implementations. See the [runnable example](../guide/windows.md#native-sobel-and-glow).
+
 ### Freeze a Windows still
 
 Check `typeof image.freeze === "function"` before using this method.

@@ -269,9 +269,8 @@ pacing keeps VSync. Use `present_mode` to see which mode was selected.
 step separately because setup can consume multiple slots.
 
 The Windows drawing target lacks `g.effectGroup`. Draw soft light on a
-separate VectorLayer and place it behind the sharp layer. Windows live
-ImageLayer filters still run on the CPU, including with Vulkan composition.
-The editor GPU effects build switch does not change this routing.
+separate VectorLayer and place it behind the sharp layer. Existing
+frei0r filters run on the CPU, including with Vulkan composition.
 
 Read `compositor` and `presenter` separately in frame statistics. Check
 `fallback`, `layer_index`, `source_size`, `placement_size`, `upload_bytes`,
@@ -280,6 +279,50 @@ Read `compositor` and `presenter` separately in frame statistics. Check
 execution time remains unavailable. For a hardware check, build the
 `windows-live-placement` target and run `tests/windows/windows-live-placement.exe`
 from the build tree. It compares Vulkan readback to the CPU mixer.
+
+### Native Sobel and glow
+
+Check `typeof layer.setNativeEffect === "function"` for this Windows
+show extension. The installed 2.31.0 package lacks it. Save the example
+as `effects.js` beside a 1920 x 1200 PNG and run
+`freej --gpu=vulkan --pacing=deadline -j effects.js`.
+
+```js
+set_fps(30);
+const edges = new ImageLayer("desktop.png");
+const light = new VectorLayer(640, 400);
+edges.setNativeEffect("native:sobel");
+light.setNativeEffect("native:glow", {radius: 4, color: 0x40eafe});
+for (const layer of [edges, light]) {
+    add_layer(layer);
+    layer.start();
+}
+light.place({x: 0, y: 0, width: 1920, height: 1200, opacity: 1}, "stretch");
+for (let i = 0; i < 300; ++i) {
+    light.draw(g => {
+        g.clear(0);
+        g.color(0xffffffff);
+        g.fillRect(2*i, 180, 32, 4);
+    });
+    run(0);
+}
+```
+
+Each layer has one native effect after its frei0r chain and before
+placement and opacity. Calling the method again replaces the effect.
+Pass `null` to remove it. Sobel keeps the outer pixels and alpha.
+Glow uses integer controls. Radius ranges from 0 to 8 source pixels,
+threshold, spread and gain from 0 to 255, and color is packed RGB.
+Defaults are 4, 192, 48, 255 and 0xffb05b respectively. Zero gain
+disables glow. For a fixed ImageLayer, `freeze(0)` includes the native
+effect and avoids rendering it every step.
+
+GPU execution requires a Vulkan build with `-DFREEJ_GPU_EFFECTS=ON`
+and an eligible live frame. The build switch defaults to OFF. Software
+playback, snapshots, recording and show exports use the shared CPU
+operations. A DLL with a similar name retains its own behavior.
+Check `gpu_effect_passes` for one Sobel pass or four glow passes
+(two at radius zero). These are included in `draw_passes`.
 
 ### Reproduce live measurements
 
@@ -292,7 +335,7 @@ The fixture generator also works without the reference files.
 ```powershell
 .\Splash.ps1 -Image fixture.png -Mode PrepareLive -FullQuality
 python "$repo/tests/windows/live-workload.py" .
-foreach ($case in 'control','glow','stretch','animated','sobel','frozen','live','poses') {
+foreach ($case in 'control','glow','stretch','animated','sobel','frozen','native-sobel','native-glow','live','poses') {
     if (!(Test-Path "$case.js")) { continue }
     foreach ($gpu in 'off','vulkan') {
         $trace = "$case-$gpu-$(New-Guid).jsonl"
