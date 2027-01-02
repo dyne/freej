@@ -1122,7 +1122,8 @@ total source and coordinate-map uploads in `composition_gpu_source_upload_bytes`
 WebM, version-1 extraction, standalone shows, geometry cues, mixers, track
 effects and before-title effects use CPU composition. A Vulkan-enabled build
 configured with CMake `-DFREEJ_GPU_EFFECTS=ON` can run an eligible post-title
-chain of native effects on Vulkan. This build option defaults to `OFF`.
+chain of native effects on Vulkan. New Windows and shared glibc Linux
+builds enable this option by default. Runtime GPU selection is unchanged.
 The report's `composition_reason` identifies the fallback. In a timeline
 with eligible GPU layers, the CPU can apply a clip effect or Lanczos scaling to an
 isolated layer at full opacity. Frames that use those operations with

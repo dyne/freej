@@ -12,7 +12,7 @@ There is no startup performance benchmark or customer telemetry.
 | Existing CPU compositor | Default or `--gpu off` | No GPU device or swapchain creation by FreeJ. |
 | SDL GPU compositor | `--gpu vulkan` on a compatible Linux native SDL output | Explicit opt-in; a missing loader/driver fails before playback. Unsupported operations can remain CPU work. |
 | Automatic compositor | `--gpu auto` | Requires reviewed hardware benefit, matching attached device and eligible frozen features; no class currently qualifies. |
-| Native Picture color/source/blur | `FREEJ_GPU_EFFECTS=ON` and explicit Vulkan | Separate build opt-in; plugins still execute on CPU. CPU implementations remain available. |
+| Native Picture color/source/blur | `FREEJ_GPU_EFFECTS=ON` and explicit Vulkan | Enabled by default on shared glibc Linux builds. Plugins still execute on CPU. |
 | Saved timeline export | CPU default or `freej --gpu=vulkan edit render` | Vulkan-enabled builds can composite eligible timelines before reading pictures back for encoding. |
 | Strict static and WASM | CPU only | These profiles exclude the native GPU backend. |
 | Video decode/encode and Blender | Independent capability controls | Vulkan composition does not imply VA-API, NVENC, Vulkan Video or a Blender GPU backend. See the media and Blender sections below. |
@@ -42,8 +42,11 @@ DESTDIR="$PWD/stage" cmake --install build-gpu
 
 On Debian 13 use `mozjs-128`; that substitution does not verify Ubuntu or ARM64.
 `FREEJ_GPU=OFF` excludes the backend. `AUTO` permits a CPU-only build if inputs
-are missing; explicit `ON` rejects missing build prerequisites. The effects
-switch defaults to `OFF`. SDL archive linkage does not remove its runtime
+are missing; explicit `ON` rejects missing build prerequisites. GPU effects default
+to ON for Windows and shared glibc Linux builds. They default to OFF for
+musl. Strict static stays CPU-only. Pass `-DFREEJ_GPU_EFFECTS=OFF` to opt
+out or `-UFREEJ_GPU_EFFECTS` to restore the default in an existing build.
+SDL archive linkage does not remove its runtime
 driver loading. System FFmpeg may itself depend on the Vulkan loader through
 libplacebo: `--gpu off` cannot remove an ELF dependency of another library.
 It needs no GPU adapter or ICD. Strict static retains its separate CPU closure.

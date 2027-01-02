@@ -3,6 +3,7 @@
 from pathlib import Path
 import subprocess
 import shutil
+import platform
 import tempfile
 
 repo = Path(__file__).resolve().parents[2]
@@ -29,7 +30,7 @@ set(old_try_compile_type "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
 if(DEFINED CMAKE_TRY_COMPILE_TARGET_TYPE)
   set(had_try_compile_type TRUE)
 endif()
-include("''' + str(repo / 'cmake/GpuBackend.cmake') + '''")
+include("''' + (repo / 'cmake/GpuBackend.cmake').as_posix() + '''")
 if(NOT old_try_compile_type STREQUAL "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
   message(FATAL_ERROR "probe changed try_compile type")
 endif()
@@ -73,17 +74,23 @@ inline void SDL_WaitForGPUFences() {}
     output = configure('auto')
     require('embedded shader inputs are unavailable' in output and 'runtime availability: unprobed' in output, output)
     shutil.copytree(repo / 'src/gpu/shaders', source / 'shaders')
-    configure('available', ['-DFREEJ_GPU=ON'], expected='ON;ON;OFF')
-    configure('available-auto', expected='ON;ON;OFF')
+    configure('available', ['-DFREEJ_GPU=ON', '-DFREEJ_GPU_EFFECTS=OFF'], expected='ON;ON;OFF')
+    glibc = platform.system() == 'Linux' and platform.libc_ver()[0] == 'glibc'
+    configure('available-auto', expected='ON;ON;ON' if glibc else 'ON;ON;OFF')
+    configure('linux-shared', ['-DCMAKE_SYSTEM_NAME=Linux', '-DFREEJ_TARGET_GLIBC=ON'], expected='ON;ON;ON')
+    configure('linux-musl', ['-DCMAKE_SYSTEM_NAME=Linux', '-DFREEJ_TARGET_GLIBC=OFF'], expected='ON;ON;OFF')
+    configure('windows-opt-out', ['-DFREEJ_WINDOWS_LITE=ON', '-DFREEJ_GPU_EFFECTS=OFF'], expected='ON;ON;OFF')
     configure('effects', ['-DFREEJ_GPU_EFFECTS=ON'], expected='ON;ON;ON')
     configure('no-vulkan', ['-DFREEJ_GPU_VULKAN=OFF'])
     configure('require-no-vulkan', ['-DFREEJ_GPU=ON', '-DFREEJ_GPU_VULKAN=OFF'], failure='no shader format enabled')
-    configure('strict', ['-DFREEJ_STRICT_STATIC=ON'])
+    strict = configure('strict', ['-DFREEJ_STRICT_STATIC=ON'])
+    require('EFFECTS requested=OFF resolved=OFF' in strict, strict)
     configure('strict-on', ['-DFREEJ_STRICT_STATIC=ON', '-DFREEJ_GPU=ON'], failure='strict static remains CPU-only')
-    configure('windows-lite-auto', ['-DFREEJ_WINDOWS_LITE=ON'], expected='ON;ON;OFF')
+    configure('windows-lite-auto', ['-DFREEJ_WINDOWS_LITE=ON', '-DFREEJ_TARGET_GLIBC=OFF'], expected='ON;ON;ON')
     configure('windows-lite-off', ['-DFREEJ_WINDOWS_LITE=ON', '-DFREEJ_GPU=OFF'])
-    configure('windows-lite-required', ['-DFREEJ_WINDOWS_LITE=ON', '-DFREEJ_GPU=ON'], expected='ON;ON;OFF')
-    configure('cross', ['-DCMAKE_SYSTEM_NAME=Linux', '-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY'], expected='ON;ON;OFF')
+    configure('windows-lite-required', ['-DFREEJ_WINDOWS_LITE=ON', '-DFREEJ_GPU=ON'], expected='ON;ON;ON')
+    configure('cross', ['-DCMAKE_SYSTEM_NAME=Linux', '-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY'],
+              expected='ON;ON;ON' if glibc else 'ON;ON;OFF')
     # Remove definitions, retain declarations: static-library try_compile would falsely pass.
     header.write_text(header.read_text().replace('inline void ', 'void ').replace('() {}', '();'))
     configure('cross-missing-link', ['-DFREEJ_GPU=ON', '-DCMAKE_SYSTEM_NAME=Linux',

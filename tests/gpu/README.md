@@ -120,7 +120,8 @@ and never runs it. No configure step creates a GPU device.
 `FREEJ_GPU_VULKAN=ON|OFF` selects the SPIR-V path independently of SDL linkage.
 With Vulkan disabled there is currently no enabled shader format, so AUTO
 resolves OFF and ON fails. `FREEJ_GPU_EFFECTS=ON|OFF` is subordinate to the
-resolved backend, and defaults OFF. Strict static and portable profiles retain
+resolved backend. It defaults ON for Windows and shared glibc Linux
+builds and OFF for musl. Strict static and portable profiles retain
 their CPU build policy. Neither option adds a Vulkan loader or SDK to FreeJ's
 link interface or installed pkg-config metadata.
 

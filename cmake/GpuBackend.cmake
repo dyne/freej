@@ -4,8 +4,21 @@ set_property(CACHE FREEJ_GPU PROPERTY STRINGS AUTO ON OFF)
 if(NOT FREEJ_GPU MATCHES "^(AUTO|ON|OFF)$")
     message(FATAL_ERROR "FREEJ_GPU must be AUTO, ON or OFF")
 endif()
+# Native Linux uses a shared engine outside the strict static profile.
+# Probe target headers only, including when cross-compiling for musl.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT FREEJ_STRICT_STATIC)
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles([=[
+        #include <features.h>
+        #ifndef __GLIBC__
+        #error Not glibc
+        #endif
+        int main() { return 0; }
+    ]=] FREEJ_TARGET_GLIBC)
+endif()
 foreach(feature IN ITEMS VULKAN EFFECTS)
-    if(feature STREQUAL "VULKAN")
+    if(feature STREQUAL "VULKAN" OR FREEJ_WINDOWS_LITE OR
+       (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT FREEJ_STRICT_STATIC AND FREEJ_TARGET_GLIBC))
         set(default ON)
     else()
         set(default OFF)
