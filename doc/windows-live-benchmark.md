@@ -112,9 +112,10 @@ This separate experiment used the same Windows machine and Release
 settings with `-DFREEJ_GPU_EFFECTS=ON`. The final test executable had
 SHA-256 `484482C64C2F8B5667B3AC6774DAC0AF0DB8EA61CAAC6288EAC9C4B8EDA425D4`.
 In a private copy of the full show, the edge layer used the synthetic
-desktop with `setNativeEffect("native:sobel")` instead of cached edges.
-The existing 640 x 400 light layer also received
-`setNativeEffect("native:glow", {radius: 4, color: 0x40eafe})`.
+desktop as input to Sobel. The existing 640 x 400 light layer also
+received glow. The benchmark predates the unified Filter constructor.
+To repeat it use `edges.add_filter(new Filter("sobel"))` and
+`light.add_filter(new Filter("glow", {radius: 4, color: 0x40eafe}))`.
 This changes the workload. Compare the two rows below with each other.
 
 | Backend | Returns in ten seconds | Median ms | p95 ms | Setup ms | Skipped after setup |
