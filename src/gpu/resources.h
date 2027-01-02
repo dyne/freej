@@ -38,6 +38,8 @@ public:
   void release_graph_uploads(std::uint64_t output);
   bool submit_composite(FrameToken,const CompositeEncode&);
   using HistoryEncode=std::function<void(SDL_GPUCommandBuffer*,SDL_GPUTexture*,SDL_GPUTexture*,SDL_GPUTexture*,const std::vector<SDL_GPUTexture*>&)>;
+  /// Keep an effect result pinned through this history submission's fence.
+  bool bind_effect(FrameToken history, unsigned index, FrameToken effect);
   bool submit_history(FrameToken,FrameToken previous,const HistoryEncode&);
   bool cancel(FrameToken);
   bool release(FrameToken);

@@ -76,7 +76,7 @@ struct LiveWork {
   const char *present_mode = nullptr;
   std::optional<std::uint64_t> missed_deadlines;
   int layer = -1, sw = 0, sh = 0, dw = 0, dh = 0;
-  std::uint64_t filters = 0, upload_bytes = 0, uploads = 0, hits = 0, draws = 0, submit_ns = 0;
+  std::uint64_t filters = 0, upload_bytes = 0, uploads = 0, hits = 0, draws = 0, effect_draws = 0, submit_ns = 0;
   bool gpu = false;
 };
 struct Sample {

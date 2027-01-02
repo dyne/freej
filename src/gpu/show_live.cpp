@@ -32,7 +32,11 @@ bool prepare(CanvasInput &input, std::span<const freej_mixer::Draw> draws, obs::
     if(!f.pixels || f.width<=0 || f.height<=0 || f.width>8192 || f.height>8192 ||
        f.pitch<f.width*4 || f.pitch%4 || draw.destination.w<0 || draw.destination.h<0)return false;
     if(!draw.opacity || !draw.destination.w || !draw.destination.h)continue;
+#if !FREEJ_NATIVE_GPU_EFFECTS
+    if (draw.effect) { work.fallback="gpu-effects-disabled";return false; }
+#endif
     FrozenDraw frozen;
+    frozen.effect=draw.effect;
     frozen.geometry.w=f.width;
     frozen.geometry.h=f.height;
     frozen.blit_type=Blit::SDL;
@@ -135,7 +139,7 @@ void LiveShow::render_frozen(SDL_Surface &target,const CanvasInput &input) {
     draws.push_back({{const_cast<std::uint32_t*>(frame.pixels.data()),int(frame.layout.width),
         int(frame.layout.height),int(frame.layout.stride_bytes)},
         {place.x,place.y,place.width,place.height},LayoutFit(place.fit),place.opacity,
-        frozen.blit_name=="SRCALPHA"?Operation::source_alpha:Operation::sdl});
+        frozen.blit_name=="SRCALPHA"?Operation::source_alpha:Operation::sdl,255,frozen.effect});
   }
   render_cpu(target,draws,true);
 }
@@ -201,6 +205,7 @@ LiveShow::Display LiveShow::render(SDL_Surface &target,const Sample &sample,
   input.timestamp=timestamp;
 
   const auto before=canvas_.costs();
+  const auto spatial=owner_.spatial_stats();
   obs::LiveWork work;
   work.gpu=true;
   work.compositor="cpu";
@@ -213,7 +218,8 @@ LiveShow::Display LiveShow::render(SDL_Surface &target,const Sample &sample,
       work.upload_bytes=after.upload_bytes-before.upload_bytes;
       work.uploads=after.upload_calls-before.upload_calls;
       work.hits=after.upload_cache_hits-before.upload_cache_hits;
-      work.draws=after.gpu_draws-before.gpu_draws;
+      work.effect_draws=owner_.spatial_stats().draws-spatial.draws;
+      work.draws=after.gpu_draws-before.gpu_draws+work.effect_draws;
       work.submit_ns=after.submit_record_ns-before.submit_record_ns;
       work.filters=frame.filters;
       frame=work;

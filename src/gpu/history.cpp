@@ -1,5 +1,8 @@
 #include "picture_operation.h"
 #include "history.h"
+#if defined(FREEJ_WINDOWS_SHOW_HOST) && FREEJ_NATIVE_GPU_EFFECTS
+#include "spatial_gpu.h"
+#endif
 #include <algorithm>
 #include <stdexcept>
 
@@ -88,7 +91,34 @@ bool HistoryCanvas::begin(const CanvasInput &input) {
     costs_.upload_cache_hits+=pool.uploads().cache_hits-before.cache_hits;
   });
   if(!ran || !p->token){if(!ran)reason_="owner-unavailable";return false;}
-  pool_epoch_=p->epoch;pending_=std::move(p);reason_="none";return true;
+  pool_epoch_=p->epoch;
+  pending_=std::move(p);
+#if defined(FREEJ_WINDOWS_SHOW_HOST) && FREEJ_NATIVE_GPU_EFFECTS
+  // The standalone show owns output 1. Its effect outputs share the same
+  // byte budget and borrow the already pinned source upload.
+  unsigned output=1;
+  for (unsigned i=0;i<input.draws.size();++i) {
+    const auto &draw=input.draws[i];
+    if (!draw.effect) continue;
+    SpatialInput spatial;
+    spatial.frame=draw.frame;
+    if (draw.effect.operation==freej_ops::Operation::glow) spatial.glow=draw.effect.glow;
+    else spatial.filter=draw.effect.operation;
+    const auto effect=render_spatial(owner_,++output,spatial);
+    bool bound=false;
+    if (effect.token) owner_.operate(pool_epoch_,[&](auto*) {
+      auto &pool=owner_.resources(pool_epoch_);
+      bound=pool.bind_effect(pending_->token,i,effect.token);
+      pool.release(effect.token);
+    });
+    if (!bound) {
+      abort();
+      reason_=effect.token?"effect-bind":effect.reason;
+      return false;
+    }
+  }
+#endif
+  reason_="none";return true;
 }
 bool HistoryCanvas::submit() {
   native_history();

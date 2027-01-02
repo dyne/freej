@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/frame_storage.h"
+#include "engine/live_effect.h"
 #include "svg_raster_placement.h"
 #include <geometry.h>
 #include <cstdint>
@@ -55,6 +56,7 @@ struct FrozenDraw {
   // Empty only when the immutable publication exactly matches the CPU buffer.
   std::string cpu_reason;
   bool retain_upload = false;
+  freej_engine::LiveEffect effect{};
 };
 
 // Freeze only: no dispatch, driver calls, surface locks, or source advancement.

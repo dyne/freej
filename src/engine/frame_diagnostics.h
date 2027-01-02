@@ -136,6 +136,7 @@ inline void emit(Ledger &ledger, FILE *file, int status, const char *renderer, c
         std::fputs(",\"upload_calls\":", file); number(work.uploads);
         std::fputs(",\"upload_cache_hits\":", file); number(work.hits);
         std::fputs(",\"draw_passes\":", file); number(work.draws);
+        std::fputs(",\"gpu_effect_passes\":", file); number(work.effect_draws);
         std::fputs(",\"host_record_submit_ns\":", file); number(work.submit_ns);
         backend.gpu = true;
         backend.upload_bytes += work.upload_bytes;
