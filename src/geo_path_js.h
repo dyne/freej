@@ -9,6 +9,7 @@ bool array_length(JSContext *cx, JS::HandleValue value, uint32_t &length);
 bool dense_element(JSContext *cx, JS::HandleObject array, uint32_t index, JS::MutableHandleValue value);
 
 struct Stroke {
+  GeoPath polyline;
   const GeoPath *path;
   double end = 1.0;
   GeoPath::Point offset{};
