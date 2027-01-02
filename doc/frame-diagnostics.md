@@ -37,8 +37,11 @@ Exclusive totals partition each interval once, selecting its deepest causal
 child. Inclusive totals may overlap and must never be added to wall totals.
 Unrelated simultaneous branches have no unique wall owner: their overlap is
 `unobserved` and the sample is incomplete. Missing ends, invalid parents,
-cross-return spans, a backwards clock or dropped spans make the entire affected
-sample unobserved. Dropped samples are counted separately. The implementation
+cross-return spans, a backwards clock or exhausting the 256 simultaneous
+scope slots make the affected sample unobserved. Stage totals and counters
+accumulate at event boundaries independently of retained detail. A frame
+with `detail_complete: false` can still have complete timing. Use the frame
+totals directly when individual spans are missing. Dropped samples are counted separately. The implementation
 does not infer work from a blocked thread or treat a missing worker as zero.
 An unfinished span affects every subsequent sample through its observed end or
 the terminal boundary. Logical frame ownership and event order distinguish an

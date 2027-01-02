@@ -68,7 +68,7 @@ struct SpanRecord {
 };
 struct FrameRecord {
   std::uint64_t id = 0, begin = 0, end = 0, dropped_spans = 0, invalid = 0;
-  bool setup = false, terminal = false;
+  bool setup = false, terminal = false, detail_lost = false;
 };
 struct Sample {
   FrameRecord frame;
@@ -86,7 +86,10 @@ class Ledger {
   Clock clock_;
   mutable std::mutex mutex_;
   std::vector<SpanRecord> spans_;
-  std::vector<FrameRecord> frames_;
+  std::vector<Sample> frames_;
+  std::vector<SpanRecord> open_;
+  Sample totals_{};
+  std::uint64_t next_id_ = 0;
   std::size_t span_count_ = 0, frame_count_ = 0;
   FrameRecord current_{};
   std::uint64_t last_ = 0, dropped_frames_ = 0, sequence_ = 0, dropped_spans_ = 0;
@@ -95,12 +98,36 @@ class Ledger {
   std::uint64_t stamp() {
     const auto now = clock_.read(clock_.state);
     if (now < last_) { ++current_.invalid; return last_; }
+    // Between events the active set is constant. A single causal chain
+    // charges its leaf once, even when it crosses a worker handoff.
+    const auto delta = now - last_;
+    Stage stage = current_.setup ? Stage::setup : Stage::js_residual;
+    std::uint64_t previous = 0;
+    bool chain = true;
+    for (const auto &span : open_) {
+      totals_.inclusive_ns[unsigned(span.stage)] += delta;
+      chain &= span.parent == previous;
+      previous = span.id;
+      stage = span.stage;
+    }
+    if (!chain && delta) {
+      totals_.complete = false;
+      stage = Stage::unobserved;
+    }
+    totals_.exclusive_ns[unsigned(stage)] += delta;
     return last_ = now;
   }
   void close(bool terminal) {
     current_.end = stamp();
     current_.terminal = terminal;
-    if (frame_count_ < frames_.size()) frames_[frame_count_++] = current_;
+    if (!open_.empty() || current_.invalid) {
+      totals_.complete = false;
+      totals_.exclusive_ns = {};
+      totals_.exclusive_ns[unsigned(Stage::unobserved)] = current_.end - current_.begin;
+    }
+    current_.detail_lost |= current_.dropped_spans != 0;
+    totals_.frame = current_;
+    if (frame_count_ < frames_.size()) frames_[frame_count_++] = totals_;
     else ++dropped_frames_;
   }
   static void add(Count &count, std::uint64_t value) {
@@ -109,16 +136,21 @@ class Ledger {
       count.value = std::numeric_limits<std::uint64_t>::max(); count.overflow = true;
     } else count.value += value;
   }
-  SpanRecord *countable(Token token) {
-    if (finished_ || !token.id || token.owner != this || token.id > span_count_) return nullptr;
-    auto &span = spans_[token.id - 1];
-    return !span.ended && span.frame == current_.id ? &span : nullptr;
+  auto find(Token token) {
+    return std::find_if(open_.begin(), open_.end(), [&](const auto &s) {
+      return token.owner == this && token.id == s.id;
+    });
+  }
+  void observe(SpanRecord &span, Counter which, std::uint64_t value) {
+    add(totals_.counts[unsigned(which)], value);
+    if (span.id <= span_count_) add(spans_[span.id - 1].counts[unsigned(which)], value);
   }
 public:
   explicit Ledger(std::size_t max_spans, std::size_t max_frames, Clock clock = {})
     : clock_(clock), spans_(max_spans), frames_(max_frames) {
+    open_.reserve(256);
     current_.setup = true;
-    current_.begin = stamp();
+    current_.begin = last_ = clock_.read(clock_.state);
   }
   Ledger(const Ledger &) = delete;
   Ledger &operator=(const Ledger &) = delete;
@@ -129,43 +161,58 @@ public:
     std::lock_guard lock(mutex_);
     if (finished_) return {};
     const auto now = stamp();
+    const auto caller = find(parent);
     if (unsigned(stage) >= unsigned(Stage::count) ||
-        (parent.id && (parent.owner != this || parent.id > span_count_ ||
-          spans_[parent.id - 1].ended || spans_[parent.id - 1].frame != current_.id))) {
+        (parent.id && (caller == open_.end() || caller->frame != current_.id))) {
       ++current_.invalid; return {};
     }
-    if (span_count_ == spans_.size()) { ++current_.dropped_spans; ++dropped_spans_; return {}; }
-    const auto id = ++span_count_;
-    spans_[id - 1] = {id, parent.id, current_.id, now, 0, lane, stage, false, {}};
-    spans_[id - 1].begin_order = ++sequence_;
-    spans_[id - 1].source_frame = work.source_frame;
-    spans_[id - 1].pixel_observer = work.pixel_observer;
+    const auto id = next_id_ + 1;
+    if (open_.size() == open_.capacity()) {
+      ++current_.invalid; ++current_.dropped_spans; ++dropped_spans_; return {};
+    }
+    ++next_id_;
+    open_.push_back({id, parent.id, current_.id, now, 0, lane, stage, false, {}});
+    auto &span = open_.back();
+    if (id <= spans_.size()) {
+      span.begin_order = ++sequence_;
+      span.source_frame = work.source_frame;
+      span.pixel_observer = work.pixel_observer;
+      spans_[span_count_++] = span;
+    } else {
+      ++current_.dropped_spans; ++dropped_spans_;
+    }
     if (work.payload_bytes) {
-      add(spans_[id - 1].counts[unsigned(Counter::calls)], 1);
-      add(spans_[id - 1].counts[unsigned(Counter::bytes)], *work.payload_bytes);
+      observe(span, Counter::calls, 1);
+      observe(span, Counter::bytes, *work.payload_bytes);
     }
     return {this, id};
   }
   void end(Token token) {
     std::lock_guard lock(mutex_);
-    if (finished_ || !token.id || token.owner != this || token.id > span_count_) return;
-    auto &span = spans_[token.id - 1];
-    if (span.ended) return;
-    span.end = stamp(); span.ended = true;
-    span.end_frame = current_.id; span.end_order = ++sequence_;
+    auto it = find(token);
+    if (finished_ || it == open_.end()) return;
+    const auto now = stamp();
+    if (it->frame != current_.id || std::any_of(open_.begin(), open_.end(),
+        [&](const auto &s) { return s.parent == token.id; })) ++current_.invalid;
+    if (token.id <= span_count_) {
+      auto &span = spans_[token.id - 1];
+      span.end = now; span.ended = true;
+      span.end_frame = current_.id; span.end_order = ++sequence_;
+    }
+    open_.erase(it);
   }
-  /// Counts describe observed operations, not global allocator or GPU totals.
-  /// No observation remains unknown, including a counter value of zero.
   void count(Token token, Counter which, std::uint64_t value) {
     std::lock_guard lock(mutex_);
-    if (unsigned(which) >= unsigned(Counter::count)) return;
-    if (auto *span = countable(token)) add(span->counts[unsigned(which)], value);
+    auto it = find(token);
+    if (!finished_ && it != open_.end() && it->frame == current_.id && unsigned(which) < unsigned(Counter::count))
+      observe(*it, which, value);
   }
   void payload(Token token, std::uint64_t bytes) {
     std::lock_guard lock(mutex_);
-    if (auto *span = countable(token)) {
-      add(span->counts[unsigned(Counter::calls)], 1);
-      add(span->counts[unsigned(Counter::bytes)], bytes);
+    auto it = find(token);
+    if (!finished_ && it != open_.end() && it->frame == current_.id) {
+      observe(*it, Counter::calls, 1);
+      observe(*it, Counter::bytes, bytes);
     }
   }
   /// Call on the script caller at the synchronous run return, after any future
@@ -177,7 +224,8 @@ public:
     if (finished_) return;
     close(false);
     const auto next = current_.id + 1, now = current_.end;
-    current_ = {}; current_.id = next; current_.begin = now;
+    totals_ = {}; current_ = {}; current_.id = next; current_.begin = now;
+    current_.detail_lost = !open_.empty() && open_.back().id > span_count_;
   }
   /// Seal the last post-return tail on completion, cancellation or failure.
   /// A terminal sample is not another rendered frame or another run return.
@@ -202,65 +250,7 @@ public:
   /// enabled diagnostic consumer, never the default rendering path.
   std::vector<Sample> samples() const {
     std::lock_guard lock(mutex_);
-    std::vector<Sample> result;
-    for (std::size_t f = 0; f < frame_count_; ++f) {
-      Sample sample; sample.frame = frames_[f];
-      auto &frame = sample.frame;
-      sample.complete = !frame.invalid && !frame.dropped_spans;
-      std::vector<const SpanRecord *> records;
-      std::vector<std::uint64_t> boundaries{frame.begin, frame.end};
-      for (std::size_t i = 0; i < span_count_; ++i) {
-        const auto &span = spans_[i];
-        // Frame ownership, rather than timestamp comparisons, includes an
-        // open/late span in every affected interval even at equal clock ticks.
-        if (span.frame > frame.id || (span.ended && span.end_frame < frame.id)) continue;
-        records.push_back(&span);
-        if (!span.ended || span.frame != frame.id || span.end_frame != frame.id) sample.complete = false;
-        if (span.parent) {
-          const auto &parent = spans_[span.parent - 1];
-          if (!parent.ended || (span.ended && parent.end_order < span.end_order)) sample.complete = false;
-        }
-        // An open span is observed only through this closed boundary. Later
-        // cleanup cannot revise that partial inclusive extent or its counts.
-        const auto begin = std::clamp(span.begin, frame.begin, frame.end);
-        const auto end = span.ended ? std::clamp(span.end, frame.begin, frame.end) : frame.end;
-        sample.inclusive_ns[unsigned(span.stage)] += end - begin;
-        boundaries.push_back(begin); boundaries.push_back(end);
-        if (span.frame != frame.id) continue; // Counts belong to their origin sample only.
-        for (unsigned c = 0; c < unsigned(Counter::count); ++c) {
-          const auto &count = span.counts[c];
-          if (count.observed) add(sample.counts[c], count.value);
-          sample.counts[c].overflow |= count.overflow;
-        }
-      }
-      if (!sample.complete) {
-        sample.exclusive_ns[unsigned(Stage::unobserved)] = frame.end - frame.begin;
-      } else {
-        std::sort(boundaries.begin(), boundaries.end());
-        boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
-        auto ancestor = [&](std::uint64_t parent, const SpanRecord *child) {
-          for (auto id = child->parent; id; id = spans_[id - 1].parent)
-            if (id == parent) return true;
-          return false;
-        };
-        for (std::size_t b = 1; b < boundaries.size(); ++b) {
-          const auto from = boundaries[b - 1], to = boundaries[b];
-          const SpanRecord *leaf = nullptr;
-          bool ambiguous = false;
-          for (const auto *span : records) {
-            if (span->begin > from || span->end < to) continue;
-            if (!leaf || ancestor(leaf->id, span)) leaf = span;
-            else if (!ancestor(span->id, leaf)) ambiguous = true;
-          }
-          const auto stage = ambiguous ? Stage::unobserved : leaf ? leaf->stage :
-            frame.setup ? Stage::setup : Stage::js_residual;
-          sample.exclusive_ns[unsigned(stage)] += to - from;
-          if (ambiguous) sample.complete = false;
-        }
-      }
-      result.push_back(sample);
-    }
-    return result;
+    return {frames_.begin(), frames_.begin() + frame_count_};
   }
 };
 

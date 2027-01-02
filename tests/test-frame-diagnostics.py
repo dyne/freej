@@ -147,7 +147,12 @@ class Diagnostics(unittest.TestCase):
         trace = self.root / 'overflow.jsonl'
         self.run_command([driver, 'overflow', str(trace)])
         result = parser.validate(trace)
-        self.assertEqual(result['summary']['dropped_samples'], 2)
+        self.assertEqual(result['summary']['dropped_samples'], 1)
+        frame = result['frames'][1]
+        self.assertTrue(frame['complete'])
+        self.assertFalse(frame['detail_complete'])
+        self.assertEqual(frame['exclusive_ns']['filter'], 3)
+        self.assertEqual(frame['counts']['bytes'], 64)
 
     def test_export_pixels_stdout_and_stages(self):
         command = self.script()

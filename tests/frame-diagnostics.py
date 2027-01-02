@@ -34,6 +34,10 @@ def _balances(records):
         require(frame['setup'] == (i == 0), 'setup identity')
         if i:
             require(frame['begin_ns'] == frames[i - 1]['end_ns'], 'return interval gap')
+        for stage in STAGES:
+            total[stage] += frame['exclusive_ns'][stage]
+        if not frame.get('detail_complete', True):
+            continue
         inclusive = dict.fromkeys(STAGES, 0)
         for span in spans:
             if span['frame'] > frame['id'] or (span['end_frame'] is not None and span['end_frame'] < frame['id']):
@@ -57,8 +61,6 @@ def _balances(records):
                     counts[key] = min(2**64 - 1, amount)
         counts['overflow'] = counter_overflow
         require(counts == frame['counts'], 'counter reconciliation')
-        for stage in STAGES:
-            total[stage] += frame['exclusive_ns'][stage]
     for span in spans:
         require(0 <= span['parent'] < span['id'] and span['lane'] > 0, 'causal identity')
         require(span['stage'] in STAGES and span['begin_order'] > 0, 'span category/order')
@@ -180,6 +182,11 @@ def validate(path):
     require([e[0] for e in events] == list(range(1, len(events) + 1)), 'event order inventory')
     require(all(a[1] <= b[1] and a[2] <= b[2] for a, b in zip(events, events[1:])), 'event chronology')
     for frame in frames:
+        if 'detail_complete' in frame:
+            require(type(frame['detail_complete']) is bool and
+                    (not frame['dropped_spans'] or not frame['detail_complete']), 'detail coverage')
+            if not frame['detail_complete']:
+                continue
         relevant = [s for s in spans if s['frame'] <= frame['id'] and
                     (s['end_frame'] is None or s['end_frame'] >= frame['id'])]
         invalid = frame['dropped_spans'] or any(s['end_ns'] is None or s['frame'] != frame['id'] or
