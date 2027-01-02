@@ -11,7 +11,10 @@ the drawing needs.
 
 ## Draw curves and contours with VectorLayer
 
-Start the path with `beginPath()` and `moveTo(x,y)`. Add straight segments
+For straight-line strokes, prefer [batched points](#batch-polyline-points).
+Use the current path for curves, fills, clipping or multiple contours
+that must be painted together. Start it with `beginPath()` and
+`moveTo(x,y)`. Add straight segments
 with `lineTo(x,y)`, a quadratic with `quadraticCurveTo(cx,cy,x,y)`, or a
 cubic with `bezierCurveTo(c1x,c1y,c2x,c2y,x,y)`. The direct bindings round
 these coordinates to integers. The scoped `draw()` target accepts fractional
@@ -47,7 +50,9 @@ overlays with the atomic callback below.
 
 ## Reveal a stroke by distance
 
-Create a path once with `layer.path()`. Within an atomic redraw, use
+For a polyline, build `layer.path(xy)` once outside the frame loop.
+For a curve, start with `layer.path()` and append curve commands.
+Within an atomic redraw, use
 `g.stroke(path, {end, color})` with normalized progress and
 `path.pointAt(end)` for the tip. Use linear progress for a constant-speed
 trace or ease it to emphasize the start or arrival. See
@@ -243,13 +248,20 @@ for (let row = -34; row <= 34; ++row) {
     hatches.push([[-52 + inset, row + 9], [52 - inset, row - 9 + (state >>> 30)]]);
 }
 
-function contour(points, color, offset = 0) {
-    const [[firstX, firstY], ...rest] = points;
-    sheet.beginPath();
-    sheet.moveTo(x(firstX), y(firstY + offset));
-    for (const [px, py] of rest) sheet.lineTo(x(px), y(py + offset));
-    sheet.stroke(...color);
+let batches = false;
+try { batches = sheet.path([0, 0, 3, 4]).length() === 5; } catch (_) {}
+
+function contour(points, offset = 0) {
+    const xy = points.flatMap(([px, py]) => [x(px), y(py + offset)]);
+    if (batches) return sheet.path(xy);
+    const path = sheet.path().moveTo(xy[0], xy[1]);
+    for (let i = 2; i < xy.length; i += 2) path.lineTo(xy[i], xy[i + 1]);
+    return path;
 }
+const fold = contour(crease);
+const accent = contour(crease, accentOffset);
+const rest = contour(crease, 1);
+const lines = hatches.map(points => contour(points));
 
 set_clear_all();
 set_fps(24);
@@ -257,12 +269,14 @@ for (let frame = 0; frame < 48; ++frame) {
     sheet.set_color(...palette.paper);
     sheet.fillRect(0, 0, width, height);
     if (reducedMotion || frame >= 24) {
-        contour(crease, palette.accent, reducedMotion || frame >= 28 ? 1 : accentOffset);
+        sheet.set_color(...palette.accent);
+        sheet.stroke(reducedMotion || frame >= 28 ? rest : accent);
     }
-    if (reducedMotion || frame >= 1) contour(crease, palette.ink);
+    sheet.set_color(...palette.ink);
+    if (reducedMotion || frame >= 1) sheet.stroke(fold);
     const count = reducedMotion ? hatches.length
         : Math.floor(hatches.length * Math.min(frame, 20) / 20);
-    for (let row = 0; row < count; ++row) contour(hatches[row], palette.ink);
+    for (let row = 0; row < count; ++row) sheet.stroke(lines[row]);
     run();
 }
 echo("Print study rendered 48 frames");
@@ -427,12 +441,22 @@ VectorLayer. Change `exportPath` to a new filename to publish a revision.
 
 ## Animate paths and styles
 
-**Batch polyline points**
+### Batch polyline points
 
-In native builds with polyline batching, pass a flat sequence of x,y
-pairs to `path(points)` or directly to `stroke(points, options)`.
-Older builds may ignore extra arguments to `path()`. Check a known
-length before relying on batching across versions.
+Prefer one native call per polyline over a JavaScript loop of `lineTo()`
+calls. Pass flat x,y pairs. Choose the form by how the geometry is used.
+
+- **Draw once** with `g.stroke(xy, options)`.
+- **Measure, trim or draw repeatedly** with `const route = layer.path(xy)`.
+  Keep the path while the points stay fixed. Animate stroke options instead.
+- **Change points every frame** by refilling a reusable `Float64Array`.
+  Build one path per update if several strokes share it. Use `Float32Array`
+  only when its precision is sufficient.
+
+For scripts targeting older builds, probe once before the frame loop.
+Some builds silently ignore the argument to `path()`. Check that
+`layer.path([0, 0, 3, 4]).length() === 5` and use the scalar calls if
+the probe fails or throws. The two-ink example shows this fallback.
 
 ```js
 const layer = new VectorLayer(320, 160);
@@ -441,7 +465,7 @@ const route = layer.path(xy);
 layer.draw(g => {
     g.clear(0);
     g.lineWidth = 3;
-    g.stroke(xy, {color: 0x4488ff80});
+    g.stroke(route, {color: 0x4488ff80});
     g.stroke(route, {end: 0.6, color: 0xffffffff});
 });
 ```
@@ -454,7 +478,9 @@ owns its geometry, so the input buffer can be reused immediately. Use
 For repeated strokes, build the path once. The direct form suits a
 single stroke and leaves the current drawing path intact.
 
-Build geometry with `path()` and keep it across frames. Both layers expose
+### Sample and trim measured paths
+
+Both layers expose
 `length()` in pixels, normalized `pointAt(p)` and `tangentAt(p)`, and pixel-distance
 `pointAtDistance(d)` and `tangentAtDistance(d)`. Tangents are unit vectors
 along the same measured segments used for stroke reveals. At an exact corner

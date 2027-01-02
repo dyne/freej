@@ -116,7 +116,9 @@ and shows how to run the bundled bolt and washer example.
 ## Draw with VectorLayer
 
 Use `new VectorLayer(width, height)` in a Cairo-enabled build. For an animated
-overlay, draw one complete frame with `layer.draw()`. For a filtered subset
+overlay, draw one complete frame with `layer.draw()`. Prefer [batched
+polylines](drawing.md#batch-polyline-points) over loops of `lineTo()` calls
+when the build supports them. For a filtered subset
 of that drawing, check `typeof g.effectGroup === "function"` first. The Windows
 show binding lacks this method. Draw glow in a separate VectorLayer behind
 the sharp artwork on Windows.

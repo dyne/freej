@@ -79,7 +79,9 @@ Save this as `highlight.js` beside `screenshot.png`. For an 800×450 input run
 `freej edit preview --show highlight.js --size 800 450 --fps 24 --frames 0 -o selection.png`.
 Check the `REGION` line against the highlighted pixels in `selection.png`.
 
-For a moving outline turn each ring into a [measured path](drawing.md#reveal-a-stroke-by-distance).
+For a moving outline, prefer [batched points](drawing.md#batch-polyline-points)
+on supported builds. Build `overlay.path(ring).closePath()` once per ring.
+Keep the compound path above for the even-odd fill so holes stay transparent.
 For a raster mask test `map.labels[y*map.width+x] === region.id`. A centroid
 can lie in a hole. Always check the label when an anchor has to be inside.
 Keep a portable copy of the geometry with
