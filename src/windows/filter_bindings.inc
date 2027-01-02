@@ -23,6 +23,7 @@ bool construct_filter(JSContext *cx,unsigned argc,JS::Value *vp) {
     if (!freej_show::read_filter_registration(cx, argc, args, id))
       return false;
     auto filter=show_owner(cx).filter(id);
+    if (!freej_show::filter_options(cx,*filter,argc,args)) return false;
     JS::RootedObject object(cx,JS_NewObjectForConstructor(cx,&filter_class,args));
     if (!object) return false;
     root_filter(cx,object,std::move(filter)); args.rval().setObject(*object); return true;

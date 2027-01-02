@@ -7,6 +7,18 @@
 
 namespace freej_engine {
 void FilterChain::add(std::shared_ptr<FilterInstance> instance) {
+  auto *native=dynamic_cast<NativeFilter *>(instance.get());
+  if (!native || native->effect.route==LiveEffect::Route::cpu) {
+    for (const auto &prior : filters_) {
+      auto *stage=dynamic_cast<NativeFilter *>(prior.get());
+      if (stage && stage->effect.route==LiveEffect::Route::gpu)
+        throw std::runtime_error("a CPU filter cannot follow a required gpu: filter");
+    }
+  }
+  if (native) {
+    filters_.push_back(std::move(instance));
+    return;
+  }
 #ifdef WITH_FREI0R
   auto *effect = instance ? dynamic_cast<Freior *>(instance->proto) : nullptr;
   if (!effect || effect->info.plugin_type != F0R_PLUGIN_TYPE_FILTER)
@@ -17,10 +29,25 @@ void FilterChain::add(std::shared_ptr<FilterInstance> instance) {
 #endif
 }
 
-freej_mixer::Frame FilterChain::process(freej_mixer::Frame frame, double seconds) {
-  if (filters_.empty()) return frame;
-  if (!frame.pixels || frame.width < 8 || frame.height < 8 || frame.width > 2048 ||
-      frame.height > 2048 || frame.width % 8 || frame.height % 8 || frame.pitch < frame.width*4)
+freej_mixer::Frame FilterChain::process(freej_mixer::Frame frame, double seconds,
+                                       std::vector<LiveEffect> *deferred) {
+  // Only the trailing sequence can run on the GPU without a CPU readback.
+  auto end=filters_.end();
+  if (deferred) {
+    while (end!=filters_.begin()) {
+      auto *native=dynamic_cast<NativeFilter *>((end-1)->get());
+      if (!native || native->effect.route==LiveEffect::Route::cpu) break;
+      --end;
+    }
+    for (auto it=end;it!=filters_.end();++it)
+      deferred->push_back(static_cast<NativeFilter &>(**it).effect);
+  }
+  if (end==filters_.begin()) return frame;
+  if (!frame.pixels || frame.width<=0 || frame.height<=0 || frame.width>frame.pitch/4)
+    throw std::runtime_error("invalid filter input");
+  const bool plugins=std::any_of(filters_.begin(),end,[](const auto &filter){return filter->proto!=nullptr;});
+  if (plugins && (frame.width < 8 || frame.height < 8 || frame.width > 2048 ||
+                  frame.height > 2048 || frame.width % 8 || frame.height % 8))
     throw std::runtime_error("frei0r layer geometry requires multiples of 8 in [8, 2048]");
   // Freior::dispatch takes a private aligned copy before invoking any plugin.
   // Borrow a tight source up to that copy unless preparing the chain could
@@ -47,8 +74,15 @@ freej_mixer::Frame FilterChain::process(freej_mixer::Frame frame, double seconds
     packing.payload(size * 4);
     pixels = packed_.data();
   }
-  for (const auto &filter : filters_) {
+  for (auto it=filters_.begin();it!=end;++it) {
+    const auto &filter=*it;
     if (!filter->active) continue;
+    if (auto *native=dynamic_cast<NativeFilter *>(filter.get())) {
+      const auto result=native->cpu.apply_effect(
+        {const_cast<std::uint32_t *>(pixels),frame.width,frame.height,frame.width*4},native->effect);
+      pixels=static_cast<const std::uint32_t *>(result.pixels);
+      continue;
+    }
     if (!filter->prepare_frame(frame.width, frame.height))
       throw std::runtime_error("cannot prepare frei0r layer filter");
 #ifdef WITH_FREI0R

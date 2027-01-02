@@ -444,12 +444,21 @@ JS(filter_constructor) {
   if (!owner || !freej_show::read_filter_registration(cx, argc, argv, name))
     return false;
 
+  if (name.starts_with("gpu:") || name.starts_with("native:")) {
+    JS_ReportErrorASCII(cx,"this live layer host does not support gpu: or native: filters");
+    return false;
+  }
+  const bool plugin=name.starts_with("frei0r:");
+  if (plugin) name.erase(0,7);
   Filter *filter=nullptr;
   for (const auto &entry : owner->plugger.catalog())
     if (entry.first==name) { filter=entry.second.get(); break; }
   // Existing Linux shows may continue using their display-name registration.
   if (!filter) filter=owner->filters.search(name.c_str(),&idx);
   
+  if (plugin && (!filter || !dynamic_cast<Freior *>(filter))) {
+    JS_ReportErrorASCII(cx,"unknown frei0r filter"); return false;
+  }
   if(!filter) {
     error("filter not found: %s",name.c_str());
     rval.set(JS::BooleanValue(false));
@@ -461,6 +470,7 @@ JS(filter_constructor) {
     JS_ReportErrorASCII(cx, "cannot create Filter instance");
     return false;
   }
+  if (!freej_show::filter_options(cx,*filter_instance,argc,argv)) return false;
   filter_instance->jsclass = &filter_class;
   if (!js_bind_filter(cx, obj, filter_instance.get()) || !owner->js->root_filter(cx, obj))
     return false;

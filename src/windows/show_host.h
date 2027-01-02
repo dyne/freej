@@ -56,7 +56,6 @@ public:
   void move(ShowLayer *, int x, int y);
   void place(ShowLayer *,const freej_show::Placement &);
   void blit(ShowLayer *,const std::string &);
-  void set_effect(ShowLayer *,freej_engine::LiveEffect);
   void add_filter(ShowLayer *,const std::shared_ptr<FilterInstance> &);
   std::shared_ptr<FilterInstance> filter(const std::string &);
   void run(double seconds);

@@ -78,23 +78,45 @@ def check_frozen_still(freej, root, env):
     setup = 'const image = new ImageLayer("still.png");'
     native, calls = render('native-effects', """
         add_layer(image); image.start();
-        image.setNativeEffect("native:sobel"); run(0);
-        image.setNativeEffect("native:glow", {radius: 3, threshold: 40}); run(0);
-        image.setNativeEffect(null); run(0);
+        image.add_filter(new Filter("native:sobel")); run(0);
+        const glow = new Filter("glow", {radius: 3, threshold: 40});
+        image.add_filter(glow); run(0);
+        glow.set_parameter(4, 0); run(0);
         for (const bad of [{radius: 9}, {gain: -1}, {spread: 0.1}, {color: NaN}, {unknown: 1}, []]) {
             let rejected = false;
-            try { image.setNativeEffect("native:glow", bad); } catch (e) { rejected = true; }
+            try { new Filter("glow", bad); } catch (e) { rejected = true; }
             if (!rejected) throw Error("invalid glow");
         }
+        for (const id of ["gpu:sobel", "gpu:brightness", "native:brightness", "frei0r:", "frei0r:builtin:sobel"]) {
+            let rejected = false;
+            try { new Filter(id); } catch (e) { rejected = true; }
+            if (!rejected) throw Error("unexpected provider: " + id);
+        }
     """)
-    assert calls == 2 and len(set(native[i:i+1024] for i in range(0, 3072, 1024))) == 3
+    assert calls == 5 and native[:1024] == native[2048:] != native[1024:2048]
     saved, calls = render('native-frozen', """
-        image.setNativeEffect("native:sobel");
+        image.add_filter(new Filter("sobel"));
         const still = image.freeze(0);
-        image.setNativeEffect(null);
+        image.add_filter(new Filter("glow"));
         add_layer(still); still.start(); run(0); run(0);
     """)
     assert calls == 1 and saved == native[:1024]*2
+
+    mixed, calls = render('mixed-effects', """
+        image.add_filter(new Filter("sobel"));
+        image.add_filter(new Filter("frei0r:brightness", null, {Brightness: 0.25}));
+        add_layer(image); image.start(); run(0);
+    """)
+    assert calls == 2
+    reference, calls = render('mixed-reference', """
+        image.add_filter(new Filter("native:sobel"));
+        const still = image.freeze(0);
+        const grade = new Filter("builtin:brightness");
+        grade.set_parameter(1, 0.25);
+        still.add_filter(grade);
+        add_layer(still); still.start(); run(0);
+    """)
+    assert calls == 2 and mixed == reference
 
     png(root/'large.png', bytes(2048*2048*4), 2048)
     setup = ''

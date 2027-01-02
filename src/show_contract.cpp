@@ -4,7 +4,12 @@
 #include <callbacks_js.h>
 #include <frei0r_freej.h>
 #include <js/Conversions.h>
+#include <js/Array.h>
+#include <jsfriendapi.h>
 #include <js/PropertyAndElement.h>
+#ifdef FREEJ_WINDOWS_SHOW_HOST
+#include "engine/filter_chain.h"
+#endif
 #include <cmath>
 #include <exception>
 #include <new>
@@ -44,6 +49,9 @@ bool duration(JSContext *cx,unsigned argc,const JS::HandleValueArray &argv,doubl
   return true;
 }
 bool unary_filter(JSContext *cx, FilterInstance &instance, bool require_frei0r) {
+#ifdef FREEJ_WINDOWS_SHOW_HOST
+  if (dynamic_cast<freej_engine::NativeFilter *>(&instance)) return true;
+#endif
 #ifdef WITH_FREI0R
   auto *effect = dynamic_cast<Freior *>(instance.proto);
   if (effect && effect->info.plugin_type == F0R_PLUGIN_TYPE_FILTER)
@@ -58,6 +66,32 @@ bool unary_filter(JSContext *cx, FilterInstance &instance, bool require_frei0r) 
 }
 bool parameter(JSContext *cx,FilterInstance &instance,unsigned argc,const JS::HandleValueArray &argv,bool strict) {
   if (argc<2) { JS_ReportErrorASCII(cx,"set_parameter requires name/index and values"); return false; }
+#ifdef FREEJ_WINDOWS_SHOW_HOST
+  if (auto *native=dynamic_cast<freej_engine::NativeFilter *>(&instance)) {
+    if (native->effect.operation!=freej_ops::Operation::glow || argc!=2 || !argv[1].isNumber()) {
+      JS_ReportErrorASCII(cx,"expected a glow parameter and integer value"); return false;
+    }
+    const double value=argv[1].toNumber();
+    if (!(value>=0 && value<=0xffffff && value==std::floor(value))) {
+      JS_ReportErrorASCII(cx,"expected integer glow control"); return false;
+    }
+    auto glow=native->effect.glow;
+    std::string name;
+    if (!argv[0].isNumber() && !js_get_string(cx,argv[0],name)) return false;
+    const double index=argv[0].isNumber()?argv[0].toNumber():0;
+    if (name=="radius" || index==1) glow.radius=value;
+    else if (name=="threshold" || index==2) glow.threshold=value;
+    else if (name=="spread" || index==3) glow.spread=value;
+    else if (name=="gain" || index==4) glow.gain=value;
+    else if (name=="color" || index==5) glow.color=value;
+    else { JS_ReportErrorASCII(cx,"unknown glow control"); return false; }
+    if (!freej_ops::valid_glow(glow)) {
+      JS_ReportErrorASCII(cx,"glow control out of range"); return false;
+    }
+    native->effect.glow=glow;
+    return true;
+  }
+#endif
   std::lock_guard<Linklist<Parameter>> lock(instance.parameters);
   int32_t index=0;
   Parameter *parameter=nullptr;
@@ -269,6 +303,43 @@ const JSFunctionSpec *filter_parameter_methods() {
     JS_FS_END
   };
   return methods;
+}
+
+/// Apply named controls before publishing a new filter to the script.
+bool filter_options(JSContext *cx,FilterInstance &filter,unsigned argc,const JS::HandleValueArray &argv) {
+  if (argc<2) return true;
+  if (argc>3 || (argc==3 && !argv[1].isNullOrUndefined())) {
+    JS_ReportErrorASCII(cx,"expected Filter(name, options) or Filter(name, null, options)"); return false;
+  }
+  JS::RootedValue options(cx,argv[argc-1]);
+  JS::RootedObject prototype(cx);
+  if (!JS_GetClassPrototype(cx,JSProto_Object,&prototype)) return false;
+  if (!options.isObject() || !prototype || JS::GetClass(&options.toObject())!=JS::GetClass(prototype)) {
+    JS_ReportErrorASCII(cx,"expected a filter parameter dictionary"); return false;
+  }
+  JS::RootedObject object(cx,&options.toObject());
+  JS::RootedIdVector keys(cx);
+  if (!js::GetPropertyKeys(cx,object,JSITER_OWNONLY | JSITER_SYMBOLS,&keys)) return false;
+  for (auto key : keys) {
+    JS::RootedId id(cx,key);
+    JS::RootedValueArray<4> args(cx);
+    JS::RootedValue value(cx);
+    if (!JS_IdToValue(cx,id,args[0]) || !JS_GetPropertyById(cx,object,id,&value)) return false;
+    bool array=false;
+    if (!JS::IsArrayObject(cx,value,&array)) return false;
+    uint32_t count=1;
+    if (array) {
+      JS::RootedObject components(cx,&value.toObject());
+      if (!JS::GetArrayLength(cx,components,&count)) return false;
+      if (count<2 || count>3) {
+        JS_ReportErrorASCII(cx,"expected two position or three color components"); return false;
+      }
+      for (uint32_t i=0;i<count;++i)
+        if (!JS_GetElement(cx,components,i,args[i+1])) return false;
+    } else args[1].set(value);
+    if (!parameter(cx,filter,count+1,args,true)) return false;
+  }
+  return true;
 }
 
 bool read_filter_registration(JSContext *cx, unsigned argc, const JS::HandleValueArray &argv, std::string &id) {
