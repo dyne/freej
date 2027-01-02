@@ -15,8 +15,9 @@ image.add_filter(grade);''', 'grade.set_parameter(1, (i % 100) / 100);'
     yield 'stretch', '', '''
     const top = Math.round(27*i/299), bottom = Math.round(37*i/299);
     image.place({x:0, y:top, width:1920, height:1200-top-bottom, opacity:1}, "stretch");'''
-    yield 'glow', '''
-const glow = new VectorLayer(640, 400);''', '''
+    glow = '''
+const glow = new VectorLayer(640, 400);'''
+    motion = '''
     if (!i) {
         add_layer(glow);
         glow.start();
@@ -27,6 +28,10 @@ const glow = new VectorLayer(640, 400);''', '''
         g.color(0x40eafe80);
         g.fillRect(i, 100, 100, 100);
     });'''
+    yield 'glow', glow, motion
+    yield 'native-sobel', 'image.setNativeEffect("native:sobel");', ''
+    yield 'native-glow', glow + '''
+glow.setNativeEffect("native:glow", {radius: 4, color: 0x40eafe});''', motion
 
 
 def main():

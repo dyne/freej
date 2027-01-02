@@ -175,7 +175,10 @@ A frame may have a CPU `compositor` and Vulkan `presenter`. The latter can
 display an uploaded CPU canvas. `fallback` names the rejection and, for
 placement failures, `layer_index` indexes the sampled draw list from zero.
 `source_size` and `placement_size` are pixel pairs before fitting.
-`cpu_filter_calls` counts active one-input filter invocations.
+`cpu_filter_calls` counts active one-input CPU filters and native CPU effects.
+`gpu_effect_passes` counts submitted spatial passes within `draw_passes`,
+including any submitted before a later fallback. The host `cpu_submit`
+stage includes effect preparation and submission.
 The live history path reports upload bytes, calls, cache hits and draw passes.
 Summary backend counts cover retained live observations only.
 `host_record_submit_ns` overlaps the CPU submit stage. Device execution

@@ -105,3 +105,32 @@ filter time per step on CPU and 10.02 ms with Vulkan. Freezing removed
 that recurring work. Both reused identical uploaded pixels. The optimized
 application already uses baked edges, so a GPU Sobel implementation would
 not remove work from that playback path.
+
+## Follow-up with native effects enabled
+
+This separate experiment used the same Windows machine and Release
+settings with `-DFREEJ_GPU_EFFECTS=ON`. The final test executable had
+SHA-256 `484482C64C2F8B5667B3AC6774DAC0AF0DB8EA61CAAC6288EAC9C4B8EDA425D4`.
+In a private copy of the full show, the edge layer used the synthetic
+desktop with `setNativeEffect("native:sobel")` instead of cached edges.
+The existing 640 x 400 light layer also received
+`setNativeEffect("native:glow", {radius: 4, color: 0x40eafe})`.
+This changes the workload. Compare the two rows below with each other.
+
+| Backend | Returns in ten seconds | Median ms | p95 ms | Setup ms | Skipped after setup |
+|---|---|---|---|---|---|
+| CPU | 241, 236 | 40.07, 41.13 | 51.69, 52.75 | 218, 241 | 60, 65 |
+| Vulkan | 301, 301 | 33.29, 33.35 | 34.43, 34.56 | 403, 464 | 0, 0 |
+
+Both backend orders were tested. Returns include the first step at
+time zero. Each Vulkan trace contained 1,486 effect passes, zero CPU
+filter calls and zero fallbacks. Uploads totaled 2,946,048,000 and
+2,945,024,000 bytes. Six separate CPU and Vulkan readbacks matched
+byte for byte with Vulkan composition on each pose. In this synthetic
+fixture those poses also matched the original cached version. This
+does not establish general equivalence with a frei0r DLL.
+
+The isolated `native-sobel` and `native-glow` controls each ran 300 steps
+twice per backend. Vulkan recorded 300 and 1,200 effect passes per run,
+respectively. Both CPU controls executed 300 filters per run. The GPU
+counters measure submitted work. They do not measure device execution time.
