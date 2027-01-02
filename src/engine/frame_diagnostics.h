@@ -61,6 +61,9 @@ public:
   void count(Counter counter, std::uint64_t value) { scope_.count(counter, value); }
   void payload(std::uint64_t bytes) { scope_.payload(bytes); }
 };
+template<class Update> inline void live(Update update) {
+  if (auto *ledger = active.load()) ledger->live(update);
+}
 inline void returned() { if (auto *ledger = active.load()) ledger->returned(); }
 // Test entry points opt into this factory; production CLI builds never call it.
 inline Clock testing_clock() {
@@ -98,6 +101,8 @@ inline void emit(Ledger &ledger, FILE *file, int status, const char *renderer, c
     "\"residual\":\"inclusive-uninstrumented\",\"gradient\":\"construction-only-raster-inclusive\","
     "\"counter_coverage\":\"observed-operations-only\",\"async_writer_source_frame\":null}\n", renderer, clock_name);
   Times total{}; std::uint64_t incomplete = 0, dropped_spans = 0, retained = 0;
+  LiveWork backend;
+  std::uint64_t fallbacks = 0;
   for (const auto &sample : ledger.samples()) {
     const auto &f = sample.frame;
     std::fputs("{\"type\":\"frame\",\"id\":", file); number(f.id);
@@ -109,6 +114,32 @@ inline void emit(Ledger &ledger, FILE *file, int status, const char *renderer, c
     times(sample.exclusive_ns); std::fputs(",\"inclusive_ns\":", file); times(sample.inclusive_ns);
     std::fputs(",\"counts\":", file); counts(sample.counts);
     std::fputs(",\"dropped_spans\":", file); number(f.dropped_spans);
+    const auto &work = sample.live;
+    if (work.compositor || work.presenter || work.filters) {
+      auto label = [&](const char *key, const char *value) {
+        std::fprintf(file, ",\"%s\":", key);
+        if (value) std::fprintf(file, "\"%s\"", value); else std::fputs("null", file);
+      };
+      label("compositor", work.compositor);
+      label("presenter", work.presenter);
+      label("fallback", work.fallback);
+      if (work.layer >= 0)
+        std::fprintf(file, ",\"layer_index\":%d,\"source_size\":[%d,%d],\"placement_size\":[%d,%d]",
+                     work.layer, work.sw, work.sh, work.dw, work.dh);
+      std::fputs(",\"cpu_filter_calls\":", file); number(work.filters);
+      if (work.gpu) {
+        std::fputs(",\"upload_bytes\":", file); number(work.upload_bytes);
+        std::fputs(",\"upload_calls\":", file); number(work.uploads);
+        std::fputs(",\"upload_cache_hits\":", file); number(work.hits);
+        std::fputs(",\"draw_passes\":", file); number(work.draws);
+        std::fputs(",\"host_record_submit_ns\":", file); number(work.submit_ns);
+        backend.gpu = true;
+        backend.upload_bytes += work.upload_bytes;
+        backend.uploads += work.uploads;
+        backend.draws += work.draws;
+        fallbacks += work.fallback != nullptr;
+      }
+    }
     std::fprintf(file, ",\"detail_complete\":%s}\n", f.detail_lost ? "false" : "true");
     ++retained; incomplete += !sample.complete; dropped_spans += f.dropped_spans;
     for (unsigned i = 0; i < unsigned(Stage::count); ++i) total[i] += sample.exclusive_ns[i];
@@ -144,9 +175,18 @@ inline void emit(Ledger &ledger, FILE *file, int status, const char *renderer, c
   // These builds cannot submit work to FreeJ's GPU backend. A build with
   // the backend enabled needs observations from that backend itself.
   const char *gpu_count = route == "cpu-fallback-compiled-out" || route == "cpu-fallback-windows-profile" ? "0" : "null";
-  std::fprintf(file, ",\"backend_work\":{\"draw_passes\":%s,\"upload_calls\":%s,\"upload_bytes\":%s,"
-    "\"download_calls\":%s,\"download_bytes\":%s,\"texture_bytes\":%s,\"fallbacks\":%s}}\n",
-    gpu_count, gpu_count, gpu_count, gpu_count, gpu_count, gpu_count, gpu_count);
+  if (backend.gpu) {
+    std::fputs(",\"backend_scope\":\"retained-live-history\",\"device_timing\":\"unavailable\","
+               "\"backend_work\":{\"draw_passes\":", file); number(backend.draws);
+    std::fputs(",\"upload_calls\":", file); number(backend.uploads);
+    std::fputs(",\"upload_bytes\":", file); number(backend.upload_bytes);
+    std::fputs(",\"download_calls\":null,\"download_bytes\":null,\"texture_bytes\":null,\"fallbacks\":", file);
+    number(fallbacks); std::fputs("}}\n", file);
+  } else {
+    std::fprintf(file, ",\"backend_work\":{\"draw_passes\":%s,\"upload_calls\":%s,\"upload_bytes\":%s,"
+      "\"download_calls\":%s,\"download_bytes\":%s,\"texture_bytes\":%s,\"fallbacks\":%s}}\n",
+      gpu_count, gpu_count, gpu_count, gpu_count, gpu_count, gpu_count, gpu_count);
+  }
   if (std::ferror(file) || std::fflush(file)) throw std::runtime_error("cannot write frame diagnostics");
 }
 

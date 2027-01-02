@@ -70,7 +70,15 @@ struct FrameRecord {
   std::uint64_t id = 0, begin = 0, end = 0, dropped_spans = 0, invalid = 0;
   bool setup = false, terminal = false, detail_lost = false;
 };
+/// Live host observations. Names refer only to static backend literals.
+struct LiveWork {
+  const char *compositor = nullptr, *presenter = nullptr, *fallback = nullptr;
+  int layer = -1, sw = 0, sh = 0, dw = 0, dh = 0;
+  std::uint64_t filters = 0, upload_bytes = 0, uploads = 0, hits = 0, draws = 0, submit_ns = 0;
+  bool gpu = false;
+};
 struct Sample {
+  LiveWork live{};
   FrameRecord frame;
   Times exclusive_ns{}, inclusive_ns{};
   Counts counts{};
@@ -154,6 +162,11 @@ public:
   }
   Ledger(const Ledger &) = delete;
   Ledger &operator=(const Ledger &) = delete;
+
+  template<class Update> void live(Update update) {
+    std::lock_guard lock(mutex_);
+    if (!finished_) update(totals_.live);
+  }
 
   /// Parent/child nesting is explicit, including a blocked caller's queued work.
   /// Independent overlapping lanes remain ambiguous rather than double billed.

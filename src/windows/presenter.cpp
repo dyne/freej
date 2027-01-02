@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "presenter.h"
+#include "../engine/frame_diagnostics.h"
 #ifdef FREEJ_GPU_REVIEW
 #include "../gpu/editor_export.h"
 #include "../gpu/editor_review.h"
@@ -185,6 +186,12 @@ bool Presenter::present_nv12(const std::shared_ptr<const freej_media::Nv12> &pla
 
 freej_show::Presentation Presenter::present(SDL_Window &window, SDL_Surface &canvas,
                                               std::optional<std::uint64_t> source_frame) {
+  freej_engine::observation::live([&](auto &work) {
+    // SDL owns the renderer name. Only keep literals past renderer teardown.
+    const std::string_view name=renderer?SDL_GetRendererName(renderer.get()):"cpu";
+    work.presenter=name=="vulkan"?"vulkan":name=="direct3d12"?"direct3d12":
+      name=="direct3d11"?"direct3d11":name=="cpu"?"cpu":"sdl";
+  });
   if (!renderer) return freej_show::present_canvas(window,canvas,source_frame);
   auto *r=renderer.get();
   int width,height;

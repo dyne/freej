@@ -168,3 +168,15 @@ Run the registered synthetic cases with:
 cmake --build build --target freej frame-ledger-driver frame-diagnostics-driver
 ctest --test-dir build -R '^frame-(ledger|diagnostics)-' --no-tests=error --output-on-failure
 ```
+
+### Live Windows composition
+
+A frame may have a CPU `compositor` and Vulkan `presenter`. The latter can
+display an uploaded CPU canvas. `fallback` names the rejection and, for
+placement failures, `layer_index` indexes the sampled draw list from zero.
+`source_size` and `placement_size` are pixel pairs before fitting.
+`cpu_filter_calls` counts active one-input filter invocations.
+The live history path reports upload bytes, calls, cache hits and draw passes.
+Summary backend counts cover retained live observations only.
+`host_record_submit_ns` overlaps the CPU submit stage. Device execution
+and memory remain unknown. No GPU wait is inserted to measure them.

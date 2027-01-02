@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "show_live.h"
+#include "../engine/frame_diagnostics.h"
 #include <blitter.h>
 #include <stdexcept>
 
 namespace freej_gpu {
 namespace {
+namespace obs = freej_engine::observation;
 constexpr std::uint64_t output=1; // One output per DeviceOwner.
 using freej_mixer::Operation;
 
@@ -15,13 +17,16 @@ freej_engine::FrameLease freeze(freej_engine::FrameStore &frames, freej_mixer::F
   return frames.acquire();
 }
 
-bool prepare(CanvasInput &input, std::span<const freej_mixer::Draw> draws) {
+bool prepare(CanvasInput &input, std::span<const freej_mixer::Draw> draws, obs::LiveWork &work) {
+  work.fallback="draw-limit";
   if(draws.size()>256)return false;
   std::uint64_t recovery_bytes=0;
   freej_engine::FrameStore frames;
   for(const auto &draw:draws) {
+    work.fallback="unsupported-operation";
     if(draw.operation!=Operation::sdl && draw.operation!=Operation::source_alpha)return false;
     const auto &f=draw.frame;
+    work.fallback="invalid-source";
     if(!f.pixels || f.width<=0 || f.height<=0 || f.width>8192 || f.height>8192 ||
        f.pitch<f.width*4 || f.pitch%4 || draw.destination.w<0 || draw.destination.h<0)return false;
     if(!draw.opacity || !draw.destination.w || !draw.destination.h)continue;
@@ -33,16 +38,23 @@ bool prepare(CanvasInput &input, std::span<const freej_mixer::Draw> draws) {
     const auto &box=draw.destination;
     frozen.placement={true,box.x,box.y,box.w,box.h,int(draw.fit),draw.opacity};
     const auto placement=plan_placement(frozen,input.width,input.height);
-    if(!placement.supported())return false;
+    if(!placement.supported() || f.width!=box.w || f.height!=box.h) {
+      work.layer=int(&draw-draws.data());
+      work.sw=f.width;work.sh=f.height;work.dw=box.w;work.dh=box.h;
+    }
+    if(!placement.supported()){work.fallback=placement.reason;return false;}
     if(placement.empty())continue;
     recovery_bytes+=std::uint64_t(f.width)*f.height*4;
+    work.fallback="recovery-budget";
     if(recovery_bytes>default_resource_budget)return false;
+    work.fallback="snapshot-unavailable";
     frozen.frame=freeze(frames,f);
     if(!frozen.frame)return false;
     const auto &image=*frozen.frame;
     frozen.image={image.source_incarnation,0,image.generation,image.layout};
     input.draws.push_back(std::move(frozen));
   }
+  work.fallback=nullptr;
   return true;
 }
 }
@@ -107,6 +119,7 @@ void LiveShow::render_frozen(SDL_Surface &target,const CanvasInput &input) {
 
 LiveShow::Attempt LiveShow::present(const CanvasInput &input) {
   try {
+    obs::Phase submit(obs::Stage::cpu_submit);
     if(!canvas_.begin(input) || !canvas_.submit()) {
       canvas_.abort();
       return owner_.state()==DeviceState::ready?Attempt::refused:Attempt::failed;
@@ -118,6 +131,7 @@ LiveShow::Attempt LiveShow::present(const CanvasInput &input) {
 }
 
 LiveShow::Attempt LiveShow::present_committed(Clock::time_point now) {
+  obs::Phase presenting(obs::Stage::present);
   const auto token=canvas_.committed();
   auto result=ResourcePool::Present::failed;
   try {
@@ -162,17 +176,38 @@ LiveShow::Display LiveShow::render(SDL_Surface &target,const Sample &sample,
   input.opaque_clear=true;
   input.timestamp=timestamp;
 
+  const auto before=canvas_.costs();
+  obs::LiveWork work;
+  work.gpu=true;
+  work.compositor="cpu";
+  work.fallback=!clear?"history-required":cpu_required?"cpu-observer":"owner-unavailable";
+  const auto report=[&](Display display) {
+    obs::live([&](auto &frame) {
+      const auto &after=canvas_.costs();
+      work.presenter=display==Display::cpu?nullptr:display==Display::deferred?"deferred":"vulkan";
+      work.upload_bytes=after.upload_bytes-before.upload_bytes;
+      work.uploads=after.upload_calls-before.upload_calls;
+      work.hits=after.upload_cache_hits-before.upload_cache_hits;
+      work.draws=after.gpu_draws-before.gpu_draws;
+      work.submit_ns=after.submit_record_ns-before.submit_record_ns;
+      work.filters=frame.filters;
+      frame=work;
+    });
+    return display;
+  };
   Attempt result=Attempt::refused;
-  const bool frozen=owner_.state()==DeviceState::ready && clear && !cpu_required && prepare(input,draws);
+  const bool frozen=owner_.state()==DeviceState::ready && clear && !cpu_required && prepare(input,draws,work);
   if(frozen) {
     for(auto &draw:input.draws)draw.image.epoch=owner_.generation();
     result=present(input);
     if(result==Attempt::presented || result==Attempt::deferred) {
       latest_=std::move(input);
-      return result==Attempt::presented?Display::presented:Display::deferred;
+      work.compositor="vulkan";
+      return report(result==Attempt::presented?Display::presented:Display::deferred);
     }
   }
 
+  if(frozen)work.fallback=canvas_.reason();
   // Resolve the previous clear tick only when this one needs its pixels.
   // Both attempts use the outputs of the single sampling and filtering pass.
   if(!clear && latest_)render_frozen(target,*latest_);
@@ -186,15 +221,15 @@ LiveShow::Display LiveShow::render(SDL_Surface &target,const Sample &sample,
       input.picture=freeze(frames,{target.pixels,target.w,target.h,target.pitch});
     if(input.picture) {
       result=present(input);
-      if(result==Attempt::presented)return Display::presented;
-      if(result==Attempt::deferred)return Display::deferred;
+      if(result==Attempt::presented)return report(Display::presented);
+      if(result==Attempt::deferred)return report(Display::deferred);
     }
   }
 
   // No renderer or CPU window surface competes with the borrowed claim.
   retire();
   if(result==Attempt::failed)throw std::runtime_error("vulkan display failed");
-  return Display::cpu;
+  return report(Display::cpu);
 }
 
 #ifdef FREEJ_GPU_TESTING

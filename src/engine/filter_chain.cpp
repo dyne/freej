@@ -53,6 +53,7 @@ freej_mixer::Frame FilterChain::process(freej_mixer::Frame frame, double seconds
       throw std::runtime_error("cannot prepare frei0r layer filter");
 #ifdef WITH_FREI0R
     Frei0rFrame input{pixels, unsigned(frame.width), unsigned(frame.height)};
+    observation::live([](auto &work) { ++work.filters; });
     pixels = filter->process_frames_at(seconds, &input, 1);
     if (!pixels) throw std::runtime_error("cannot process frei0r layer filter");
 #endif

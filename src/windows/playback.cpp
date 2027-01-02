@@ -668,6 +668,7 @@ struct ShowHost::State {
     } else
 #endif
     {
+      freej_engine::observation::live([](auto &work) { work.compositor="cpu"; });
       if (clear) check(SDL_ClearSurface(canvas.get(),0,0,0,1),"clear show surface");
       const auto draws=sample();
       if (audio) audio->start();

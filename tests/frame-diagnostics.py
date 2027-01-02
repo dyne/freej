@@ -111,8 +111,19 @@ def validate(path):
         expected = 0 if header['renderer'] in ['cpu-fallback-compiled-out', 'cpu-fallback-windows-profile'] else None
         require(type(work) is dict and set(work) == {'draw_passes', 'upload_calls', 'upload_bytes',
                 'download_calls', 'download_bytes', 'texture_bytes', 'fallbacks'}, 'backend work inventory')
-        require(all(type(value) is type(expected) and value == expected for value in work.values()),
-                'unsupported backend work claim')
+        if summary.get('backend_scope') == 'retained-live-history':
+            live = [r for r in records if r['type'] == 'frame' and 'upload_bytes' in r]
+            require(live and summary.get('device_timing') == 'unavailable', 'missing backend observations')
+            for key in ('draw_passes', 'upload_calls', 'upload_bytes'):
+                for frame in live:
+                    uint(frame[key], key)
+                require(work[key] == sum(frame[key] for frame in live), 'backend total ' + key)
+            require(work['fallbacks'] == sum(f['fallback'] is not None for f in live), 'fallback count')
+            require(all(work[k] is None for k in ('download_calls', 'download_bytes', 'texture_bytes')),
+                    'unobserved backend claim')
+        else:
+            require(all(type(value) is type(expected) and value == expected for value in work.values()),
+                    'unsupported backend work claim')
     def times(value):
         require(type(value) is dict and set(value) == set(STAGES), 'stage inventory')
         for amount in value.values():

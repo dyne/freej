@@ -143,6 +143,18 @@ class Diagnostics(unittest.TestCase):
             self.skipTest('local failed-write device fixture unavailable')
         self.run_command([driver, 'failed-write'])
 
+    def test_mixed_composition(self):
+        trace = self.root / 'mixed.jsonl'
+        self.run_command([driver, 'mixed', str(trace)])
+        result = parser.validate(trace)
+        first, second, tail = result['frames']
+        self.assertEqual(first['upload_cache_hits'], 1)
+        self.assertEqual((second['compositor'], second['presenter']), ('cpu', 'vulkan'))
+        self.assertEqual(second['source_size'], [640, 400])
+        self.assertEqual(second['cpu_filter_calls'], 1)
+        self.assertNotIn('compositor', tail)
+        self.assertEqual(result['summary']['backend_work']['fallbacks'], 1)
+
     def test_synthetic_overflow(self):
         trace = self.root / 'overflow.jsonl'
         self.run_command([driver, 'overflow', str(trace)])
@@ -392,7 +404,7 @@ class Diagnostics(unittest.TestCase):
                 process.kill(); process.communicate()
 
 
-unit = ['test_synthetic_trace_and_negative_controls', 'test_disabled_allocation_and_wide_options', 'test_parser_corruptions', 'test_failed_write', 'test_synthetic_overflow']
+unit = ['test_mixed_composition', 'test_synthetic_trace_and_negative_controls', 'test_disabled_allocation_and_wide_options', 'test_parser_corruptions', 'test_failed_write', 'test_synthetic_overflow']
 show = ['test_export_pixels_stdout_and_stages', 'test_callback_export', 'test_indexed_traffic_monitor_modes', 'test_callback_causal_handoff', 'test_live_run_returns_and_present', 'test_filter_scale_and_gradient', 'test_options_collisions_and_existing_files', 'test_relative_alias_collision', 'test_live_input_and_recording_path_selectors', 'test_unrelated_values_and_option_terminator', 'test_error_and_real_overflow', 'test_early_cli_exits', 'test_interrupt']
 suite = unittest.TestSuite(Diagnostics(name) for name in (unit if section == 'unit' else show))
 result = unittest.TextTestRunner(verbosity=2).run(suite)
