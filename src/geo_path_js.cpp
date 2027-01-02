@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <js/PropertyDescriptor.h>
+#include <js/experimental/TypedData.h>
 #include <new>
 
 namespace freej_path_js {
@@ -57,6 +58,42 @@ bool read_path_point(JSContext *cx, JS::HandleValue x, JS::HandleValue y,
       point.y < GeoPath::min_coordinate || point.y > GeoPath::max_coordinate)
     JS_ERROR("path coordinates must be within the signed 16-bit range");
   return true;
+}
+
+/// Decode one open contour into a fresh path. No JS storage survives the call.
+bool read_polyline(JSContext *cx, JS::HandleValue value, GeoPath &path) {
+  if (!value.isObject()) JS_ERROR("expected a flat array of x,y coordinates");
+  JS::RootedObject array(cx, &value.toObject());
+  const bool floats = JS_IsFloat32Array(array);
+  try {
+    std::optional<GeoPath> result;
+    if (floats || JS_IsFloat64Array(array)) {
+      // Only borrow a typed view while JS cannot run or move its storage.
+      JS::AutoCheckCannotGC no_gc;
+      bool shared = false;
+      const auto count = JS_GetTypedArrayLength(array);
+      const auto *data = JS_GetArrayBufferViewData(array, &shared, no_gc);
+      if (!shared)
+        result = floats ? GeoPath::polyline(static_cast<const float *>(data), count)
+                        : GeoPath::polyline(static_cast<const double *>(data), count);
+    } else {
+      uint32_t count;
+      if (!array_length(cx, value, count)) return false;
+      if (count > 2 * (GeoPath::max_segments + 1)) JS_ERROR("polyline exceeds path budget");
+      std::vector<double> xy(count);
+      JS::RootedValue coordinate(cx);
+      for (uint32_t i = 0; i < count; ++i)
+        if (!dense_element(cx, array, i, &coordinate) || !js_get_double(cx, coordinate, xy[i]))
+          return false;
+      result = GeoPath::polyline(xy.data(), count);
+    }
+    if (!result) JS_ERROR("expected 2 to 65537 unshared x,y pairs in the signed 16-bit range");
+    path = std::move(*result);
+    return true;
+  } catch (const std::bad_alloc &) {
+    JS_ReportOutOfMemory(cx);
+    return false;
+  }
 }
 
 bool read_path_offset(JSContext *cx, JS::HandleValue value, GeoPath::Point &offset) {
@@ -227,14 +264,21 @@ JS(path_trim) {
 
 } // namespace
 
-JS(create) { return new_path(cx, rval); }
+JS(create) {
+  if (argc > 1) JS_ERROR("expected path() or path(coordinates)");
+  GeoPath path;
+  if (argc && !read_polyline(cx, argv[0], path)) return false;
+  return new_path(cx, rval, std::move(path));
+}
 
 bool read_stroke(JSContext *cx, unsigned argc, const JS::HandleValueArray &argv,
                  Stroke &stroke) {
   JS_CHECK_ARGC(1);
   stroke.path = argv[0].isObject() ? path_value(&argv[0].toObject()) : nullptr;
-  if (!stroke.path)
-    JS_ERROR("expected a GeometryLayer path");
+  if (!stroke.path) {
+    if (!read_polyline(cx, argv[0], stroke.polyline)) return false;
+    stroke.path = &stroke.polyline;
+  }
 
   double progress = 1.0;
   JS::RootedValue color(cx);

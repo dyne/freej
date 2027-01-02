@@ -31,6 +31,24 @@ class GeoPath {
   static constexpr double max_coordinate = std::numeric_limits<std::int16_t>::max();
   static constexpr std::size_t max_segments = 65536;
 
+  /// Build a measured contour from interleaved floats without retaining the buffer.
+  template<class T>
+  static std::optional<GeoPath> polyline(const T *xy, std::size_t count) {
+    if (!xy || count < 4 || count % 2 || count / 2 > max_segments + 1)
+      return std::nullopt;
+    GeoPath path;
+    path.segments_.reserve(count / 2 - 1);
+    for (std::size_t i = 0; i < count; i += 2) {
+      const Point point{xy[i], xy[i + 1]};
+      if (!(point.x >= min_coordinate && point.x <= max_coordinate &&
+            point.y >= min_coordinate && point.y <= max_coordinate))
+        return std::nullopt;
+      if (i == 0) path.move_to(point);
+      else if (!path.line_to(point)) return std::nullopt;
+    }
+    return path;
+  }
+
   void move_to(Point point);
   bool line_to(Point point);
   bool cubic_to(Point control1, Point control2, Point end);
