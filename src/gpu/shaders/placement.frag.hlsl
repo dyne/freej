@@ -27,6 +27,25 @@ struct SPIRV_Cross_Output
     float4 pixel : SV_Target0;
 };
 
+int4 linearBytes(int2 at)
+{
+    int2 stepSize = placement_inverse.xw;
+    int2 size = placement_base_size.zw;
+    int2 _point = clamp((((stepSize + int2(1, 1)) / int2(2, 2)) - int2(32768, 32768)) + (at * stepSize), int2(0, 0), (size - int2(1, 1)) * int2(65536, 65536));
+    int2 lo = _point >> int2(16, 16);
+    int2 hi = min((lo + int2(1, 1)), (size - int2(1, 1)));
+    lo += placement_base_size.xy;
+    hi += placement_base_size.xy;
+    int2 weight = (_point >> int2(9, 9)) & int2(127, 127);
+    int4 a = int4(round(image.Load(int3(lo, 0)) * 255.0f));
+    int4 b = int4(round(image.Load(int3(int2(lo.x, hi.y), 0)) * 255.0f));
+    int4 c = int4(round(image.Load(int3(int2(hi.x, lo.y), 0)) * 255.0f));
+    int4 d = int4(round(image.Load(int3(hi, 0)) * 255.0f));
+    int4 left = (a * (128 - weight.y).xxxx) + (b * weight.y.xxxx);
+    int4 right = (c * (128 - weight.y).xxxx) + (d * weight.y.xxxx);
+    return ((left * (128 - weight.x).xxxx) + (right * weight.x.xxxx)) >> int4(14, 14, 14, 14);
+}
+
 void frag_main()
 {
     int2 at = int2(gl_FragCoord.xy) - placement_origin_mode_flip.xy;
@@ -36,45 +55,45 @@ void frag_main()
         int2 size = placement_base_size.zw;
         int flags = placement_origin_mode_flip.w;
         int turns = flags & 3;
-        int2 _58;
+        int2 _214;
         if ((turns & 1) != 0)
         {
-            _58 = size.yx;
+            _214 = size.yx;
         }
         else
         {
-            _58 = size;
+            _214 = size;
         }
-        int2 oriented = _58;
+        int2 oriented = _214;
         int2 texel = (((int2(2, 2) * at) + int2(1, 1)) * oriented) / (int2(2, 2) * placement_inverse.xy);
-        int2 _82;
+        int2 _238;
         if (turns == 1)
         {
-            _82 = int2(texel.y, (size.y - 1) - texel.x);
+            _238 = int2(texel.y, (size.y - 1) - texel.x);
         }
         else
         {
-            int2 _99;
+            int2 _253;
             if (turns == 2)
             {
-                _99 = (size - int2(1, 1)) - texel;
+                _253 = (size - int2(1, 1)) - texel;
             }
             else
             {
-                int2 _110;
+                int2 _264;
                 if (turns == 3)
                 {
-                    _110 = int2((size.x - 1) - texel.y, texel.x);
+                    _264 = int2((size.x - 1) - texel.y, texel.x);
                 }
                 else
                 {
-                    _110 = texel;
+                    _264 = texel;
                 }
-                _99 = _110;
+                _253 = _264;
             }
-            _82 = _99;
+            _238 = _253;
         }
-        source = _82;
+        source = _238;
         if ((flags & 4) != 0)
         {
             source.x = (size.x - 1) - source.x;
@@ -98,7 +117,17 @@ void frag_main()
         }
         return;
     }
-    if (placement_origin_mode_flip.z != 0)
+    bool _391 = placement_origin_mode_flip.z != 0;
+    bool _397;
+    if (_391)
+    {
+        _397 = placement_origin_mode_flip.z != 4;
+    }
+    else
+    {
+        _397 = _391;
+    }
+    if (_397)
     {
         source = (int2((placement_inverse.x * at.x) + (placement_inverse.y * at.y), (placement_inverse.z * at.x) + (placement_inverse.w * at.y)) + placement_base_size.xy) >> int2(16, 16);
     }
@@ -111,31 +140,39 @@ void frag_main()
         source.y = (placement_base_size.w - 1) - source.y;
     }
     int4 sampleBytes = int4(0, 0, 0, 0);
-    bool _309 = all(bool2(source.x >= int2(0, 0).x, source.y >= int2(0, 0).y));
-    bool _318;
-    if (_309)
+    if (placement_origin_mode_flip.z == 4)
     {
-        _318 = all(bool2(source.x < placement_base_size.zw.x, source.y < placement_base_size.zw.y));
+        int2 param = at;
+        sampleBytes = linearBytes(param);
     }
     else
     {
-        _318 = _309;
+        bool _469 = all(bool2(source.x >= int2(0, 0).x, source.y >= int2(0, 0).y));
+        bool _478;
+        if (_469)
+        {
+            _478 = all(bool2(source.x < placement_base_size.zw.x, source.y < placement_base_size.zw.y));
+        }
+        else
+        {
+            _478 = _469;
+        }
+        if (_478)
+        {
+            sampleBytes = int4(round(image.Load(int3(source, 0)) * 255.0f));
+        }
     }
-    if (_318)
+    bool _490 = placement_blend.x == 0;
+    bool _496;
+    if (_490)
     {
-        sampleBytes = int4(round(image.Load(int3(source, 0)) * 255.0f));
-    }
-    bool _330 = placement_blend.x == 0;
-    bool _336;
-    if (_330)
-    {
-        _336 = placement_blend.z == 255;
+        _496 = placement_blend.z == 255;
     }
     else
     {
-        _336 = _330;
+        _496 = _490;
     }
-    if (_336)
+    if (_496)
     {
         pixel = float4(float3(sampleBytes.xyz) / 255.0f.xxx, 1.0f);
         return;
@@ -164,46 +201,46 @@ void frag_main()
         {
             after = before;
             after.x = before.x | sampleBytes.x;
-            int4 _427 = placement_blend.y.xxxx;
-            after = int4(bool4(after.x >= _427.x, after.y >= _427.y, after.z >= _427.z, after.w >= _427.w)) * int4(255, 255, 255, 255);
+            int4 _587 = placement_blend.y.xxxx;
+            after = int4(bool4(after.x >= _587.x, after.y >= _587.y, after.z >= _587.z, after.w >= _587.w)) * int4(255, 255, 255, 255);
         }
     }
     else
     {
         if (placement_blend.x != 0)
         {
-            int _444;
+            int _604;
             if (placement_blend.x == 1)
             {
-                _444 = placement_blend.y;
+                _604 = placement_blend.y;
             }
             else
             {
-                _444 = sampleBytes.w;
+                _604 = sampleBytes.w;
             }
-            int alpha_1 = _444;
+            int alpha_1 = _604;
             after = ((after * alpha_1.xxxx) + (before * (255 - alpha_1).xxxx)) / int4(255, 255, 255, 255);
             if (placement_blend.x == 1)
             {
                 after.w = 255;
                 if ((placement_blend.w == 0) && (alpha_1 == 128))
                 {
-                    int3 _486 = (sampleBytes.xyz + before.xyz) / int3(2, 2, 2);
-                    after.x = _486.x;
-                    after.y = _486.y;
-                    after.z = _486.z;
+                    int3 _645 = (sampleBytes.xyz + before.xyz) / int3(2, 2, 2);
+                    after.x = _645.x;
+                    after.y = _645.y;
+                    after.z = _645.z;
                 }
-                bool _498 = (placement_blend.w == 1) && (alpha_1 != 255);
-                bool _515;
-                if (_498)
+                bool _657 = (placement_blend.w == 1) && (alpha_1 != 255);
+                bool _674;
+                if (_657)
                 {
-                    _515 = (int(gl_FragCoord.x) - placement_clip.x) >= (placement_clip.y - (placement_clip.y % 4));
+                    _674 = (int(gl_FragCoord.x) - placement_clip.x) >= (placement_clip.y - (placement_clip.y % 4));
                 }
                 else
                 {
-                    _515 = _498;
+                    _674 = _657;
                 }
-                if (_515)
+                if (_674)
                 {
                     after.x = before.xyw.x;
                     after.y = before.xyw.y;

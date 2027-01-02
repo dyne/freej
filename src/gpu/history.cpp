@@ -64,7 +64,7 @@ bool HistoryCanvas::begin(const CanvasInput &input) {
   if(p->picture && !valid(input.picture)){reason_="picture-frame";return false;}
   p->blank=input.presentation_seed?false:blank_for(input,p->picture);p->reset=reset_;
   for(const auto &draw:input.draws) {
-    auto plan=plan_placement(draw,input.width,input.height);
+    auto plan=plan_placement(draw,input.width,input.height,input.linear_placement);
     if(!plan.supported()){reason_=plan.reason;return false;}
     p->plans.push_back(plan);
   }

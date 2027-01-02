@@ -281,3 +281,8 @@ glslang and SPIRV-Tools pins and notices in `tools/gpu`. Regenerate with
 `python3 tools/gpu/nv12_shader.py --encode --regenerate --compiler /path/glslang --validator /path/spirv-val`.
 Run the same script with only `--encode` to verify the source, artifact and
 embedded bytes without those tools.
+
+Live placement mode 4 samples a fitted crop using 16.16 pixel centers,
+seven fractional bits and one final truncation. The inverse diagonal holds
+the steps, and base/size holds the source crop. Admission checks SDL's
+linear sampling profile. Compositing and opacity follow interpolation.

@@ -15,7 +15,7 @@ struct Placement {
   bool empty() const { return !scissor.w || !scissor.h; }
   bool reads_destination() const { return !empty() && (sampling[12]!=0 || sampling[14]!=255); }
 };
-Placement plan_placement(const FrozenDraw&, int width, int height);
+Placement plan_placement(const FrozenDraw&, int width, int height, bool live=false);
 // 0 scalar, 1 SSE2 surface-alpha byte tails; -1 unqualified SDL arithmetic.
 int blend_profile();
 
