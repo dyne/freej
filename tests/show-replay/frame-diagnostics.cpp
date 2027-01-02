@@ -66,7 +66,16 @@ int main(int argc, char **argv) {
     } else {
       Fake fake; const bool overflow = mode == "overflow";
       Ledger ledger(overflow ? 1 : 16, overflow ? 2 : 8, fake.clock()); active = &ledger;
+      if (mode == "mixed") live([](auto &work) {
+        work.gpu = true; work.compositor = "vulkan"; work.presenter = "vulkan";
+        work.draws = 2; work.upload_bytes = 256; work.uploads = 1; work.hits = 1;
+      });
       fake.tick = 1; returned();
+      if (mode == "mixed") live([](auto &work) {
+        work.gpu = true; work.compositor = "cpu"; work.presenter = "vulkan";
+        work.fallback = "filtered-layout"; work.filters = 1; work.layer = 2;
+        work.sw = 640; work.sh = 400; work.dw = 1920; work.dh = 1200;
+      });
       {
         Phase callback(Stage::native_callback); fake.tick = 2;
         Phase queue(Stage::queue_wait); const auto token = queue.token();
@@ -85,7 +94,7 @@ int main(int argc, char **argv) {
         try { emit(ledger, file, 0, "cpu-fallback-test"); } catch (const std::runtime_error &) { rejected = true; }
         std::fclose(file); require(rejected, "failed buffered writes must be reported");
       } else {
-        require(argc == 3 && (mode == "trace" || overflow), "trace destination required");
+        require(argc == 3 && (mode == "trace" || mode == "mixed" || overflow), "trace destination required");
         auto *file = std::fopen(argv[2], "wb"); require(file, "create trace fixture");
         emit(ledger, file, 0, "cpu-fallback-test"); require(!std::fclose(file), "close trace fixture");
       }

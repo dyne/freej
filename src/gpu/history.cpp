@@ -80,10 +80,12 @@ bool HistoryCanvas::begin(const CanvasInput &input) {
   if(p->picture){p->picture_index=p->sources.size();p->sources.push_back(image(input.picture,p->epoch));}
   if(p->sources.size()>256){reason_="draw-limit";return false;}
   const bool ran=owner_.operate(p->epoch,[&](auto*) {
-    auto &pool=owner_.resources(p->epoch);const auto before=pool.uploads().upload_bytes;
+    auto &pool=owner_.resources(p->epoch);const auto before=pool.uploads();
     const bool scratch=std::any_of(p->plans.begin(),p->plans.end(),[](const auto &plan){return plan.reads_destination();});
     const auto admission=pool.begin(output_,input.width,input.height,false,p->sources,scratch,2,ResourcePool::Target::history);
-    p->token=admission.token;reason_=admission.reason;costs_.upload_bytes+=pool.uploads().upload_bytes-before;
+    p->token=admission.token;reason_=admission.reason;costs_.upload_bytes+=pool.uploads().upload_bytes-before.upload_bytes;
+    costs_.upload_calls+=pool.uploads().upload_record.calls-before.upload_record.calls;
+    costs_.upload_cache_hits+=pool.uploads().cache_hits-before.cache_hits;
   });
   if(!ran || !p->token){if(!ran)reason_="owner-unavailable";return false;}
   pool_epoch_=p->epoch;pending_=std::move(p);reason_="none";return true;

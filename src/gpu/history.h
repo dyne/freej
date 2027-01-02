@@ -18,7 +18,7 @@ struct HistoryCosts {
   std::uint64_t gpu_commits=0,cpu_commits=0,aborts=0,warnings=0,resets=0;
   std::uint64_t upload_bytes=0,download_bytes=0,canvas_copy_bytes=0;
   std::uint64_t submit_record_ns=0,download_ns=0;
-  std::uint64_t gpu_draws=0;
+  std::uint64_t gpu_draws=0,upload_calls=0,upload_cache_hits=0;
 };
 // Native owner only. DeviceOwner outlives this canvas. No SDL handle is retained;
 // tokens and immutable CPU frames are the only state crossing operations.
