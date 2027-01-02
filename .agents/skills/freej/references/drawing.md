@@ -531,7 +531,9 @@ inside the callback, you get the previous complete frame.
 
 ## Filter part of a VectorLayer
 
-Inside `layer.draw()`, put only the marks the filter should see in
+The Windows show binding lacks `g.effectGroup`. Use a separate VectorLayer
+for glow and place it behind the sharp artwork. On hosts that expose the
+method, put only the marks the filter should see in
 `g.effectGroup(options, callback)`. FreeJ starts the group transparent,
 filters its pixels, and composites the result at that point in drawing order.
 Draw the sharp core afterward. Use `mask` only when the filtered result needs

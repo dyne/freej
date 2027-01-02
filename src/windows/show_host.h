@@ -37,6 +37,8 @@ public:
   void timeline(const std::string &file, const ShowExport &output, TimelineSink sink);
   freej_show::Clock clock() const;
   ShowLayer *load(bool image,const std::string &file);
+  /// Evaluate the image filter chain once and own a detached still.
+  ShowLayer *freeze(ShowLayer *, double seconds);
   freej_image::Image snapshot(ShowLayer *);
   ShowLayer *create(Artwork, int width, int height, const std::string &registration = {});
   Drawing &drawing(ShowLayer *);

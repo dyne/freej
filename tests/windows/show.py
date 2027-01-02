@@ -14,12 +14,78 @@ import subprocess
 import tempfile
 import zlib
 
-def png(path, pixels):
+def png(path, pixels, side=16):
     def chunk(kind, data):
         return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
-    rows=b''.join(b'\0'+pixels[y*64:(y+1)*64] for y in range(16))
-    path.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',16,16,8,6,0,0,0))+
+    rows=b''.join(b'\0'+pixels[y*side*4:(y+1)*side*4] for y in range(side))
+    path.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',side,side,8,6,0,0,0))+
                     chunk(b'IDAT',zlib.compress(rows,9))+chunk(b'IEND',b''))
+
+def check_frozen_still(freej, root, env):
+    """Compare detached stills with the same live chain, including source alpha."""
+    png(root/'still.png', bytes([80, 120, 160, 128, 200, 80, 20, 255])*128)
+    setup = """
+        let source = new ImageLayer("still.png");
+        const grade = new Filter("builtin:brightness");
+        source.add_filter(grade);
+        grade.set_parameter(1, 0.25);
+    """
+    def render(name, code):
+        script = root/(name+'.js')
+        capture = root/(name+'.rgba')
+        trace = root/(name+'.jsonl')
+        script.write_text(setup + code, encoding='utf-8')
+        subprocess.run([freej, '--frame-stats='+trace.name, '--gpu=off', '-j', script.name],
+                       cwd=root, env=dict(env, FREEJ_SHOW_CAPTURE=str(capture)), check=True, timeout=15)
+        frames = [json.loads(line) for line in trace.read_text().splitlines() if '"type":"frame"' in line]
+        return capture.read_bytes(), sum(frame.get('cpu_filter_calls', 0) for frame in frames)
+
+    live, calls = render('live-still', 'add_layer(source); source.start(); run(0); run(0);')
+    assert len(live) == 2048 and calls == 2
+    frozen, calls = render('frozen-still', """
+        for (const t of [-1, NaN, Infinity, "1"]) {
+            let rejected = false;
+            try { source.freeze(t); } catch (e) { rejected = true; }
+            if (!rejected) throw Error("invalid time");
+        }
+        const still = source.freeze(0);
+        grade.set_parameter(1, 0.75);
+        const changed = source.freeze(1);
+        source = null;
+        gc();
+        add_layer(still); still.start(); run(0); run(0);
+        still.stop(); add_layer(changed); changed.start(); run(0);
+    """)
+    assert calls == 2 and len(frozen) == 3072 and frozen[:2048] == live and frozen[2048:] != live[:1024]
+    animated, calls = render('animated-still', """
+        add_layer(source); source.start(); run(0);
+        grade.set_parameter(1, 0.75); run(0);
+    """)
+    assert calls == 2 and animated == live[:1024] + frozen[2048:]
+
+    setup = '''
+        const image = new ImageLayer("still.png");
+        image.add_filter(new Filter("builtin:sobel"));
+    '''
+    live, calls = render('live-edges', 'add_layer(image); image.start(); run(0); run(0);')
+    assert calls == 2
+    edges, calls = render('frozen-edges', '''
+        const still = image.freeze(1.6);
+        add_layer(still); still.start(); run(0); run(0);
+    ''')
+    assert calls == 1 and edges == live
+
+    png(root/'large.png', bytes(2048*2048*4), 2048)
+    setup = ''
+    render('freeze-limit', '''
+        const image = new ImageLayer("large.png");
+        for (let i=0; i<4; ++i) image.freeze(i);
+        let rejected = false;
+        try { image.freeze(4); } catch (e) { rejected = String(e).includes("64 MiB"); }
+        if (!rejected) throw Error("snapshot limit");
+        add_layer(image); image.start(); run(0);
+    ''')
+
 
 def save_report(report,root,scratch):
     text=json.dumps(report,indent=2,ensure_ascii=True)+'\n'
@@ -142,6 +208,7 @@ def main():
             verify(b"can't open js file 'missing-script.js'" in run.stderr.lower() and b'missing script, fatal error.' in run.stderr.lower(),run.stderr)
         cases.append(dict(case=name,exit=run.returncode))
     if a.platform=='windows':
+        check_frozen_still(freej, root, env)
         for name,source in [('busy.js','while(true) {}'),('running.js','while(true) run(0);'),
                             ('long-run.js','run(3600);'),('backend.js','new CamLayer();')]:
             (root/name).write_text(source)

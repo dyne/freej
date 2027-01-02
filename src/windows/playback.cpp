@@ -515,6 +515,7 @@ struct ShowHost::State {
   // worker sleeps. It does not own or modify the primary audio/sample clock.
   LiveStep pacing;
   std::vector<std::unique_ptr<ShowLayer>> layers;
+  std::size_t frozen_bytes=0;
   std::vector<ShowLayer *> stack;
   std::set<FilterInstance *> attached_filters;
   Plugger registry;
@@ -782,6 +783,33 @@ ShowLayer *ShowHost::load(bool image,const std::string &file) {
       layer->width=layer->movie->decoder.width();layer->height=layer->movie->decoder.height();
     }
     result = state_->own(std::move(layer));
+  });
+  return result;
+}
+
+ShowLayer *ShowHost::freeze(ShowLayer *source,double seconds) {
+  ShowLayer *result=nullptr;
+  state_->invoke([&] {
+    auto *image=source->image.get();
+    if (!image) throw std::runtime_error("freeze requires an ImageLayer");
+    // Layer wrappers live until show teardown. Bound cumulative snapshot storage.
+    constexpr std::size_t limit=64*1024*1024;
+    const auto bytes=std::size_t(image->w)*image->h*4;
+    if (bytes>limit-state_->frozen_bytes) throw std::runtime_error("frozen images exceed 64 MiB");
+    auto layer=std::make_unique<ShowLayer>();
+    layer->image.reset(SDL_CreateSurface(image->w,image->h,freej_mixer::pixel_format()));
+    check(bool(layer->image),"allocate frozen image");
+    const auto frame=source->filters.process({image->pixels,image->w,image->h,image->pitch},seconds);
+    // Filter output is borrowed until the next sample. Copy straight BGRA,
+    // including transparent pixels, without applying placement or opacity.
+    for (int y=0;y<frame.height;++y)
+      std::memcpy(static_cast<Uint8*>(layer->image->pixels)+std::size_t(y)*layer->image->pitch,
+                  static_cast<const Uint8*>(frame.pixels)+std::size_t(y)*frame.pitch,frame.width*4);
+    layer->width=image->w;
+    layer->height=image->h;
+    layer->operation=freej_mixer::Operation::source_alpha;
+    result=state_->own(std::move(layer));
+    state_->frozen_bytes+=bytes;
   });
   return result;
 }

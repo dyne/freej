@@ -220,6 +220,38 @@ Clay for layout and SDL_gfx for geometry. Their notices ship with FreeJ,
 along with the DejaVu font licence. `FREEJ_GPU=AUTO` in CMake builds the Vulkan
 compositor when SDL and the bundled shaders are available.
 
+## Freeze a filtered still
+
+In Windows JavaScript shows, `ImageLayer.freeze(seconds)` evaluates the
+current one-input CPU filter chain once and returns a detached ImageLayer.
+Use a finite nonnegative time. Place and start the result independently.
+The original image and its filters remain live. Calling freeze on a stateful
+filter advances that instance once. `analyze()` reads each image's source
+pixels, so call it on the returned image to inspect the filtered result.
+
+Save this as `edges.js` beside a 1920 x 1200 `desktop.png` and run
+`freej -j edges.js`. Check for `freeze` first on older builds.
+
+```js
+const source = new ImageLayer("desktop.png");
+source.add_filter(new Filter("builtin:sobel"));
+const edges = source.freeze(0);
+add_layer(edges);
+edges.start();
+set_fps(30);
+for (let i = 0; i < 90; ++i) {
+    edges.place({x: 0, y: 0, width: edges.w, height: edges.h, opacity: i / 89}, "stretch");
+    run(0);
+}
+```
+
+Freeze during setup. The show owns detached images until teardown and
+allows 64 MiB total for their rasters. Filtered dimensions must be multiples
+of eight from 8 through 2048. The same method is available inside Windows
+JavaScript show clips using `on_show_frame`. It does not create a saved
+timeline effect or a disk file. A saved edit can still export a PNG with
+`edit frame`.
+
 ## Live show placement and diagnostics
 
 With `--gpu=vulkan`, a clear live show can composite scaled image and
