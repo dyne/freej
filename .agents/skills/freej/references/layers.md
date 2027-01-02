@@ -225,7 +225,7 @@ light.setNativeEffect("native:glow", {radius: 4, color: 0x40eafe});
 
 Pass `null` to remove the effect. Use `freeze(0)` on an ImageLayer for
 a still. Vulkan live effects require `-DFREEJ_GPU_EFFECTS=ON` at build
-time and `--gpu=vulkan` at playback. The default build uses CPU effects.
+time and `--gpu=vulkan` at playback. New Windows builds enable GPU effects by default.
 Check `gpu_effect_passes` in frame statistics. Ordinary frei0r filters
 keep their original CPU implementations. See the [runnable example](../guide/windows.md#native-sobel-and-glow).
 

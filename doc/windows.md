@@ -124,9 +124,9 @@ export. Vulkan can place, crop, rotate and blend clips, including live script
 rasters and supported picture fades. JavaScript and title rasterisation run
 on the CPU. Vulkan can blend their resulting rasters and reuse unchanged
 uploads. An eligible post-title chain of native colour or spatial effects
-can run in a custom Vulkan build configured with CMake
-`-DFREEJ_GPU_EFFECTS=ON`. The build option defaults to `OFF` and the Windows
-package workflow uses that default. Vulkan can also composite a layer
+can run on Vulkan. New Windows builds enable GPU effects by default.
+Use `-DFREEJ_GPU_EFFECTS=OFF` to exclude them at configure time.
+Vulkan can also composite a layer
 prepared by an unsupported clip effect or Lanczos scaling on the CPU when
 that layer has full opacity and the frame has other eligible GPU content.
 WebM, version-1 extraction, geometry cues, mixers, track effects and
@@ -318,7 +318,7 @@ disables glow. For a fixed ImageLayer, `freeze(0)` includes the native
 effect and avoids rendering it every step.
 
 GPU execution requires a Vulkan build with `-DFREEJ_GPU_EFFECTS=ON`
-and an eligible live frame. The build switch defaults to OFF. Software
+and an eligible live frame. Windows builds default to ON. Software
 playback, snapshots, recording and show exports use the shared CPU
 operations. A DLL with a similar name retains its own behavior.
 Check `gpu_effect_passes` for one Sobel pass or four glow passes

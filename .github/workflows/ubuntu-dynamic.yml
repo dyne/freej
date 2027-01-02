@@ -70,7 +70,6 @@ jobs:
             -DFREEJ_USE_SYSTEM_FFMPEG=ON -DFREEJ_FREI0R_BACKEND=DIRECTORY \
             -DFREEJ_WITH_OPENGL=ON -DFREEJ_WITH_PDF=ON -DFREEJ_SDL3_LINKAGE=STATIC \
             -DFREEJ_GPU=ON -DFREEJ_GPU_VULKAN=ON \
-            -DFREEJ_GPU_EFFECTS=${{ inputs.gpu_heavy && 'ON' || 'OFF' }} \
             -DFREEJ_INSTALLED_GPU_PROBE=ON \
             "-DCMAKE_C_FLAGS=-ffile-prefix-map=$GITHUB_WORKSPACE=. -ffile-prefix-map=$RUNNER_TEMP=/build" \
             "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=$GITHUB_WORKSPACE=. -ffile-prefix-map=$RUNNER_TEMP=/build" \
