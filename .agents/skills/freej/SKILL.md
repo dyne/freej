@@ -65,7 +65,9 @@ Use the [recording and streaming guide](references/scripting.md#record-a-live-pe
 - [Captions and subtitles](references/design.md#animate-spoken-words-in-live-captions)
   covers timed TextLayer highlights, including active-word effects.
 - [Design](references/design.md) covers typography, safe areas, Clay layouts, and portrait adaptation.
-- [Drawing](references/drawing.md) covers atomic VectorLayer redraw, distance-based paths and
+- **Prefer [batched polylines](references/drawing.md#batch-polyline-points)** for native JS strokes when supported.
+  Use `g.stroke(xy)` once or reuse `layer.path(xy)` for animation, measurement and repeated strokes.
+  [Drawing](references/drawing.md) covers atomic VectorLayer redraw, distance-based paths and
   [motion controls](references/drawing.md#animate-paths-and-styles),
   [isolated filters and glow](references/drawing.md#filter-part-of-a-vectorlayer),
   [native YAML cues](references/edit-cli.md#animate-a-path-in-yaml),
