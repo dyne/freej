@@ -448,7 +448,7 @@ jobs:
       - name: Provision cross-build and emulation tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl ffmpeg git llvm m4 make ninja-build patch pkgconf python3 qemu-user xz-utils zlib1g-dev
+          apt-get install -y --no-install-recommends build-essential ca-certificates ccache cmake curl ffmpeg git llvm m4 make ninja-build patch pkgconf python3 qemu-user xz-utils zlib1g-dev
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
