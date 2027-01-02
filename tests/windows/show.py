@@ -59,13 +59,13 @@ def check_frozen_still(freej, root, env):
     assert calls == 2 and len(frozen) == 3072 and frozen[:2048] == live and frozen[2048:] != live[:1024]
     animated, calls = render('animated-still', """
         add_layer(source); source.start(); run(0);
-        grade.set_parameter(1, 0.75); run(0);
+        grade.set_parameter("BRIGHTNESS", 0.75); run(0);
     """)
     assert calls == 2 and animated == live[:1024] + frozen[2048:]
 
     setup = '''
         const image = new ImageLayer("still.png");
-        image.add_filter(new Filter("builtin:sobel"));
+        image.add_filter(new Filter("BuIlTiN:SOBEL"));
     '''
     live, calls = render('live-edges', 'add_layer(image); image.start(); run(0); run(0);')
     assert calls == 2
@@ -78,10 +78,10 @@ def check_frozen_still(freej, root, env):
     setup = 'const image = new ImageLayer("still.png");'
     native, calls = render('native-effects', """
         add_layer(image); image.start();
-        image.add_filter(new Filter("native:sobel")); run(0);
-        const glow = new Filter("glow", {radius: 3, threshold: 40});
+        image.add_filter(new Filter("NaTiVe:SoBeL")); run(0);
+        const glow = new Filter("GLOW", {RaDiUs: 3, THRESHOLD: 40});
         image.add_filter(glow); run(0);
-        glow.set_parameter(4, 0); run(0);
+        glow.set_parameter("GaIn", 0); run(0);
         for (const bad of [{radius: 9}, {gain: -1}, {spread: 0.1}, {color: NaN}, {unknown: 1}, []]) {
             let rejected = false;
             try { new Filter("glow", bad); } catch (e) { rejected = true; }
@@ -95,7 +95,7 @@ def check_frozen_still(freej, root, env):
     """)
     assert calls == 5 and native[:1024] == native[2048:] != native[1024:2048]
     saved, calls = render('native-frozen', """
-        image.add_filter(new Filter("sobel"));
+        image.add_filter(new Filter("SOBEL"));
         const still = image.freeze(0);
         image.add_filter(new Filter("glow"));
         add_layer(still); still.start(); run(0); run(0);
@@ -104,7 +104,7 @@ def check_frozen_still(freej, root, env):
 
     mixed, calls = render('mixed-effects', """
         image.add_filter(new Filter("sobel"));
-        image.add_filter(new Filter("frei0r:brightness", {Brightness: 0.25}));
+        image.add_filter(new Filter("FrEi0R:BRIGHTNESS", {bRiGhTnEsS: 0.25}));
         let rejected = false;
         try { new Filter("glow", null, {radius: 3}); } catch (e) { rejected = true; }
         if (!rejected) throw Error("unexpected third argument");

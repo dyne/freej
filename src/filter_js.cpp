@@ -451,8 +451,10 @@ JS(filter_constructor) {
   const bool plugin=name.starts_with("frei0r:");
   if (plugin) name.erase(0,7);
   Filter *filter=nullptr;
-  for (const auto &entry : owner->plugger.catalog())
+  for (const auto &entry : owner->plugger.catalog()) {
     if (entry.first==name) { filter=entry.second.get(); break; }
+    if (!filter && !strcasecmp(entry.first.c_str(),name.c_str())) filter=entry.second.get();
+  }
   // Existing Linux shows may continue using their display-name registration.
   if (!filter) filter=owner->filters.search(name.c_str(),&idx);
   

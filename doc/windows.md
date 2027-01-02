@@ -472,6 +472,10 @@ dimensions with `layer.w` and `layer.h`, or the canvas with `get_width()` and
 Create a unary effect with `new Filter("brightness")`, attach it with
 `layer.add_filter(effect)` and change it with
 `effect.set_parameter(1, 0.25)` or `effect.set_parameter("Brightness", 0.25)`.
+Filter names, provider prefixes and parameter names ignore ASCII case.
+For example, `new Filter("GPU:Glow", {Radius: 4})` and
+`new Filter("gpu:glow", {radius: 4})` select the same effect.
+String parameter values retain their original case.
 Set initial values with `new Filter("frei0r:brightness", {Brightness: 0.25})`.
 Use two-element arrays for frei0r positions and three for frei0r colors.
 Use `glow.set_parameter("radius", 2)` to animate a value after construction.

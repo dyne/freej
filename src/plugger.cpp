@@ -189,7 +189,12 @@ std::shared_ptr<FilterInstance> Plugger::create_windows_effect(const std::string
   bool wrong_kind = false;
   {
     state->discover_dlls();
-    if (auto match = state->dlls.find(id); match != state->dlls.end()) {
+    auto match = state->dlls.find(id);
+    if (match == state->dlls.end() && !source)
+      match = std::find_if(state->dlls.begin(), state->dlls.end(), [&](const auto &entry) {
+        return !strcasecmp(entry.first.c_str(), id.c_str());
+      });
+    if (match != state->dlls.end()) {
       for (auto &candidate : match->second) {
         // Legacy builtin: IDs select the packaged DLL even with custom overrides.
         if (builtin && !candidate.packaged) continue;
