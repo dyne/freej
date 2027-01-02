@@ -176,6 +176,7 @@ $probe = "$workPath/probe"
 $env:PATH = $nativePath
 $env:PKG_CONFIG_LIBDIR = "$ucrt/lib/pkgconfig;$ucrt/share/pkgconfig"
 $probeOptions = @('-DFREEJ_NATIVE_PROFILE=windows-lite', "-DFREEJ_MOZJS_STAGE=$js",
+    '-DFREEJ_GPU=ON', '-DFREEJ_GPU_VULKAN=ON', '-DFREEJ_GPU_EFFECTS=ON',
     "-DPython3_EXECUTABLE=$python",
     "-DFREEJ_WINDOWS_MOZJS_LIBRARIES=$jsArchive",
     "-DFREEJ_WINDOWS_FREI0R_RELEASE=$env:FREEJ_WINDOWS_FREI0R_RELEASE",
