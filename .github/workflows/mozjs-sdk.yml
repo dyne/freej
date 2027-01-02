@@ -54,8 +54,8 @@ jobs:
         uses: dyne/musl-action@abc4ba007dfe8305b78ca772445db4418090e64f
         with:
           target_arch: x86_64
-          version: v4.0.0
-          sha256: 53d059be3b7ade7411c402fc57319400971490b4d4bc9b433a6f52e059c111ac
+          version: v4.1.0
+          sha256: 54b9085c5ac05fd7da7c8e9a2b68e0f949766824b56d60ab72c160d3daa1391b
       - name: Build, relocate and exercise the engine SDK
         if: steps.choice.outputs.tag != ''
         env:

@@ -75,6 +75,14 @@ if bash "$scripts/package-static-runtime.sh" 2.0.1 stage packages; then exit 1; 
 test ! -e packages/freej-linux-amd64-static.tar.gz
 mv "$docs/gpu-benchmarks.saved" "$docs/gpu-benchmarks.md"
 bash "$scripts/package-static-runtime.sh" 2.0.1 stage packages
+for arch in arm64 riscv64; do
+    emulator=qemu-${arch/arm64/aarch64}
+    printf '#!/bin/sh\nexec "$@"\n' > "bin/$emulator"
+    chmod +x "bin/$emulator"
+    bash "$scripts/package-static-runtime.sh" 2.0.1 stage packages "$arch"
+    asset=freej-linux-$arch-static.tar.gz
+    (cd packages && sha256sum -- "$asset" > "$asset.sha256")
+done
 archive=packages/freej-linux-amd64-static.tar.gz
 tar -tzf "$archive" | sed '/\/$/d' | LC_ALL=C sort > contents
 diff -u - contents <<'CONTENTS'
@@ -325,11 +333,12 @@ case "$1 $2" in
         touch "$FIXTURE/draft"
         ;;
     'release upload')
-        [[ $# == 13 && $4 == freej-linux-amd64-static.tar.gz && $5 == freej-2.0.1-windows-x86_64-setup.exe &&
+        [[ $# == 15 && $4 == freej-linux-amd64-static.tar.gz && $5 == freej-2.0.1-windows-x86_64-setup.exe &&
            $6 == freej-2.0.1-windows-x86_64-sdk.zip &&
            $7 == freej-ubuntu-24.04-amd64-dynamic.deb && $8 == freej-ubuntu-24.04-arm64-dynamic.deb &&
-           $9 == freej-wasi-web.tar.gz && ${10} == SHA256SUMS &&
-           ${11} == --clobber && ${12} == --repo && ${13} == "$GITHUB_REPOSITORY" ]] || exit 1
+           $9 == freej-wasi-web.tar.gz && ${10} == freej-linux-arm64-static.tar.gz &&
+           ${11} == freej-linux-riscv64-static.tar.gz && ${12} == SHA256SUMS &&
+           ${13} == --clobber && ${14} == --repo && ${15} == "$GITHUB_REPOSITORY" ]] || exit 1
         sha256sum -c SHA256SUMS
         test ! -f "$FIXTURE/fail-upload"
         ;;
@@ -368,6 +377,12 @@ echo 'mismatched tested Ubuntu asset' > "packages/$asset.sha256"
 if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
 test ! -f draft
 mv arm64.sha256.correct "packages/$asset.sha256"
+asset=freej-linux-riscv64-static.tar.gz
+mv "packages/$asset.sha256" expected.sha256
+echo 'wrong checksum' > "packages/$asset.sha256"
+if bash "$scripts/publish-release.sh" v2.0.0 2.0.1 packages; then exit 1; fi
+test ! -f draft
+mv expected.sha256 "packages/$asset.sha256"
 mv "$archive" correct-static.tar.gz
 printf '2.0.2\n' > extracted/freej/VERSION
 tar -C extracted -czf "$archive" freej
@@ -407,7 +422,9 @@ grep -Fq 'Changes by @contributor in #42' notes
 if grep -Eq '## Downloads|static musl package' notes; then exit 1; fi
 grep -Fq 'Build and test results' notes
 grep -Fq 'Run FreeJ in the browser' notes
-test "$(wc -l < packages/SHA256SUMS)" -eq 6
+test "$(wc -l < packages/SHA256SUMS)" -eq 8
+grep -Fq '  freej-linux-arm64-static.tar.gz' packages/SHA256SUMS
+grep -Fq '  freej-linux-riscv64-static.tar.gz' packages/SHA256SUMS
 grep -Fq "  $windows_sdk" packages/SHA256SUMS
 grep -Fq '  freej-linux-amd64-static.tar.gz' packages/SHA256SUMS
 grep -Fq "  $windows_setup" packages/SHA256SUMS

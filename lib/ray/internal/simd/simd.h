@@ -376,6 +376,20 @@ template <typename T, int S> class fixed_size_simd {
         })
     } // clang-format on
 
+    static fixed_size_simd load_u8x4(const uint8_t *p) { return {p[0], p[1], p[2], p[3]}; }
+    static fixed_size_simd load_u16x4(const uint16_t *p) { return {p[0], p[1], p[2], p[3]}; }
+
+    // Match the SSE byte mask used for four packed bounding-box lanes.
+    int movemask8() const {
+        static_assert(sizeof(comp_) == 16);
+        const auto *bytes = reinterpret_cast<const unsigned char *>(comp_);
+        int mask = 0;
+        for (int i = 0; i < 16; ++i) {
+            mask |= (bytes[i] >> 7) << i;
+        }
+        return mask;
+    }
+
     int movemask() const {
         int res = 0;
         UNROLLED_FOR_S(i, S, {
@@ -692,6 +706,11 @@ fixed_size_simd<T, S> copysign(const fixed_size_simd<T, S> &val, const fixed_siz
     fixed_size_simd<T, S> res;
     UNROLLED_FOR_S(i, S, { res.template set<i>(copysign(val.template get<i>(), sign.template get<i>())); });
     return res;
+}
+
+template <typename T, int S>
+fixed_size_simd<T, S> copysign(T val, const fixed_size_simd<T, S> &sign) {
+    return copysign(fixed_size_simd<T, S>(val), sign);
 }
 
 template <typename T, typename U, int S> class simd_where_expression {

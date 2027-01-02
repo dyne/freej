@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from musl_inputs import inputs, sha256
+from musl_inputs import inputs, rust_target, sha256
 from mozjs_sdk import ENGINE_LOCK, library, source_pin
 
 work = Path(sys.argv[1]).resolve()
@@ -16,7 +16,7 @@ stage = work / 'stage'
 name = library()
 proof = json.loads((stage / 'share' / name / 'provenance.json').read_text())
 assert proof['version'] == source_pin(ENGINE_LOCK.read_text())[2] and proof['standalone']
-assert proof['rust_target'] == 'x86_64-unknown-linux-musl'
+assert proof['rust_target'] == rust_target()
 assert proof['archive_members'] > 100
 assert (stage / 'include' / name / 'jsapi.h').is_file()
 for field, value in inputs()['sdk'].items():
@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix='mozjs-musl-check-') as temporary:
     env.pop('MOZCONFIG', None)
     host = subprocess.check_output([env['HOST_CC'], '-dumpmachine'], text=True).strip()
     command = [str(Path(proof['source']) / 'js/src/configure'), '--host=' + host,
-               '--target=x86_64-linux-musl', '--disable-bootstrap', '--disable-tests',
+               '--target=' + inputs()['sdk']['target'], '--disable-bootstrap', '--disable-tests',
                '--disable-jemalloc', *(recipe / 'mozjs-probe/lean.options').read_text().splitlines(),
                '--disable-shared-js', '--with-system-zlib']
     if cache := shutil.which('ccache'):

@@ -331,7 +331,7 @@ class VersionWorkflow(unittest.TestCase):
         self.assertIn("website/**", ignored)
         self.assertEqual(workflow["on"]["push"]["paths-ignore"], ignored)
         self.assertEqual(set(native["jobs"]), {
-            "release-tests", "compatibility", "musl", "windows", "wasm-frame-probe", "ubuntu-dynamic",
+            "release-tests", "compatibility", "musl", "musl-cross", "windows", "wasm-frame-probe", "ubuntu-dynamic",
         })
         self.assertEqual(native["jobs"]["ubuntu-dynamic"], {
             "uses": "./.github/workflows/ubuntu-dynamic.yml",
@@ -432,6 +432,14 @@ class VersionWorkflow(unittest.TestCase):
         self.assertEqual(upload["if"], "inputs.version != ''")
         self.assertLess(musl["steps"].index(full_suite), musl["steps"].index(package))
         self.assertLess(musl["steps"].index(package), musl["steps"].index(upload))
+        cross = native["jobs"]["musl-cross"]
+        locked = json.loads((SOURCE / "tests/musl-inputs.lock").read_text())["cross"]
+        self.assertEqual(cross["strategy"]["matrix"]["include"], [
+            {"arch": arch, "sdk": sdk, "sha256": locked[sdk]["sha256"]}
+            for arch, sdk in [("arm64", "arm_64"), ("riscv64", "riscv_64")]
+        ])
+        self.assertEqual(cross["steps"][-1]["if"], "inputs.version != ''")
+        self.assertEqual(cross["steps"][-1]["with"]["name"], "release-musl-${{ matrix.arch }}")
         self.assertEqual(native["jobs"]["windows"], {
             "if": master_push,
             "uses": "./.github/workflows/windows-build.yml",
@@ -449,6 +457,8 @@ class VersionWorkflow(unittest.TestCase):
         })
         self.assertEqual(downloads[3:], [{
             "name": "freej-wasi-web", "path": "${{ runner.temp }}/packages",
+        }, {
+            "pattern": "release-musl-*", "merge-multiple": "true", "path": "${{ runner.temp }}/packages",
         }])
 
         website = load_yaml(SOURCE / ".github/workflows/website.yml")

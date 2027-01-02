@@ -1,7 +1,7 @@
 # Linux native CI
 
 The [build workflow](../.github/workflows/build.yml) runs the Ubuntu 24.04
-package checks on amd64 and arm64, the static musl Linux amd64 smoke tests,
+package checks on amd64 and arm64, the static musl Linux amd64, arm64 and riscv64 smoke tests,
 release policy tests and the WebAssembly probe on pull requests that change
 build inputs. The Ubuntu checks cover JavaScript scheduling, SVG, movie
 playback, the production mixer and a fresh package install.
@@ -114,8 +114,13 @@ python3 tests/version-workflow.py "$scratch/semver-action"
 
 ## Static musl build
 
-The musl job pins `dyne/musl-action` at
-`abc4ba007dfe8305b78ca772445db4418090e64f`, SDK `v4.0.0`, and x86_64.
+The musl jobs pin `dyne/musl-action` at
+`abc4ba007dfe8305b78ca772445db4418090e64f`, SDK `v4.1.0`. The amd64 job
+runs natively. The `musl-cross` matrix selects `FREEJ_MUSL_ARCH=arm_64`
+or `riscv_64` and builds SpiderMonkey and frei0r for that target. CI checks
+the ELF machine and static linkage, then uses QEMU user mode to run JavaScript,
+render two frames, check an editor patch and verify the packaged version.
+Only the amd64 release job runs the full static CTest suite.
 `tests/musl-inputs.lock` pins the SDK archive SHA-256 and the frei0r source
 revision and archive SHA-256. The FreeJ, engine and portable-bundle recipes
 reject another SDK version, digest or compiler target before building.
@@ -137,7 +142,7 @@ toolchain preparation without configuring or building an engine. The
 cached archive and a mismatched release stamp.
 
 The musl engine build retains the v3.2.0 standalone recipe's locked
-patches while compiling with the selected v4.0.0 SDK. FreeJ's existing
+patches while compiling with the selected v4.1.0 SDK. FreeJ's existing
 native-stack patch is identical to that upstream
 patch and is applied once. Target zlib must supply its header, archive and
 pkg-config metadata inside the SDK. Target pkg-config and CMake searches

@@ -169,7 +169,9 @@ prefix separate while investigating the difference.
 
 Build and stage each profile using the [Linux CI recipes](native-ci.md).
 GitHub provides the source archives for each release tag. The static musl
-release package, `freej-linux-amd64-static.tar.gz`, extracts into
+release packages are `freej-linux-amd64-static.tar.gz`,
+`freej-linux-arm64-static.tar.gz` and `freej-linux-riscv64-static.tar.gz`.
+Choose the archive for your CPU. Each extracts into
 `freej/`, with its release number in `freej/VERSION`, the executable at
 `freej/bin/freej`, and the JavaScript and interview examples under
 `freej/examples/`.

@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(_M_IX86) || defined(_M_X64) || defined(__i386__) || defined(__x86_64__)
+#define RAY_CPU_X86
+#endif
+
 namespace Ray {
 struct CpuFeatures {
     unsigned sse2_supported : 1;

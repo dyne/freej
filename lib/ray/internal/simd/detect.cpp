@@ -26,8 +26,7 @@ inline unsigned long long _xgetbv(unsigned int index) {
 
 #else
 
-#if !defined(__arm__) && !defined(__aarch64__) && !defined(_M_ARM) && !defined(_M_ARM64) &&                            \
-    !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+#if defined(RAY_CPU_X86) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
 //  GCC Intrinsics
 #include <cpuid.h>
 #include <immintrin.h>
@@ -45,7 +44,7 @@ inline unsigned long long _xgetbv(unsigned int index) {
 
 Ray::CpuFeatures Ray::GetCpuFeatures() {
     std::call_once(g_cpu_features_init_flag, []() {
-#if !defined(__aarch64__) && !defined(_M_ARM) && !defined(_M_ARM64) && !defined(__ANDROID__)
+#if defined(RAY_CPU_X86) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
         int info[4];
         cpuid(info, 0);
         int ids_count = info[0];

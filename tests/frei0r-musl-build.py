@@ -37,7 +37,7 @@ def main():
         source.extractall(work, filter='data')
     root = work / ('frei0r-' + locked['revision'])
     packager = root / 'cmake/package-linux-portable.py'
-    subprocess.run(['python3', str(packager), 'build', locked['version'], 'x86_64',
+    subprocess.run(['python3', str(packager), 'build', locked['version'], os.environ.get('FREEJ_MUSL_ARCH', 'x86_64'),
                     str(work / 'build'), str(work / 'stage'), '--jobs', str(args.jobs)], check=True)
     spec = importlib.util.spec_from_file_location('portable', packager)
     portable = importlib.util.module_from_spec(spec)

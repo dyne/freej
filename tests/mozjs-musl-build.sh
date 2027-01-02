@@ -10,7 +10,7 @@ work=$(realpath -- "$2")
 jobs=$3
 obj=$work/obj
 stage=$work/stage
-target=x86_64-linux-musl
+target=$("$CC" -dumpmachine)
 compiler_bin=$(dirname -- "${CC:?Missing target CC}")
 sysroot=$(realpath -- "${FREEJ_MOZJS_SYSROOT:-$compiler_bin/../../$target}")
 source "$recipe/mozjs-inputs.sh"
@@ -24,14 +24,15 @@ done
 export CC="$obj/tool-wrappers/gcc" CXX="$obj/tool-wrappers/g++"
 export AR="$compiler_bin/$target-ar" RANLIB="$compiler_bin/$target-ranlib"
 export LDFLAGS=-static RUSTFLAGS='-C target-feature=+crt-static'
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=$CC
+rust_key=${FREEJ_RUST_TARGET^^}
+export "CARGO_TARGET_${rust_key//-/_}_LINKER=$CC"
 export CARGO_NET_OFFLINE=true MACH_BUILD_PYTHON_NATIVE_PACKAGE_SOURCE=none
 export PKG_CONFIG_PATH='' PKG_CONFIG_SYSROOT_DIR=''
 export PKG_CONFIG_LIBDIR="$sysroot/lib/pkgconfig:$stage/lib/pkgconfig"
 export CMAKE_TOOLCHAIN_FILE="$work/target-toolchain.cmake"
 cat > "$CMAKE_TOOLCHAIN_FILE" <<EOF
 set(CMAKE_SYSTEM_NAME Linux)
-set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(CMAKE_SYSTEM_PROCESSOR ${target%%-*})
 set(CMAKE_C_COMPILER "$CC")
 set(CMAKE_CXX_COMPILER "$CXX")
 set(CMAKE_FIND_ROOT_PATH "$sysroot" "$stage")
@@ -53,7 +54,7 @@ cd -- "$obj"
 "$source_dir/js/src/configure" "${configure[@]}"
 make -j"$jobs"
 rust_target=$(python3 -c 'import json; print(json.load(open("config.status.json"))["substs"]["RUST_TARGET"])')
-[[ $rust_target == x86_64-unknown-linux-musl ]]
+[[ $rust_target == "$FREEJ_RUST_TARGET" ]]
 engine=mozjs-engine.a
 library=$(python3 "$recipe/mozjs_sdk.py" library)
 archive=lib$library.a

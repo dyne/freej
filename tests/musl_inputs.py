@@ -14,7 +14,18 @@ def sha256(path):
 
 
 def inputs():
-    return json.loads(LOCK.read_text())
+    locked = json.loads(LOCK.read_text())
+    arch = os.environ.get('FREEJ_MUSL_ARCH', 'x86_64')
+    if arch != 'x86_64':
+        locked['sdk'] = locked['cross'][arch]
+    return locked
+
+
+def rust_target():
+    cpu = inputs()['sdk']['target'].split('-')[0]
+    if cpu == "riscv64":
+        cpu = "riscv64gc"
+    return cpu + "-unknown-linux-musl"
 
 
 def portable_sdk_identity(sdk):

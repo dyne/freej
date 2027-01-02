@@ -20,12 +20,23 @@ int main() {
     const std::string archive(64,'a');
     Json provenance=Json::Object{{"source",Json::Object{{"revision","72dabf9034afa956cd7403cc8aca3bb9fcab7e11"},
       {"sha256","e7f826476784d0d8f64d6f55bfc3fec6583f7a2f868db5beda0e1f6b616e6b00"}}},
-      {"sdk",Json::Object{{"version","v4.0.0"},{"target","x86_64-linux-musl"},
-      {"sha256","53d059be3b7ade7411c402fc57319400971490b4d4bc9b433a6f52e059c111ac"}}},
+      {"sdk",Json::Object{{"version","v4.1.0"},{"target","x86_64-linux-musl"},
+      {"sha256","54b9085c5ac05fd7da7c8e9a2b68e0f949766824b56d60ab72c160d3daa1391b"}}},
       {"bundle_profile","all"},{"cairo",true},{"files",Json::Object{{"lib/libfrei0r-bundle-static.a",archive}}}};
     const Json manifest=Json::Object{{"target","x86_64-linux-musl"},{"version","3.8.0"}};
     const auto binding=detail::evaluation_binding(provenance,manifest,archive);
     require(!binding.null(),"matching portable identity rejected");
+    for(auto [target,digest]:{std::pair{"aarch64-linux-musl","e7b49d934c7b27d0f1c6fbd4658d8ef78ba720073cb47cfa6ac196cfc76b96dc"},
+                              std::pair{"riscv64-linux-musl","5ff2272eda54188509d9357b8cf1cce7483758baeb94b101a55da3f25d092b7f"}}) {
+      auto cross=provenance;
+      auto &sdk=std::get<Json::Object>(std::get<Json::Object>(cross.value).at("sdk").value);
+      const Json catalog=Json::Object{{"target",target},{"version","3.8.0"}};
+      sdk["target"]=target;
+      unknown(detail::evaluation_binding(cross,catalog,archive));
+      sdk["sha256"]=digest;
+      unknown(detail::evaluation_binding(cross,manifest,archive));
+      require(!detail::evaluation_binding(cross,catalog,archive).null(),"matching cross SDK rejected");
+    }
     unknown(detail::evaluation_binding(nullptr,manifest,archive));
     unknown(detail::evaluation_binding(provenance,nullptr,archive));
     unknown(detail::evaluation_binding(provenance,manifest,std::string(64,'b')));

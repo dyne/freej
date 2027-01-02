@@ -3,6 +3,7 @@
 #include <regex>
 
 #include "internal/Core.h"
+#include "internal/simd/detect.h"
 
 #ifdef RAY_ENABLE_REF_IMPL
 #include "internal/RendererRef.h"
@@ -11,7 +12,7 @@
 #endif // RAY_ENABLE_REF_IMPL
 
 #ifdef RAY_ENABLE_SIMD_IMPL
-#if !defined(__arm__) && !defined(__aarch64__) && !defined(_M_ARM) && !defined(_M_ARM64)
+#ifdef RAY_CPU_X86
 #include "internal/RendererAVX.h"
 #include "internal/RendererAVX2.h"
 #include "internal/RendererAVX512.h"
@@ -19,8 +20,6 @@
 #include "internal/RendererSSE41.h"
 #elif defined(__arm__) || defined(__aarch64__) || defined(_M_ARM) || defined(_M_ARM64)
 #include "internal/RendererNEON.h"
-#elif defined(__i386__) || defined(__x86_64__)
-#include "internal/RendererSSE41.h"
 #endif
 #else // RAY_ENABLE_SIMD_IMPL
 #pragma message("Ray: Compiling without SIMD support")
@@ -44,8 +43,6 @@
 #ifndef RAY_ENABLE_ASM_CONV
 #pragma message("Ray: Compiling without ASM UNet conv kernels")
 #endif
-
-#include "internal/simd/detect.h"
 
 #include "third-party/renderdoc/renderdoc_app.h"
 
@@ -92,7 +89,7 @@ Ray::RendererBase *Ray::CreateRenderer(const settings_t &s, ILog *log,
         }
     }
 #endif // defined(RAY_ENABLE_DX_IMPL) && defined(_WIN32)
-#if !defined(__arm__) && !defined(__aarch64__) && !defined(_M_ARM) && !defined(_M_ARM64)
+#ifdef RAY_CPU_X86
 #ifdef RAY_ENABLE_SIMD_IMPL
     const CpuFeatures features = GetCpuFeatures();
     if ((enabled_types & eRendererType::SIMD_AVX512_FP16) && features.avx512fp16_supported) {

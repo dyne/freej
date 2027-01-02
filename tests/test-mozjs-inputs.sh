@@ -32,4 +32,6 @@ mozjs_inputs "$fixture/target.lock" gnu "$fixture/gnu" "$fixture/cache"
 [[ ! -e $fixture/gnu/rust-std-1.95.0-x86_64-unknown-linux-musl.tar.xz ]]
 mozjs_inputs "$fixture/target.lock" musl "$fixture/musl" "$fixture/cache"
 cmp "$fixture/cache/rust-std-1.95.0-x86_64-unknown-linux-musl.tar.xz" "$fixture/musl/rust-std-1.95.0-x86_64-unknown-linux-musl.tar.xz"
-echo 'mozjs inputs: 6 checks passed (cache hit, cache miss, corrupt cache, source stamp, GNU selection, musl selection)'
+FREEJ_RUST_TARGET=aarch64-unknown-linux-musl mozjs_inputs "$fixture/target.lock" musl "$fixture/gnu" "$fixture/cache"
+[[ ! -e $fixture/gnu/rust-std-1.95.0-x86_64-unknown-linux-musl.tar.xz ]]
+echo 'mozjs inputs: 7 checks passed (cache hit, cache miss, corrupt cache, source stamp, GNU selection, musl selection, foreign target exclusion)'
