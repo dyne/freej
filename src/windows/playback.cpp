@@ -15,6 +15,7 @@
 #include <SDL3_image/SDL_image.h>
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <cmath>
 #include <deque>
@@ -545,6 +546,7 @@ struct ShowHost::State {
   std::int64_t live_frame = 0;
   std::atomic<bool> stopped{false};
   std::mutex queue_mutex,interrupt_mutex;
+  std::condition_variable queue_ready;
   std::deque<std::function<void()>> tasks;
   JSContext *interrupt=nullptr;
   std::thread::id event_thread=std::this_thread::get_id();
@@ -561,6 +563,7 @@ struct ShowHost::State {
     });
     auto result=task->get_future();
     { std::lock_guard lock(queue_mutex); tasks.push_back([task] { (*task)(); }); }
+    queue_ready.notify_one();
     result.get();
   }
   void stop() {
@@ -1010,9 +1013,12 @@ void ShowHost::execute(const std::string &file, const ShowExport *output, const 
     while(worker.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {
       if (!output) state_->events();
       std::function<void()> task;
-      { std::lock_guard lock(state_->queue_mutex);
+      { std::unique_lock lock(state_->queue_mutex);
+        // Wake immediately for JS work, but keep polling SDL events while idle.
+        state_->queue_ready.wait_for(lock,std::chrono::milliseconds(1),
+                                     [&] { return !state_->tasks.empty(); });
         if (!state_->tasks.empty()) { task=std::move(state_->tasks.front());state_->tasks.pop_front(); } }
-      if(task) task(); else SDL_Delay(1);
+      if(task) task();
     }
   } catch (...) {
     auto failure=std::current_exception();
