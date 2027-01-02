@@ -484,6 +484,37 @@ controls share the native filter host. A filter instance attaches to one layer.
 All layer/filter wrappers remain rooted until the show ends, including after
 an explicit `gc()`.
 
+### Batch polyline points
+
+In native builds with polyline batching, pass a flat sequence of x,y
+pairs to `path(points)` or directly to `stroke(points, options)`.
+Older builds may ignore extra arguments to `path()`. Check a known
+length before relying on batching across versions.
+
+```js
+const layer = new VectorLayer(320, 160);
+const xy = new Float64Array([8, 120, 80, 20, 200, 80, 310, 32]);
+const route = layer.path(xy);
+layer.draw(g => {
+    g.clear(0);
+    g.lineWidth = 3;
+    g.stroke(xy, {color: 0x4488ff80});
+    g.stroke(route, {end: 0.6, color: 0xffffffff});
+});
+```
+
+Use a dense numeric array or an unshared `Float32Array` or `Float64Array`.
+Each batch starts one open contour with 2 to 65,537 points. Coordinates
+must be finite and between -32768 and 32767 inclusive. A measured path
+owns its geometry, so the input buffer can be reused immediately. Use
+`route.trim()`, `route.pointAt()` and `route.closePath()` as usual.
+For repeated strokes, build the path once. The direct form suits a
+single stroke and leaves the current drawing path intact.
+
+See [optimization notes](freej-optimization.md) for measurements and remaining work.
+
+### Vector redraws
+
 For whole-frame vector redraws, put `g.clear(0)` first in `draw(g => ...)`.
 Windows prepares private scratch on the first drawing operation and omits the
 old-pixel copy for this whole-surface replacement. Failed callbacks preserve
