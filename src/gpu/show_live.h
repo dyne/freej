@@ -13,7 +13,7 @@ public:
   using Clock=std::chrono::steady_clock;
   using Sample=std::function<std::vector<freej_mixer::Draw>()>;
   enum class Display { cpu, deferred, presented };
-  explicit LiveShow(SDL_Window&, std::uint64_t budget=0);
+  explicit LiveShow(SDL_Window&, std::uint64_t budget=0, bool deadline=false);
   ~LiveShow();
   // A CPU result has no GPU window claim. A deferred result owns a composed
   // generation which the native event loop may present without sampling.
@@ -35,6 +35,7 @@ private:
   void render_cpu(SDL_Surface&, std::span<const freej_mixer::Draw>, bool clear);
   void render_frozen(SDL_Surface&, const CanvasInput&);
 
+  const char *present_mode_="vsync";
   SDL_Window &window_;
   DeviceOwner owner_;
   HistoryCanvas canvas_;

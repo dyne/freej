@@ -73,6 +73,8 @@ struct FrameRecord {
 /// Live host observations. Names refer only to static backend literals.
 struct LiveWork {
   const char *compositor = nullptr, *presenter = nullptr, *fallback = nullptr;
+  const char *present_mode = nullptr;
+  std::optional<std::uint64_t> missed_deadlines;
   int layer = -1, sw = 0, sh = 0, dw = 0, dh = 0;
   std::uint64_t filters = 0, upload_bytes = 0, uploads = 0, hits = 0, draws = 0, submit_ns = 0;
   bool gpu = false;
@@ -98,7 +100,7 @@ class Ledger {
   std::vector<SpanRecord> open_;
   Sample totals_{};
   std::uint64_t next_id_ = 0;
-  std::size_t span_count_ = 0, frame_count_ = 0;
+  std::size_t span_count_ = 0, max_frames_;
   FrameRecord current_{};
   std::uint64_t last_ = 0, dropped_frames_ = 0, sequence_ = 0, dropped_spans_ = 0;
   bool finished_ = false;
@@ -135,7 +137,7 @@ class Ledger {
     }
     current_.detail_lost |= current_.dropped_spans != 0;
     totals_.frame = current_;
-    if (frame_count_ < frames_.size()) frames_[frame_count_++] = totals_;
+    if (frames_.size() < max_frames_) frames_.push_back(totals_);
     else ++dropped_frames_;
   }
   static void add(Count &count, std::uint64_t value) {
@@ -155,7 +157,8 @@ class Ledger {
   }
 public:
   explicit Ledger(std::size_t max_spans, std::size_t max_frames, Clock clock = {})
-    : clock_(clock), spans_(max_spans), frames_(max_frames) {
+    : clock_(clock), spans_(max_spans), max_frames_(max_frames) {
+    frames_.reserve(max_frames);
     open_.reserve(256);
     current_.setup = true;
     current_.begin = last_ = clock_.read(clock_.state);
@@ -254,7 +257,7 @@ public:
     std::lock_guard lock(mutex_); return dropped_spans_;
   }
   std::uint64_t sample_count() const {
-    std::lock_guard lock(mutex_); return frame_count_ + dropped_frames_;
+    std::lock_guard lock(mutex_); return frames_.size() + dropped_frames_;
   }
   std::vector<SpanRecord> spans() const {
     std::lock_guard lock(mutex_); return {spans_.begin(), spans_.begin() + span_count_};
@@ -263,7 +266,7 @@ public:
   /// enabled diagnostic consumer, never the default rendering path.
   std::vector<Sample> samples() const {
     std::lock_guard lock(mutex_);
-    return {frames_.begin(), frames_.begin() + frame_count_};
+    return frames_;
   }
 };
 

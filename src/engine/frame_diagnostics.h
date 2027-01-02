@@ -123,6 +123,10 @@ inline void emit(Ledger &ledger, FILE *file, int status, const char *renderer, c
       label("compositor", work.compositor);
       label("presenter", work.presenter);
       label("fallback", work.fallback);
+      if (work.present_mode) label("present_mode", work.present_mode);
+      if (work.missed_deadlines) {
+        std::fputs(",\"missed_deadlines\":", file); number(*work.missed_deadlines);
+      }
       if (work.layer >= 0)
         std::fprintf(file, ",\"layer_index\":%d,\"source_size\":[%d,%d],\"placement_size\":[%d,%d]",
                      work.layer, work.sw, work.sh, work.dw, work.dh);

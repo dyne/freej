@@ -51,14 +51,17 @@ public:
     return deadline > elapsed ? Tick(deadline - elapsed) : Tick::zero();
   }
 
-  void released(Tick now) {
-    if (observe(now)) return;
+  /// Return the number of expired slots skipped beyond the current step.
+  std::uint64_t released(Tick now) {
+    if (observe(now)) return 0;
     // Discard expired deadlines, never script steps. Computing the slot in one
     // operation avoids catch-up loops after arbitrarily long stalls. Keep the
     // original fractional phase rather than accumulating rounded sleep times.
     const auto elapsed = offset(now);
     const auto following = divide(right(product(elapsed, numerator_), shift_), billion) + 1;
+    const auto previous = next_;
     next_ = following > next_ ? following : next_ + 1;
+    return next_ - previous - 1;
   }
 
 private:
@@ -143,9 +146,11 @@ public:
     fps_ = fps;
     if (active_) deadline_.configure(fps, now);
   }
-  void released(Tick now) {
-    if (active_) deadline_.released(now);
-    else enter(now); // Return from a positive-duration run starts a fresh phase.
+  bool uses_deadlines() const { return mode_ == LivePacing::deadline; }
+  std::uint64_t released(Tick now) {
+    if (active_) return deadline_.released(now);
+    enter(now); // Return from a positive-duration run starts a fresh phase.
+    return 0;
   }
   template<class Work, class Now, class Cancelled, class Wait>
   bool step(Work work, Now now, Cancelled cancelled, Wait wait) {

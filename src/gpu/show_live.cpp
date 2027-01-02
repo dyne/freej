@@ -70,7 +70,7 @@ bool prepare(CanvasInput &input, std::span<const freej_mixer::Draw> draws, obs::
 }
 }
 
-LiveShow::LiveShow(SDL_Window &window,std::uint64_t budget)
+LiveShow::LiveShow(SDL_Window &window,std::uint64_t budget,bool deadline)
   // Two in-flight canvases, blend scratch and staged 1920x1200 layers.
     :window_(window),owner_(budget?budget:128*mib),canvas_(owner_,output,[](const char*){}) {
   const auto started=owner_.start(Mode::vulkan);
@@ -79,7 +79,18 @@ LiveShow::LiveShow(SDL_Window &window,std::uint64_t budget)
   const auto epoch=owner_.generation();
   bool bound=false;
   if(owner_.claim_borrowed(epoch,&window_))
-    owner_.operate(epoch,[&](auto*){bound=owner_.resources(epoch).bind_window(output,&window_);});
+    owner_.operate(epoch,[&](auto *device) {
+      // Deadline pacing already controls the cadence. FIFO acquisition can
+      // block the event owner for several periods on Windows.
+      if (deadline && !SDL_GetHintBoolean(SDL_HINT_RENDER_VSYNC,false)) {
+        const auto mode=SDL_WindowSupportsGPUPresentMode(device,&window_,SDL_GPU_PRESENTMODE_MAILBOX)
+            ?SDL_GPU_PRESENTMODE_MAILBOX:SDL_GPU_PRESENTMODE_IMMEDIATE;
+        if (SDL_WindowSupportsGPUPresentMode(device,&window_,mode) &&
+            SDL_SetGPUSwapchainParameters(device,&window_,SDL_GPU_SWAPCHAINCOMPOSITION_SDR,mode))
+          present_mode_=mode==SDL_GPU_PRESENTMODE_MAILBOX?"mailbox":"immediate";
+      }
+      bound=owner_.resources(epoch).bind_window(output,&window_);
+    });
   if(!bound)throw std::runtime_error(std::string("vulkan display unavailable: ")+SDL_GetError());
 }
 
@@ -198,6 +209,7 @@ LiveShow::Display LiveShow::render(SDL_Surface &target,const Sample &sample,
     obs::live([&](auto &frame) {
       const auto &after=canvas_.costs();
       work.presenter=display==Display::cpu?nullptr:display==Display::deferred?"deferred":"vulkan";
+      if (display!=Display::cpu) work.present_mode=present_mode_;
       work.upload_bytes=after.upload_bytes-before.upload_bytes;
       work.uploads=after.upload_calls-before.upload_calls;
       work.hits=after.upload_cache_hits-before.upload_cache_hits;

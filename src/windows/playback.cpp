@@ -755,7 +755,9 @@ void ShowHost::begin_script() {
 void ShowHost::end_script() { state_->pacing.reset(); }
 void ShowHost::released() {
   if (!state_->output && !state_->stopped) {
-    state_->pacing.released(pacing_now());
+    const auto skipped=state_->pacing.released(pacing_now());
+    if (state_->pacing.uses_deadlines())
+      freej_engine::observation::live([&](auto &work) { work.missed_deadlines=skipped; });
 #ifdef FREEJ_PLAYBACK_TESTING
     if (auto &probe = pacing_probe(); probe.enabled) probe.released();
 #endif
@@ -1001,7 +1003,7 @@ void ShowHost::execute(const std::string &file, const ShowExport *output, const 
 #ifdef FREEJ_GPU_SHOW
     if(!state_->recording && selected_display()=="vulkan" && allows_software_framebuffer() &&
         freej_gpu::DeviceOwner::is_native_thread()) {
-        state_->gpu_show=std::make_unique<freej_gpu::LiveShow>(*state_->window);
+        state_->gpu_show=std::make_unique<freej_gpu::LiveShow>(*state_->window,0,state_->pacing.uses_deadlines());
         if(!display_driver.empty())std::cerr << "FreeJ display=vulkan\n";
       } else
 #endif

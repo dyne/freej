@@ -65,6 +65,10 @@ void present() {
   require(show.js == 3 && show.presents == 3, "present case dropped script work");
 }
 void overruns() {
+  LiveDeadline slots;
+  slots.configure(30,0ns);
+  if (slots.released(101ms)!=2 || slots.released(134ms)!=0)
+    throw std::runtime_error("incorrect skipped deadlines");
   Show show(30);
   require(show.step(20ms, 20ms, {}) == 0ns, "over-budget work received an extra delay");
   near(show.now, 40ms);
