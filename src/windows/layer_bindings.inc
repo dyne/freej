@@ -1,4 +1,5 @@
 #include "show_host.h"
+#include <cmath>
 #include "../image_analysis_js.h"
 #include <callbacks_js.h>
 #include <js/Object.h>
@@ -61,6 +62,22 @@ namespace freej_windows {
 namespace {
 const JSClass movie_class={"MovieLayer",JSCLASS_HAS_RESERVED_SLOTS(1), &freej_wrapper_ops};
 const JSClass image_class={"ImageLayer",JSCLASS_HAS_RESERVED_SLOTS(1), &freej_wrapper_ops};
+bool freeze_image(JSContext *cx,unsigned argc,JS::Value *vp) {
+  auto args=JS::CallArgsFromVp(argc,vp);
+  return script_call(cx,[&] {
+    auto *layer=static_cast<ShowLayer*>(js_get_native(cx,args.thisv(),&image_class));
+    if (!layer) JS_ERROR("freeze requires an ImageLayer");
+    if (argc!=1 || !args[0].isNumber() || !std::isfinite(args[0].toNumber()) || args[0].toNumber()<0)
+      JS_ERROR("freeze requires a finite nonnegative time in seconds");
+    JS::RootedObject object(cx,js_new_wrapper(cx,&image_class));
+    if (!object) return false;
+    js_set_private(object,show_owner(cx).freeze(layer,args[0].toNumber()));
+    root_object(cx,object);
+    args.rval().setObject(*object);
+    return true;
+  });
+}
+
 template<bool Image> bool construct_layer(JSContext *cx,unsigned argc,JS::Value *vp) {
   auto args=JS::CallArgsFromVp(argc,vp);
   return script_call(cx,[&] {
@@ -93,11 +110,12 @@ bool freej_show::object_host::image_snapshot(
 namespace freej_windows {
 bool register_layers(JSContext *cx, JS::HandleObject global) {
   JS::RootedObject base(cx, JS_NewPlainObject(cx));
-  return base && freej_show::register_layer_members(cx, base) &&
-    JS_InitClass(cx, global, &movie_class, base, "MovieLayer", construct_layer<false>, 1,
-                 nullptr, nullptr, nullptr, nullptr) &&
-    JS_InitClass(cx, global, &image_class, base, "ImageLayer", construct_layer<true>, 1,
-                 nullptr, freej_show::image_analysis_methods, nullptr, nullptr) &&
+  if (!base || !freej_show::register_layer_members(cx, base) ||
+      !JS_InitClass(cx, global, &movie_class, base, "MovieLayer", construct_layer<false>, 1,
+                 nullptr, nullptr, nullptr, nullptr)) return false;
+  JS::RootedObject image(cx, JS_InitClass(cx, global, &image_class, base, "ImageLayer", construct_layer<true>, 1,
+                 nullptr, freej_show::image_analysis_methods, nullptr, nullptr));
+  return image && JS_DefineFunction(cx,image,"freeze",freeze_image,1,0) &&
     register_artwork(cx, global, base) && register_show_svg(cx, global, base);
 }
 }

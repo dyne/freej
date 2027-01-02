@@ -117,7 +117,9 @@ and shows how to run the bundled bolt and washer example.
 
 Use `new VectorLayer(width, height)` in a Cairo-enabled build. For an animated
 overlay, draw one complete frame with `layer.draw()`. For a filtered subset
-of that drawing, send its commands to `g.effectGroup()`.
+of that drawing, check `typeof g.effectGroup === "function"` first. The Windows
+show binding lacks this method. Draw glow in a separate VectorLayer behind
+the sharp artwork on Windows.
 See [VectorLayer drawing and saved cues](drawing.md#draw-and-save-a-moving-vectorlayer-overlay)
 and [filtering part of a layer](drawing.md#filter-part-of-a-vectorlayer).
 
@@ -209,6 +211,28 @@ handles and drives an explicit progress parameter. A composite supplies
 `id`, `plugin`, `parameters`, `at`, `duration` and two or three ordered
 `inputs` by clip occurrence ID. Each clip must cover the entire interval
 on the same video track. The mixer receives full-canvas images.
+
+### Freeze a Windows still
+
+Check `typeof image.freeze === "function"` before using this method.
+Windows 2.31.0 lacks it. In a Windows JS build with freeze support, evaluate
+Sobel once during setup and display the detached result. Choose a PNG with
+both dimensions divisible by eight and between 8 and 2048 pixels.
+
+```js
+const image = new ImageLayer("desktop.png");
+image.add_filter(new Filter("builtin:sobel"));
+const edges = image.freeze(0);
+add_layer(edges);
+edges.start();
+run(3);
+```
+
+The argument is time in seconds. Each call processes the current chain
+once, including stateful effects. The show owns the returned pixels until
+teardown and limits frozen rasters to 64 MiB total. Use `image.analyze()`
+for original pixels and `edges.analyze()` for the filtered result.
+For saved timeline effects, use `edit frame` to export a still.
 
 ### Run a two-layer show
 
