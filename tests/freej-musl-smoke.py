@@ -10,7 +10,7 @@ import shlex
 import subprocess
 import sys
 from musl_link_map import inspect_bundle_map
-from musl_inputs import portable_sdk_identity
+from musl_inputs import inputs, portable_sdk_identity
 from mozjs_sdk import library
 
 build, engine, sdk, bundle = (Path(p).resolve() for p in sys.argv[1:])
@@ -18,9 +18,13 @@ binary, link_map = build / 'src/freej', build / 'src/freej.map'
 name = library()
 proof = json.loads((engine / 'stage/share' / name / 'provenance.json').read_text())
 archive = (engine / 'stage/lib' / f'lib{name}.a').resolve()
-sdk_archive = sdk / 'x86_64-linux-musl/lib' / archive.name
+target = inputs()['sdk']['target']
+cpu = target.split('-')[0]
+machine = {'x86_64': 'Advanced Micro Devices X86-64', 'aarch64': 'AArch64', 'riscv64': 'RISC-V'}[cpu]
+runner = [] if cpu == 'x86_64' else ['qemu-' + cpu]
+sdk_archive = sdk / target / 'lib' / archive.name
 bundle_archive = bundle / 'lib/libfrei0r-bundle-static.a'
-sdk_bundle = sdk / 'x86_64-linux-musl/lib/libfrei0r-bundle-static.a'
+sdk_bundle = sdk / target / 'lib/libfrei0r-bundle-static.a'
 bundle_proof = json.loads((bundle / 'provenance.json').read_text())
 
 def sha(path):
@@ -70,9 +74,9 @@ link_statement = re.search(r'(?m)^  LINK_LIBRARIES = (.*)$', block)
 assert link_statement and link_statement[1].count(str(archive)) == 1, 'merged engine linked more than once'
 assert link_statement[1].count(str(bundle_archive)) == 1, 'portable bundle not linked exactly once'
 if '#define WITH_LUNASVG 1' in (build / 'config.h').read_text().splitlines():
-    inputs = [build / value for value in shlex.split(link_statement[1])]
+    link_inputs = [build / value for value in shlex.split(link_statement[1])]
     for path in (build / 'lunasvg/liblunasvg.a', build / 'lunasvg/plutovg/libplutovg.a'):
-        selected = [value.resolve() for value in inputs if value.name == path.name]
+        selected = [value.resolve() for value in link_inputs if value.name == path.name]
         assert selected == [path], f'{path.name} did not resolve once to the pinned renderer: {selected}'
         assert f'{path.relative_to(build)}(' in text, f'No linked member from {path}'
 target_archives = sorted({str((build / value).resolve())
@@ -96,7 +100,7 @@ elf = {}
 for option in ['-hW', '-lW', '-dW']:
     elf[option] = subprocess.check_output(['readelf', option, str(binary)], text=True)
     (build / ('freej.readelf' + option + '.txt')).write_text(elf[option])
-assert 'Advanced Micro Devices X86-64' in elf['-hW'], 'wrong ELF machine'
+assert 'ELF64' in elf['-hW'] and machine in elf['-hW'], 'wrong ELF machine'
 assert not re.search(r'^\s*INTERP\s', elf['-lW'], re.M), 'ELF has interpreter'
 assert '(NEEDED)' not in elf['-dW'], 'ELF has dynamic dependency'
 smoke = build / 'smoke'
@@ -111,7 +115,7 @@ script.write_text('const value = [6, 7].reduce((a, b) => a * b, 1);\n'
                   'if (value !== 42) throw new Error("musl JS evaluation failed");\n'
                   'echo("' + marker + '");\nquit();\n')
 binary_sha = sha(binary)
-command = [str(binary), '-j', str(script)]
+command = runner + [str(binary), '-j', str(script)]
 start = datetime.datetime.now(datetime.timezone.utc).isoformat()
 result = subprocess.run(command, cwd=smoke,
                         env=os.environ | {'HOME': str(home), 'SDL_VIDEODRIVER': 'dummy', 'SDL_AUDIODRIVER': 'dummy'},
@@ -138,7 +142,7 @@ project.write_text(json.dumps({'format': 'freej-edit', 'version': 2, 'id': 'musl
                'transform': {'fit': 'fit', 'rotation': 0, 'crop': None}}],
     'canvas': {'width': 16, 'height': 16}, 'cadence': q(25), 'audio': {'sample_rate': 48000, 'channels': 2},
     'effects': [{'id': 'invert', 'plugin': 'builtin:invert0r', 'bypass': False, 'parameters': {}}]}))
-render_command = [str(binary), 'edit', 'render', str(project), '-o', str(output), '--json']
+render_command = runner + [str(binary), 'edit', 'render', str(project), '-o', str(output), '--json']
 output.unlink(missing_ok=True)  # Only this check's owned output, for repeatable proofs.
 render_start = datetime.datetime.now(datetime.timezone.utc).isoformat()
 render = subprocess.run(render_command, cwd=smoke, env=os.environ | {'HOME': str(home)},
@@ -162,7 +166,7 @@ patch.write_text(json.dumps({'format': 'freej-edit-patch', 'version': 1,
          'plugin': 'builtin:brightness', 'bypass': False, 'parameters': {
              'p1': {'value': 0.75, 'interpolation': 'hold', 'keys': []}}}}]}))
 project_sha = sha(project)
-patch_command = [str(binary), 'edit', 'patch', str(project), '--patch', str(patch), '--dry-run', '--json']
+patch_command = runner + [str(binary), 'edit', 'patch', str(project), '--patch', str(patch), '--dry-run', '--json']
 patched = subprocess.run(patch_command, cwd=smoke, env=os.environ | {'HOME': str(home)},
                          capture_output=True, text=True, timeout=60)
 (smoke / 'patch.stdout.txt').write_text(patched.stdout)
@@ -181,7 +185,7 @@ report = {'binary': str(binary), 'binary_sha256': binary_sha,
                      'startUTC': render_start, 'endUTC': render_end, 'input_sha256': sha(movie),
                      'project_sha256': sha(project), 'output_sha256': sha(output),
                      'rgb_sha256': sha(smoke / 'inverted.rgb'), 'rgb_bytes': len(pixels)},
-          'elf': {'x86_64': True, 'interpreter': False, 'needed': False},
+          'elf': {cpu: True, 'interpreter': False, 'needed': False},
           'patch': {'command': patch_command, 'exit': patched.returncode,
                     'patch_sha256': sha(patch), 'project_unchanged': True,
                     'stdout_sha256': sha(smoke / 'patch.stdout.txt')},

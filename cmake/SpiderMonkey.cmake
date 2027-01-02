@@ -89,15 +89,21 @@ if(FREEJ_MOZJS_STAGE)
     string(JSON mozjs_version GET "${mozjs_config}" substs MOZILLA_VERSION)
     string(JSON mozjs_standalone GET "${mozjs_config}" substs JS_STANDALONE)
     string(JSON mozjs_rust_target GET "${mozjs_config}" substs RUST_TARGET)
+    string(JSON mozjs_sdk_target GET "${mozjs_provenance}" sdk target)
+    string(REPLACE "-linux-musl" "-unknown-linux-musl" expected_rust_target "${mozjs_sdk_target}")
+    if(mozjs_sdk_target STREQUAL "riscv64-linux-musl")
+        set(expected_rust_target "riscv64gc-unknown-linux-musl")
+    endif()
     if(NOT mozjs_version STREQUAL FREEJ_MOZJS_VERSION OR NOT mozjs_standalone
-            OR NOT mozjs_rust_target STREQUAL "x86_64-unknown-linux-musl"
+            OR NOT mozjs_rust_target STREQUAL expected_rust_target
             OR NOT mozjs_source_stamp MATCHES "/${engine_stamp}[ \t\r\n]*$")
         message(FATAL_ERROR "Expected the locked standalone musl SpiderMonkey stage")
     endif()
     execute_process(COMMAND "${CMAKE_C_COMPILER}" -dumpmachine
         OUTPUT_VARIABLE mozjs_compiler_target OUTPUT_STRIP_TRAILING_WHITESPACE)
-    if(NOT mozjs_compiler_target STREQUAL "x86_64-linux-musl")
-        message(FATAL_ERROR "The musl engine requires the x86_64-linux-musl compiler")
+    if(NOT mozjs_compiler_target MATCHES "^(x86_64|aarch64|riscv64)-linux-musl$"
+            OR NOT mozjs_compiler_target STREQUAL mozjs_sdk_target)
+        message(FATAL_ERROR "The musl engine requires a matching target compiler")
     endif()
     set(FREEJ_MOZJS_STATIC_ARCHIVE "${FREEJ_MOZJS_STAGE}/lib/lib${FREEJ_MOZJS_LIBRARY}.a")
     set(FREEJ_MOZJS_INCLUDE "${FREEJ_MOZJS_STAGE}/include/${FREEJ_MOZJS_LIBRARY}")

@@ -16,13 +16,17 @@ inline Json evaluation_binding(const Json &provenance,const Json &manifest,const
       !provenance.has("source") || !provenance.has("sdk") || !provenance.has("files")) return nullptr;
   const auto &source=provenance.at("source"),&sdk=provenance.at("sdk");
   const auto &files=provenance.at("files");
+  auto target_matches=[&](const char *target,const char *digest) {
+    return equal(sdk,"target",target) && equal(manifest,"target",target) && equal(sdk,"sha256",digest);
+  };
   if(!equal(source,"revision","72dabf9034afa956cd7403cc8aca3bb9fcab7e11") ||
       !equal(source,"sha256","e7f826476784d0d8f64d6f55bfc3fec6583f7a2f868db5beda0e1f6b616e6b00") ||
       !equal(provenance,"bundle_profile","all") || !provenance.has("cairo") ||
       !std::get_if<bool>(&provenance.at("cairo").value) || !std::get<bool>(provenance.at("cairo").value) ||
-      !equal(sdk,"version","v4.0.0") || !equal(sdk,"target","x86_64-linux-musl") ||
-      !equal(sdk,"sha256","53d059be3b7ade7411c402fc57319400971490b4d4bc9b433a6f52e059c111ac") ||
-      !equal(manifest,"target","x86_64-linux-musl") || !equal(manifest,"version","3.8.0") ||
+      !equal(sdk,"version","v4.1.0") || !equal(manifest,"version","3.8.0") ||
+      !(target_matches("x86_64-linux-musl","54b9085c5ac05fd7da7c8e9a2b68e0f949766824b56d60ab72c160d3daa1391b") ||
+        target_matches("aarch64-linux-musl","e7b49d934c7b27d0f1c6fbd4658d8ef78ba720073cb47cfa6ac196cfc76b96dc") ||
+        target_matches("riscv64-linux-musl","5ff2272eda54188509d9357b8cf1cce7483758baeb94b101a55da3f25d092b7f")) ||
       !equal(files,"lib/libfrei0r-bundle-static.a",archive.c_str())) return nullptr;
   return Json::Object{{"source_revision",source.at("revision")},{"source_sha256",source.at("sha256")},
     {"archive_sha256",archive},{"target",sdk.at("target")},{"profile","all"}};

@@ -37,6 +37,12 @@ for arch in amd64 arm64; do
     assets+=("$asset")
 done
 assets+=("$wasi_asset")
+for arch in arm64 riscv64; do
+    asset="freej-linux-$arch-static.tar.gz"
+    (cd "$packages" && sha256sum -- "$asset" | cmp - "$asset.sha256")
+    [[ $(tar -xOzf "$packages/$asset" freej/VERSION) == "$version" ]]
+    assets+=("$asset")
+done
 static_version=$(tar -xOzf "$packages/$linux_asset" freej/VERSION)
 [[ $static_version == "$version" ]]
 (

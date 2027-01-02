@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from musl_inputs import inputs, sdk_identity
+from musl_inputs import inputs, rust_target, sdk_identity
 
 
 class MuslInputs(unittest.TestCase):
@@ -29,6 +29,20 @@ class MuslInputs(unittest.TestCase):
             result = sdk_identity()
         self.assertEqual(result['target'], 'x86_64-linux-musl')
         self.assertEqual(len(result['compilers']), 2)
+
+    def test_cross_targets(self):
+        for arch, rust_cpu in [('arm_64', 'aarch64'), ('riscv_64', 'riscv64gc')]:
+            with self.subTest(arch=arch), patch.dict(os.environ, self.env | {'FREEJ_MUSL_ARCH': arch}):
+                sdk = inputs()['sdk']
+                os.environ['MUSL_SHA256'] = sdk['sha256']
+                with self.assertRaisesRegex(ValueError, 'expected target'):
+                    sdk_identity()
+                for path in (self.cc, self.cxx):
+                    path.write_text('#!/bin/sh\necho ' + sdk['target'] + '\n')
+                self.assertEqual(sdk_identity()['target'], sdk['target'])
+                self.assertEqual(rust_target(), rust_cpu + '-unknown-linux-musl')
+                lock = Path(__file__).parent / 'mozjs-probe' / (arch + '.lock')
+                self.assertTrue(lock.read_text().strip().endswith('-' + rust_target() + '.tar.xz'))
 
     def test_recipes_reject_bad_version_digest_and_target_before_build(self):
         recipe = Path(__file__).resolve().parent

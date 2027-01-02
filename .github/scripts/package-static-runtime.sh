@@ -4,6 +4,14 @@ set -euo pipefail
 version=${1:?expected release version}
 stage=${2:?expected staged install prefix}
 packages=${3:?expected output directory}
+arch=${4:-amd64}
+runner=()
+case "$arch" in
+    amd64) ;;
+    arm64) runner=(qemu-aarch64) ;;
+    riscv64) runner=(qemu-riscv64) ;;
+    *) exit 2 ;;
+esac
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
 docs=$stage/share/doc/freej
@@ -16,7 +24,7 @@ trap 'rm -r -- "$work"' EXIT
 runtime=$work/freej
 mkdir -p -- "$runtime/bin" "$runtime/examples" "$runtime/licenses/spidermonkey" "$runtime/provenance/frei0r"
 install -m 755 -- "$stage/bin/freej" "$runtime/bin/freej"
-reported_version=$("$runtime/bin/freej" -v 2>&1)
+reported_version=$("${runner[@]}" "$runtime/bin/freej" -v 2>&1)
 grep -Fq "freej version $version   " <<< "$reported_version"
 printf '%s\n' "$version" > "$runtime/VERSION"
 
@@ -52,8 +60,8 @@ if [[ -d $docs/frei0r/licenses ]]; then
 fi
 rm -f -- "$runtime/licenses/spidermonkey/"{engine.lock,native-stack-static.patch,sourcestamp.txt}
 
-archive=freej-linux-amd64-static.tar.gz
+archive=freej-linux-$arch-static.tar.gz
 if grep -Eq '^capabilities=.*\bpdf\b' "$pc"; then
-    archive=freej-linux-amd64-static-pdf.tar.gz
+    archive=freej-linux-$arch-static-pdf.tar.gz
 fi
 tar -C "$work" -czf "$packages/$archive" freej

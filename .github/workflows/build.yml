@@ -299,8 +299,8 @@ jobs:
         uses: dyne/musl-action@abc4ba007dfe8305b78ca772445db4418090e64f
         with:
           target_arch: x86_64
-          version: v4.0.0
-          sha256: 53d059be3b7ade7411c402fc57319400971490b4d4bc9b433a6f52e059c111ac
+          version: v4.1.0
+          sha256: 54b9085c5ac05fd7da7c8e9a2b68e0f949766824b56d60ab72c160d3daa1391b
       - name: Fetch and verify the pinned SpiderMonkey SDK
         id: engine
         env:
@@ -418,6 +418,81 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 1
+
+  musl-cross:
+    name: Linux ${{ matrix.arch }} static
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            sdk: arm_64
+            sha256: e7b49d934c7b27d0f1c6fbd4658d8ef78ba720073cb47cfa6ac196cfc76b96dc
+          - arch: riscv64
+            sdk: riscv_64
+            sha256: 5ff2272eda54188509d9357b8cf1cce7483758baeb94b101a55da3f25d092b7f
+    container:
+      image: debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+    defaults:
+      run:
+        shell: bash
+    env:
+      FREEJ_BUILD_VERSION: ${{ inputs.version || '0.0.0' }}
+      FREEJ_MUSL_ARCH: ${{ matrix.sdk }}
+      FREEJ_FREI0R_BUNDLE: /tmp/freej-musl-frei0r/stage
+      FREEJ_CI_JOBS: '4'
+      FREEJ_MOZJS_DOWNLOAD_CACHE: /tmp/mozjs-downloads
+    steps:
+      - name: Provision cross-build and emulation tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl ffmpeg git llvm m4 make ninja-build patch pkgconf python3 qemu-user xz-utils zlib1g-dev
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: dyne/musl-action@abc4ba007dfe8305b78ca772445db4418090e64f
+        id: musl
+        with:
+          target_arch: ${{ matrix.sdk }}
+          version: v4.1.0
+          sha256: ${{ matrix.sha256 }}
+      - uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: /tmp/mozjs-downloads
+          key: freej-mozjs-musl-inputs-v3-${{ matrix.sha256 }}-${{ hashFiles('tests/mozjs-probe/*.lock', 'tests/mozjs-inputs.sh', 'tests/musl-inputs.lock') }}
+          restore-keys: freej-mozjs-musl-inputs-
+      - name: Build, smoke test under QEMU and package the tested executable
+        env:
+          CC: ${{ steps.musl.outputs.CC }}
+          CXX: ${{ steps.musl.outputs.CXX }}
+          MUSL_VERSION: ${{ steps.musl.outputs.version }}
+          MUSL_SHA256: ${{ steps.musl.outputs.sha256 }}
+          ARCH_NAME: ${{ matrix.arch }}
+        run: |
+          sdk=$(realpath "$(dirname "$CC")/../..")
+          python3 tests/frei0r-musl-build.py /tmp/freej-musl-frei0r --jobs "$FREEJ_CI_JOBS"
+          bash .github/scripts/build-mozjs-sdk.sh /tmp/freej-musl-engine
+          bash tests/freej-musl-build.sh /tmp/freej-musl /tmp/freej-musl-engine "$CC" "$CXX"
+          python3 tests/freej-musl-smoke.py /tmp/freej-musl /tmp/freej-musl-engine "$sdk" "$FREEJ_FREI0R_BUNDLE"
+          stage="$RUNNER_TEMP/musl-stage"
+          cmake --install /tmp/freej-musl --prefix "$stage"
+          cmp /tmp/freej-musl/src/freej "$stage/bin/freej"
+          bash .github/scripts/package-static-runtime.sh "$FREEJ_BUILD_VERSION" "$stage" "$RUNNER_TEMP" "$ARCH_NAME"
+          cd "$RUNNER_TEMP"
+          archive="freej-linux-$ARCH_NAME-static.tar.gz"
+          tar -xOzf "$archive" freej/bin/freej | cmp - "$stage/bin/freej"
+          sha256sum -- "$archive" > "$archive.sha256"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: inputs.version != ''
+        with:
+          name: release-musl-${{ matrix.arch }}
+          path: ${{ runner.temp }}/freej-linux-${{ matrix.arch }}-static.tar.gz*
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
 
   windows:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'

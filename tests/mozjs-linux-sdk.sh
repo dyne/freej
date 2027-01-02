@@ -18,6 +18,8 @@ target_cc=${CC:-}
 target_cxx=${CXX:-}
 if [[ $profile == musl ]]; then
     python3 "$recipe/musl_inputs.py"
+    FREEJ_RUST_TARGET=$(PYTHONPATH="$recipe" python3 -c 'from musl_inputs import rust_target; print(rust_target())')
+    export FREEJ_RUST_TARGET
 fi
 work=$(realpath -m -- "$1")
 gcc=$(realpath -- "$2")
@@ -42,6 +44,9 @@ cache=${FREEJ_MOZJS_DOWNLOAD_CACHE:-}
 # read-only to this recipe, and the download must pass before extraction.
 mozjs_inputs "$recipe/mozjs-probe/engine.lock" "$profile" "$work/inputs" "$cache"
 if [[ $profile == musl ]]; then
+    if [[ ${FREEJ_MUSL_ARCH:-x86_64} != x86_64 ]]; then
+        mozjs_inputs "$recipe/mozjs-probe/$FREEJ_MUSL_ARCH.lock" "$profile" "$work/inputs" "$cache"
+    fi
     mozjs_inputs "$recipe/mozjs-probe/musl.lock" "$profile" "$work/inputs" "$cache"
 fi
 
@@ -55,7 +60,7 @@ for component in rustc cargo rust-std; do
     rm -r -- "${tools:?}/${stem:?}"
 done
 if [[ $profile == musl ]]; then
-    archive=("$inputs"/rust-std-*-x86_64-unknown-linux-musl.tar.xz)
+    archive=("$inputs"/rust-std-*-"$FREEJ_RUST_TARGET".tar.xz)
     stem=$(basename -- "${archive[0]}" .tar.xz)
     tar -xf "${archive[0]}" -C "$tools"
     "$tools/$stem/install.sh" --prefix="$tools/rust" --disable-ldconfig
@@ -67,7 +72,7 @@ export CARGO_HOME="$tools/cargo-home"
 cbindgen_archive=("$inputs"/cbindgen-*.crate)
 tar -xf "${cbindgen_archive[0]}" -C "$tools"
 cbindgen_source=$(basename -- "${cbindgen_archive[0]}" .crate)
-cargo install --locked --path "$tools/$cbindgen_source" --root "$tools/cbindgen"
+env -u CC -u CXX cargo install --locked --path "$tools/$cbindgen_source" --root "$tools/cbindgen"
 export PATH="$tools/cbindgen/bin:$PATH"
 export CBINDGEN="$tools/cbindgen/bin/cbindgen"
 
@@ -81,10 +86,7 @@ export CC="$gcc/bin/gcc-12" CXX="$gcc/bin/g++-12"
 export HOST_CC=$CC HOST_CXX=$CXX
 if [[ $profile == musl ]]; then
     export CC=${target_cc:?Musl requires target CC} CXX=${target_cxx:?Musl requires target CXX}
-    [[ $($CC -dumpmachine) == x86_64*-linux-musl* ]]
-    [[ $($CXX -dumpmachine) == x86_64*-linux-musl* ]]
-    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=$CC
-    target_libdir=$(rustc --print target-libdir --target x86_64-unknown-linux-musl)
+    target_libdir=$(rustc --print target-libdir --target "$FREEJ_RUST_TARGET")
     compgen -G "$target_libdir/libstd-*.rlib" >/dev/null
     printf 'target=%s\ntarget-cxx=%s\nrust-target-libdir=%s\n' "$($CC -dumpmachine)" "$($CXX -dumpmachine)" "$target_libdir"
 fi

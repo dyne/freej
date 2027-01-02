@@ -5,6 +5,8 @@ mozjs_inputs() {
     while read -r digest url; do
         [[ -n $digest && $digest != \#* ]] || continue
         [[ $url != *-unknown-linux-musl.tar.xz || $profile == musl ]] || continue
+        if [[ $url == *-unknown-linux-musl.tar.xz && -n ${FREEJ_RUST_TARGET:-} &&
+              $url != *-"$FREEJ_RUST_TARGET".tar.xz ]]; then continue; fi
         name=${url##*/}
         if [[ -n $cache && -f $cache/$name ]]; then
             input=$cache/$name
