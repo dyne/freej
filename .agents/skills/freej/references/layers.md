@@ -227,8 +227,8 @@ glow.set_parameter("radius", 2);
 Bare names prefer GPU, native CPU, then frei0r. GPU and native live
 implementations cover Sobel and glow. Use `gpu:glow` to require GPU
 execution or raise an error, `native:glow` for CPU, and `frei0r:sobel`
-for the plugin. A dictionary also works in the third position with
-`new Filter("frei0r:brightness", null, {Brightness: 0.25})`.
+for the plugin. Pass initial parameters as the second argument in
+`new Filter("frei0r:brightness", {Brightness: 0.25})`.
 Attach CPU filters before forced GPU filters. For a detached still,
 use an automatic name and `freeze(0)`. Windows builds enable GPU
 effects by default. Run with `--gpu=vulkan` and check

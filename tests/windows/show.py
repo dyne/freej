@@ -104,7 +104,10 @@ def check_frozen_still(freej, root, env):
 
     mixed, calls = render('mixed-effects', """
         image.add_filter(new Filter("sobel"));
-        image.add_filter(new Filter("frei0r:brightness", null, {Brightness: 0.25}));
+        image.add_filter(new Filter("frei0r:brightness", {Brightness: 0.25}));
+        let rejected = false;
+        try { new Filter("glow", null, {radius: 3}); } catch (e) { rejected = true; }
+        if (!rejected) throw Error("unexpected third argument");
         add_layer(image); image.start(); run(0);
     """)
     assert calls == 2

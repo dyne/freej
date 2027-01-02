@@ -470,8 +470,7 @@ dimensions with `layer.w` and `layer.h`, or the canvas with `get_width()` and
 Create a unary effect with `new Filter("brightness")`, attach it with
 `layer.add_filter(effect)` and change it with
 `effect.set_parameter(1, 0.25)` or `effect.set_parameter("Brightness", 0.25)`.
-Set initial values with `new Filter("frei0r:brightness", {Brightness: 0.25})`
-or `new Filter("frei0r:brightness", null, {Brightness: 0.25})`.
+Set initial values with `new Filter("frei0r:brightness", {Brightness: 0.25})`.
 Use two-element arrays for frei0r positions and three for frei0r colors.
 Use `glow.set_parameter("radius", 2)` to animate a value after construction.
 Parameter indices start at one. Boolean, number, color, position and string

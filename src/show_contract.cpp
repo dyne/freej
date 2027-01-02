@@ -308,10 +308,10 @@ const JSFunctionSpec *filter_parameter_methods() {
 /// Apply named controls before publishing a new filter to the script.
 bool filter_options(JSContext *cx,FilterInstance &filter,unsigned argc,const JS::HandleValueArray &argv) {
   if (argc<2) return true;
-  if (argc>3 || (argc==3 && !argv[1].isNullOrUndefined())) {
-    JS_ReportErrorASCII(cx,"expected Filter(name, options) or Filter(name, null, options)"); return false;
+  if (argc>2) {
+    JS_ReportErrorASCII(cx,"expected Filter(name) or Filter(name, options)"); return false;
   }
-  JS::RootedValue options(cx,argv[argc-1]);
+  JS::RootedValue options(cx,argv[1]);
   JS::RootedObject prototype(cx);
   if (!JS_GetClassPrototype(cx,JSProto_Object,&prototype)) return false;
   if (!options.isObject() || !prototype || JS::GetClass(&options.toObject())!=JS::GetClass(prototype)) {
