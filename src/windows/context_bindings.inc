@@ -18,8 +18,8 @@ bool run(JSContext *cx, double seconds) {
       freej_engine::observation::Phase native(freej_engine::observation::Stage::native_callback);
       show_owner(cx).run(seconds);
     }
-    freej_engine::observation::returned();
     show_owner(cx).released();
+    freej_engine::observation::returned();
     return true;
   });
 }
