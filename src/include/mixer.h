@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL.h>
 #include <layout_fit.h>
+#include "../engine/live_effect.h"
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -40,15 +41,18 @@ struct Draw {
   Uint8 opacity = 255;
   Operation operation = Operation::sdl;
   Uint8 alpha = 255; // Surface alpha for Operation::alpha; ignored for source alpha.
+  freej_engine::LiveEffect effect{};
 };
 
 // Retains bounded opacity strips and the most recent scaled frame. Inputs are
 // borrowed for the call; draws execute in declared bottom-to-top order.
 class Renderer {
 public:
+  /// Returned pixels are borrowed until the next effect or render.
+  Frame apply_effect(Frame, const freej_engine::LiveEffect &);
   const char *render(SDL_Surface *target, std::span<const Draw> draws);
 private:
   Surface scaled_{nullptr, SDL_DestroySurface};
-  std::vector<uint32_t> previous_;
+  std::vector<uint32_t> previous_, packed_, filtered_, mask_;
 };
 }

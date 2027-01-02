@@ -504,6 +504,7 @@ struct ShowLayer {
   std::shared_ptr<FilterInstance> generator;
   int width = 0, height = 0;
   freej_engine::FilterChain filters;
+  freej_engine::LiveEffect effect;
   freej_show::Placement placement;
   freej_mixer::Operation operation=freej_mixer::Operation::sdl;
   bool attached=false,started=false,natural_size=false;
@@ -639,7 +640,7 @@ struct ShowHost::State {
       const SDL_Rect box = layer->natural_size ? SDL_Rect{layer->x, layer->y, frame.width, frame.height} :
                                                 SDL_Rect{0, 0, canvas->w, canvas->h};
       draws.push_back({frame,layer->placement.box.value_or(box),
-        layer->placement.fit,layer->placement.opacity,layer->operation});
+        layer->placement.fit,layer->placement.opacity,layer->operation,255,layer->effect});
     }
     return draws;
   }
@@ -799,7 +800,8 @@ ShowLayer *ShowHost::freeze(ShowLayer *source,double seconds) {
     auto layer=std::make_unique<ShowLayer>();
     layer->image.reset(SDL_CreateSurface(image->w,image->h,freej_mixer::pixel_format()));
     check(bool(layer->image),"allocate frozen image");
-    const auto frame=source->filters.process({image->pixels,image->w,image->h,image->pitch},seconds);
+    const auto filtered=source->filters.process({image->pixels,image->w,image->h,image->pitch},seconds);
+    const auto frame=state_->mixer.apply_effect(filtered,source->effect);
     // Filter output is borrowed until the next sample. Copy straight BGRA,
     // including transparent pixels, without applying placement or opacity.
     for (int y=0;y<frame.height;++y)
@@ -915,6 +917,14 @@ void ShowHost::blit(ShowLayer *layer,const std::string &operation) {
     else if(operation=="SRCALPHA") layer->operation=freej_mixer::Operation::source_alpha;
     else if(operation=="NEG") layer->operation=freej_mixer::Operation::negative;
     else throw std::runtime_error("unsupported Windows blit: "+operation);
+  });
+}
+void ShowHost::set_effect(ShowLayer *layer,freej_engine::LiveEffect effect) {
+  state_->invoke([&] {
+    if (std::none_of(state_->layers.begin(),state_->layers.end(),
+                     [layer](const auto &owned){ return owned.get()==layer; }))
+      throw std::runtime_error("expected a live layer");
+    layer->effect=effect;
   });
 }
 void ShowHost::add_filter(ShowLayer *layer,const std::shared_ptr<FilterInstance> &filter) {

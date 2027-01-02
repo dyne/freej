@@ -75,6 +75,27 @@ def check_frozen_still(freej, root, env):
     ''')
     assert calls == 1 and edges == live
 
+    setup = 'const image = new ImageLayer("still.png");'
+    native, calls = render('native-effects', """
+        add_layer(image); image.start();
+        image.setNativeEffect("native:sobel"); run(0);
+        image.setNativeEffect("native:glow", {radius: 3, threshold: 40}); run(0);
+        image.setNativeEffect(null); run(0);
+        for (const bad of [{radius: 9}, {gain: -1}, {spread: 0.1}, {color: NaN}, {unknown: 1}, []]) {
+            let rejected = false;
+            try { image.setNativeEffect("native:glow", bad); } catch (e) { rejected = true; }
+            if (!rejected) throw Error("invalid glow");
+        }
+    """)
+    assert calls == 2 and len(set(native[i:i+1024] for i in range(0, 3072, 1024))) == 3
+    saved, calls = render('native-frozen', """
+        image.setNativeEffect("native:sobel");
+        const still = image.freeze(0);
+        image.setNativeEffect(null);
+        add_layer(still); still.start(); run(0); run(0);
+    """)
+    assert calls == 1 and saved == native[:1024]*2
+
     png(root/'large.png', bytes(2048*2048*4), 2048)
     setup = ''
     render('freeze-limit', '''
