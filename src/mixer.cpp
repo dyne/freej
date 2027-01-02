@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <stdexcept>
 
 namespace freej_mixer {
 SDL_PixelFormat pixel_format(bool alpha) {
@@ -116,6 +117,32 @@ const char *surface_draw(void *, SDL_Rect *source, SDL_Surface *target, SDL_Rect
 }
 }
 
+Frame Renderer::apply_effect(Frame source, const freej_engine::LiveEffect &effect) {
+  if (!effect) return source;
+  namespace obs = freej_engine::observation;
+  obs::Phase filtering(obs::Stage::filter);
+  const auto w=source.width, h=source.height;
+  if (!valid(source) || !freej_ops::packed_extent(w,h))
+    throw std::runtime_error("invalid native effect dimensions");
+  const auto count=std::size_t(w)*h;
+  auto *pixels=static_cast<const uint32_t *>(source.pixels);
+  if (source.pitch!=w*4) {
+    packed_.resize(count);
+    for (int y=0;y<h;++y)
+      std::memcpy(packed_.data()+y*w,static_cast<const Uint8*>(source.pixels)+std::size_t(y)*source.pitch,w*4);
+    pixels=packed_.data();
+  }
+  filtered_.resize(count);
+  if (effect.operation==freej_ops::Operation::sobel)
+    freej_ops::exact_filter_pixels(effect.operation,pixels,filtered_.data(),w,h);
+  else if (effect.operation==freej_ops::Operation::glow && freej_ops::valid_glow(effect.glow)) {
+    mask_.resize(count);
+    freej_ops::glow_pixels(pixels,mask_.data(),filtered_.data(),w,h,effect.glow);
+  } else throw std::runtime_error("invalid native effect");
+  obs::live([](auto &work) { ++work.filters; });
+  return {filtered_.data(),w,h,w*4};
+}
+
 const char *Renderer::render(SDL_Surface *target, std::span<const Draw> draws) {
   freej_engine::observation::Phase blending(freej_engine::observation::Stage::blend);
   if (!target || target->format != pixel_format() ||
@@ -124,7 +151,7 @@ const char *Renderer::render(SDL_Surface *target, std::span<const Draw> draws) {
     if (!valid(draw.frame) || draw.destination.w < 0 || draw.destination.h < 0) return "invalid mixer input";
     if (!draw.opacity || !draw.destination.w || !draw.destination.h) continue;
     Placed placed{};
-    if (!place(draw.frame, draw.destination, draw.fit, scaled_, placed)) return "place mixer frame";
+    if (!place(apply_effect(draw.frame,draw.effect), draw.destination, draw.fit, scaled_, placed)) return "place mixer frame";
     auto visible = clip(placed.frame.width, placed.frame.height, target->w, target->h,
                         placed.destination.x, placed.destination.y);
     if (!visible.destination.w || !visible.destination.h) continue;
