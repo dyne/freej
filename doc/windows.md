@@ -261,6 +261,18 @@ resources use CPU composition. The live Vulkan payload limit is 128 MiB.
 Recording still uses the CPU show path. Unchanged post-filter pixels can
 reuse their preceding upload across position and opacity changes.
 
+With `--pacing=deadline`, Windows live Vulkan prefers mailbox presentation,
+then immediate presentation if supported. Immediate mode can tear. Set
+`$env:SDL_RENDER_VSYNC='1'` before launching FreeJ to keep VSync. Legacy
+pacing keeps VSync. Use `present_mode` to see which mode was selected.
+`missed_deadlines` counts extra expired slots at each step. Report the first
+step separately because setup can consume multiple slots.
+
+The Windows drawing target lacks `g.effectGroup`. Draw soft light on a
+separate VectorLayer and place it behind the sharp layer. Windows live
+ImageLayer filters still run on the CPU, including with Vulkan composition.
+The editor GPU effects build switch does not change this routing.
+
 Read `compositor` and `presenter` separately in frame statistics. Check
 `fallback`, `layer_index`, `source_size`, `placement_size`, `upload_bytes`,
 `upload_cache_hits`, `draw_passes` and `cpu_filter_calls`. A frame with
@@ -268,6 +280,32 @@ Read `compositor` and `presenter` separately in frame statistics. Check
 execution time remains unavailable. For a hardware check, build the
 `windows-live-placement` target and run `tests/windows/windows-live-placement.exe`
 from the build tree. It compares Vulkan readback to the CPU mixer.
+
+### Reproduce live measurements
+
+Use a fresh private directory containing a synthetic 1920 x 1200
+`fixture.png`. For the application comparison, also copy the reference
+`Splash.ps1` and `splash.js` there and run the first command below. Set
+`$repo` to the checkout and `$freej` to the absolute executable path.
+The fixture generator also works without the reference files.
+
+```powershell
+.\Splash.ps1 -Image fixture.png -Mode PrepareLive -FullQuality
+python "$repo/tests/windows/live-workload.py" .
+foreach ($case in 'control','glow','stretch','animated','sobel','frozen','live','poses') {
+    if (!(Test-Path "$case.js")) { continue }
+    foreach ($gpu in 'off','vulkan') {
+        $trace = "$case-$gpu-$(New-Guid).jsonl"
+        & $freej "--frame-stats=$trace" --frame-stats-limit=100000 "--gpu=$gpu" --pacing=deadline -j "$case.js"
+    }
+}
+```
+
+Reverse backend order for the next run. Repeat live playback without
+the two frame statistics arguments to compare process time and memory.
+The application loop uses wall time. The pose loop repeats each of
+1.6, 3.3, 5.5 and 7.6 seconds 75 times. Exclude setup and the terminal
+tail from interval percentiles. See [Windows measurements](windows-live-benchmark.md).
 
 ## Test a native Windows build
 
