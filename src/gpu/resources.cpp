@@ -409,6 +409,17 @@ bool ResourcePool::submit_composite(FrameToken token,const CompositeEncode &enco
     encode(command,target,slot->scratch,sources);
   });
 }
+bool ResourcePool::bind_effect(FrameToken history,unsigned index,FrameToken effect) {
+  if (!DeviceOwner::is_native_thread() || encoding_) return false;
+  auto *slot=find(history), *parent=find(effect);
+  if (!slot || !slot->history || slot->state!=Slot::recording || index>=slot->sources.size() ||
+      !parent || parent->state!=Slot::submitted || parent->released) return false;
+  slot->parents.push_back(effect);
+  ++parent->pins;
+  // The effect submission owns its source until its own fence signals.
+  slot->sources[index]={parent->target,"none",{}};
+  return true;
+}
 bool ResourcePool::submit_history(FrameToken token,FrameToken previous,const HistoryEncode &encode) {
   if(!DeviceOwner::is_native_thread() || encoding_)return false;
   auto *slot=find(token);if(!slot || slot->state!=Slot::recording)return false;
@@ -766,7 +777,11 @@ bool ResourcePool::materialize(FrameToken token,std::vector<unsigned char> &byte
 #ifdef FREEJ_GPU_TESTING
   if(hold_)return false;
 #endif
-  slot->completed=true;poll();return read(token,bytes);
+  slot->completed=true;
+  // Readback has already completed. Only the canvas is needed for display
+  // or history. Let the next frame evict stale input uploads under pressure.
+  if (slot->history) slot->sources.clear();
+  poll();return read(token,bytes);
 }
 bool ResourcePool::bind_window(std::uint64_t output,SDL_Window *window) {
   if(!DeviceOwner::is_native_thread() || lost_ || !alive_() || !output || !window)return false;
