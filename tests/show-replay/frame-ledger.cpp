@@ -235,13 +235,15 @@ void invalid() {
 void overflow() {
   FakeClock clock; Ledger ledger(1, 1, clock.clock());
   auto a = ledger.begin(Stage::raster, 1);
-  clock.at(1); require(!ledger.begin(Stage::gradient, 1, a).id, "bounded span storage");
-  clock.at(2); ledger.end(a);
+  clock.at(1); auto b = ledger.begin(Stage::gradient, 1, a);
+  ledger.payload(b, 128);
+  clock.at(2); ledger.end(b); ledger.end(a);
   clock.at(3); ledger.returned();
   clock.at(4); ledger.finish();
   auto sample = ledger.samples().at(0); reconciles(sample);
-  require(!sample.complete && sample.frame.dropped_spans == 1 &&
-    time(sample, Stage::unobserved) == 3 && ledger.dropped_frames() == 1, "overflow cannot look complete");
+  require(sample.complete && sample.frame.dropped_spans == 1 && ledger.spans().size() == 1 &&
+    time(sample, Stage::raster) == 1 && time(sample, Stage::gradient) == 1 &&
+    sample.counts[unsigned(Counter::bytes)].value == 128 && ledger.dropped_frames() == 1, "detail loss preserves timing");
 }
 void counters() {
   FakeClock clock; Ledger ledger(4, 2, clock.clock());

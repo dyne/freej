@@ -108,7 +108,8 @@ inline void emit(Ledger &ledger, FILE *file, int status, const char *renderer, c
       f.setup ? "true" : "false", f.terminal ? "true" : "false", sample.complete ? "true" : "false");
     times(sample.exclusive_ns); std::fputs(",\"inclusive_ns\":", file); times(sample.inclusive_ns);
     std::fputs(",\"counts\":", file); counts(sample.counts);
-    std::fputs(",\"dropped_spans\":", file); number(f.dropped_spans); std::fputs("}\n", file);
+    std::fputs(",\"dropped_spans\":", file); number(f.dropped_spans);
+    std::fprintf(file, ",\"detail_complete\":%s}\n", f.detail_lost ? "false" : "true");
     ++retained; incomplete += !sample.complete; dropped_spans += f.dropped_spans;
     for (unsigned i = 0; i < unsigned(Stage::count); ++i) total[i] += sample.exclusive_ns[i];
   }

@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
 #endif
     } else {
       Fake fake; const bool overflow = mode == "overflow";
-      Ledger ledger(overflow ? 1 : 16, overflow ? 1 : 8, fake.clock()); active = &ledger;
+      Ledger ledger(overflow ? 1 : 16, overflow ? 2 : 8, fake.clock()); active = &ledger;
       fake.tick = 1; returned();
       {
         Phase callback(Stage::native_callback); fake.tick = 2;
